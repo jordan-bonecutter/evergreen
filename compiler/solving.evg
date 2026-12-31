@@ -1,4 +1,5 @@
 use declaration::Declaration;
+use evaluator::Evaluator;
 use flow;
 use function_id::FunctionId;
 use function_id::function_named;
@@ -564,13 +565,16 @@ impl Solving {
 		let access = Access::of(&target);
 		let receiver = self.expr(typing, access.base, Self::any())?;
 		let ty = receiver.ty.into_usize();
-		if typing.item(ty) is Some
-			|| typing.unwraps(ty, access.name)
-			|| typing.field_found(ty, access.name, at).index is Some
-		{
+		if typing.item(ty) is Some {
 			return Self::unsolved();
 		}
 		let count = typing.evaluator.tree.count(call.arguments);
+		if typing.unwraps(ty, access.name) && typing.find(ty, access.name, self.scope, at) == 0 {
+			return self.based(typing, ty, access.name, count, at);
+		}
+		if typing.field_found(ty, access.name, at).index is Some {
+			return Self::unsolved();
+		}
 		if access.name == "clone" && count == 0 {
 			let copied = self.copied(typing, receiver, at);
 			if copied is Some {
@@ -587,6 +591,40 @@ impl Solving {
 		}
 		let first = Self::aimed(typing, receiver, method);
 		self.called(typing, method, signature, call.arguments, first)
+	}
+
+	/// `x.base()` and `x.into_usize()` and its like, where the type of `x` is made from another
+	/// with `where` and has no method of that name: `base` gives a `&const` to the value read as
+	/// the type it is made from, and `into_…` the value as the nearest type it is made from that
+	/// has the method and is what the method gives. `count` is how many arguments are written.
+	mut method& based(
+		typing: &mut Typing,
+		receiver: usize,
+		name: str,
+		count: usize,
+		at: usize,
+	) -> Option<Typed> {
+		let place = receiver;
+		while typing.pointee(place) != 0 {
+			place = typing.pointee(place);
+		}
+		place = typing.evaluator.refined(place);
+		if place == 0 || count != 0 {
+			return Self::unsolved();
+		}
+		if name == Evaluator::BASE {
+			return Self::solved(typing.evaluator.types.lent(place, TypeInfo::CONSTANT));
+		}
+		while typing.evaluator.refined(place) != 0
+			&& typing.find(place, name, self.scope, at) == 0
+		{
+			place = typing.evaluator.refined(place);
+		}
+		let method = function_named(typing.find(place, name, self.scope, at))?;
+		if typing.evaluator.signature(method.into_usize()).result != place {
+			return Self::unsolved();
+		}
+		Self::solved(place)
 	}
 
 	/// What a call of `function` gives its `arguments`, each asked to be what the function takes
