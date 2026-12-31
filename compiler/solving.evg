@@ -280,7 +280,17 @@ impl Solving {
 			return self.index(typing, Index::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == LITERAL {
-			return self.literal(typing, Literal::of(&found), typing.evaluator.at(node));
+			return self.literal(typing, Literal::of(&found), expected, typing.evaluator.at(node));
+		}
+		if found.kind == FORMAT {
+			let pieces = Items::of(&found).items;
+			for i in 0..typing.evaluator.tree.count(pieces) {
+				let piece = typing.evaluator.tree.item(pieces, i);
+				if typing.evaluator.tree.nodes.try_index(piece).or_panic().kind != PIECE {
+					self.expr(typing, piece, 0);
+				}
+			}
+			return Typed::owned(typing.known.string);
 		}
 		if found.kind == BORROW {
 			return self.borrow(typing, Borrow::of(&found), expected);
@@ -561,11 +571,59 @@ impl Solving {
 		typing.behind(Typed::owned(found))
 	}
 
-	/// `T { field: value, .. }`: a `T`, each value asked to be what its field is. A tuple, and a
-	/// struct that holds a type or whose fields are tied to one another, are not read yet.
-	mut method& literal(typing: &mut Typing, literal: Literal, at: usize) -> Typed {
-		if literal.ty == NONE {
+	/// `(a, b)`: the tuple wanted there when it is one of as many members, each asked to be the
+	/// member it stands for, else the tuple of what the members are.
+	mut method& tuple(typing: &mut Typing, members: usize, expected: usize, at: usize) -> Typed {
+		let count = typing.evaluator.tree.count(members);
+		if count == 0 {
+			return Typed::owned(typing.evaluator.types.unit);
+		}
+		let wanted = *typing.evaluator.types.all.try_index(expected).or_panic();
+		let known = wanted.is_tuple() && wanted.count == count;
+		if known
+			&& typing.evaluator.ideals != 0
+			&& typing.evaluator.tied(expected)
+			&& typing.resulting(expected)
+		{
 			return Self::unsolved();
+		}
+		let given = Vec<usize>::new();
+		let all = true;
+		for i in 0..count {
+			let want: usize = if known {
+				*typing.evaluator.types.members.try_index(wanted.of + i).or_panic()
+			} else {
+				0
+			};
+			let member = self.expr(typing, typing.evaluator.binding(members, i).value, want);
+			all = all && member.ty != 0;
+			given.push(member.ty);
+		}
+		if known {
+			return Typed::owned(expected);
+		}
+		if !all {
+			return Self::unsolved();
+		}
+		let first = typing.evaluator.pending.len;
+		for i in 0..count {
+			typing.evaluator.pending.push(Value::Type(*given.try_index(i).or_panic()));
+		}
+		let ty = typing.evaluator.tuple(first, at);
+		typing.evaluator.pending.truncate(first);
+		Typed::owned(ty)
+	}
+
+	/// `T { field: value, .. }`: a `T`, each value asked to be what its field is. A struct that
+	/// holds a type or whose fields are tied to one another is not read yet.
+	mut method& literal(
+		typing: &mut Typing,
+		literal: Literal,
+		expected: usize,
+		at: usize,
+	) -> Typed {
+		if literal.ty == NONE {
+			return self.tuple(typing, literal.fields, expected, at);
 		}
 		let ty = typing.evaluator.type_at(literal.ty, self.scope);
 		if typing.kind(ty) != TypeInfo::STRUCT
@@ -743,7 +801,11 @@ impl Solving {
 	mut method& cast(typing: &mut Typing, cast: Cast, node: usize, at: usize) -> Typed {
 		let target = *typing.evaluator.tree.nodes.try_index(cast.target).or_panic();
 		let place = *typing.evaluator.tree.nodes.try_index(cast.value).or_panic();
-		if place.kind != NAME && place.kind != FIELD {
+		let reads = place.kind == NAME
+			|| place.kind == FIELD
+			|| ((place.kind == CALL || place.kind == INDEX || place.kind == UNARY)
+				&& target.kind == NAME);
+		if !reads {
 			self.disown(typing, cast.value);
 			return Self::unsolved();
 		}
