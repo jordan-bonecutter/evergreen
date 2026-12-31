@@ -7,50 +7,51 @@ use std::ideal::fn_builder::FnBuilder;
 /// The first of several futures to be ready, and the code beside it, as one future:
 ///
 /// ```evg
-/// let near = sleep(short);
-/// let far = sleep(long);
-/// let which = select(near => "near", far => "far");
+/// let which = select([
+///     (near, (woke) { "near" }),
+///     (sleep(long), (woke) { "far, at {woke.nanoseconds}" }),
+/// ]);
 /// ```
 ///
-/// It takes its futures over and nothing runs until it is polled. They are polled in the order
-/// written, an earlier arm winning a tie; the code of the first one ready runs on its value, and
-/// what that gives is what the `select` gives, so every arm gives one type. It is a future like
-/// any other: `block_on` waits for it, `.then(..)` follows it, and it can be an arm of another.
+/// Each case is a future and the code to run on its value, which the code names. The `select`
+/// takes the futures over and nothing runs until it is polled. They are polled in the order
+/// written, an earlier case winning a tie; the code of the first one ready runs on its value, and
+/// what that gives is what the `select` gives, so every case gives what the first does. It is a
+/// future like any other: `block_on` waits for it, `.then(..)` follows it, and it can be a case of
+/// another.
 ///
-/// An arm names the value for its code to read. `near => ..` waits on the local `near`, and
-/// `line = input.next() => ..` on a future made there. The code holds what it uses of the place it
-/// is written, as an anonymous function there would, and since it runs when the future is polled
-/// and not where it is written, it gives a value instead of leaving with `return`, `?` or `break`.
+/// The code holds what it uses of the place it is written, as an anonymous function there would,
+/// and since it runs when the future is polled and not where it is written, it gives a value
+/// instead of leaving with `return`, `?` or `break`.
 ideal fn select(
-	arms: list((name, codeblock() -> infer, codeblock(ready: infer) -> infer))
+	cases: list((codeblock() -> infer, codeblock(ready: infer) -> infer))
 ) -> codeblock() -> infer {
-	if arms.len() == 0 {
-		fail("a `select` waits on at least one future, as in `select(ready => ready)`");
+	if cases.len() == 0 {
+		fail(
+			"a `select` waits on at least one future, as in `select([(ready, (value) \{ value \})])`"
+		);
 	}
 	let made = FnBuilder::new();
-	let names: list(list(Byte)) = [];
-	for arm in arms {
-		for name in names {
-			if name == arm.0 {
-				fail("two arms of this `select` are named `", name, "`");
-			}
-		}
-		names = names ++ [arm.0];
-		made = made.keep(arm.0, arm.1);
+	let held: list(list(Byte)) = [];
+	let next: list(Byte) = "case";
+	for case in cases {
+		next = next ++ "'";
+		held = held ++ [next];
+		made = made.keep(next, case.0);
 	}
-	for arm in arms {
-		let same = if arm.0 == names[0] { [] } else { "then " ++ names[0] };
-		let code = Argument::later(arm.2, arm.0, arm.0, same, LATER);
-		made = made.send("then " ++ arm.0, Argument::local(arm.0), "map", [code], WHY);
+	for i in 0..cases.len() {
+		let same = if i == 0 { [] } else { "then " ++ held[0] };
+		let code = Argument::later(cases[i].1, held[i], same, LATER);
+		made = made.send("then " ++ held[i], Argument::local(held[i]), "map", [code], WHY);
 	}
-	let last = arms.len() - 1;
-	let all = "then " ++ names[last];
+	let last = cases.len() - 1;
+	let all = "then " ++ held[last];
 	for i in 0..last {
 		let at = last - 1 - i;
-		let both = "first of " ++ names[at];
+		let both = "first of " ++ held[at];
 		made = made.send(
 			both,
-			Argument::local("then " ++ names[at]),
+			Argument::local("then " ++ held[at]),
 			"first",
 			[Argument::local(all)],
 			WHY,
@@ -63,7 +64,7 @@ ideal fn select(
 const WHY: list(Byte) = "is not a `Future`, so a `select` has nothing to wait for";
 const LATER: list(
 	Byte
-) = "a `select` is a future, and its arms run when it is polled: end the arm with the value instead of leaving with it";
+) = "a `select` is a future, and its cases run when it is polled: end the block with the value instead of leaving with it";
 
 /// Two futures raced: the first ready gives its value beside the other, still unfinished, so the
 /// caller can keep waiting on it. Both sides are `Some` until one is ready, and both `None` after,

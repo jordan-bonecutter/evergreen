@@ -15,38 +15,41 @@ fn after(count: i64) -> Sleep {
 fn sooner(by: u64) -> infer {
 	let quick = after(3);
 	let slow = after(8);
-	select(quick => by + quick.nanoseconds, slow => slow.nanoseconds)
+	select([(quick, (woke) { by + woke.nanoseconds }), (slow, (woke) { woke.nanoseconds })])
 }
 
 fn main() {
 	let clock = VirtualTime::new();
 	let x = after(4);
 	let y = after(2);
-	let told = select(x => "x", y => "y").then(fn(first: str) -> infer {
+	let told = select([(x, (woke) { "x" }), (y, (woke) { "y" })]).then(fn(first: str) -> infer {
 		after(5).map(fn(woke: Instant) -> infer { "{first}, then {woke.nanoseconds}" })
 	});
 	print("{block_on(told, &mut clock)}\n");
 	print("{block_on(sooner(1000), &mut clock)}\n");
 	let name: String = "Ada";
-	let greeted = select(
-		morning = after(1) => "good morning {name}",
-		night = after(2) => "good night {name}",
-	);
-	let both = greeted.join(select(only = after(6) => only.nanoseconds));
+	let greeted = select([
+		(after(1), (morning) { "good morning {name}" }),
+		(after(2), (night) { "good night {name}" }),
+	]);
+	let both = greeted.join(select([(after(6), (only) { only.nanoseconds })]));
 	let (greeting, at) = block_on(both, &mut clock);
 	print("{greeting} {at}\n");
 	let left: usize = 3;
 	let step: usize = 1;
 	while left != 0 {
-		left -= block_on(select(woke = after(1) => step, late = after(2) => step - 1), &mut clock);
+		left -= block_on(
+			select([(after(1), (woke) { step }), (after(2), (late) { step - 1 })]),
+			&mut clock,
+		);
 	}
 	print("{left}\n");
 	let hits: usize = 0;
 	let none: usize = 0;
-	let counted = select(a = after(2) => none, b = after(1) => {
+	let counted = select([(after(2), (a) { none }), (after(1), (b) {
 		hits += 1;
 		hits
-	});
+	})]);
 	block_on(counted, &mut clock);
 	print("{hits}\n");
 }

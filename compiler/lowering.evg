@@ -8397,12 +8397,6 @@ impl Lowering {
 			self.expanding = outer;
 			return value;
 		}
-		if self.typing.evaluator.tree.armed(call.arguments) {
-			self.fail(
-				at,
-				"`{self.typing.name(callee.id())}` takes no arms: `name => code` among a call's arguments is an arm, which an ideal fn that takes arms reads, as `select` does, so an implication there is written in brackets, `(a => b)`",
-			);
-		}
 		if self.typing.is_prop(callee.id()) {
 			self.reached(callee.id(), self.typing.evaluator.at(call.callee));
 			return self.unfold(callee.id(), call.arguments, at);
@@ -9191,13 +9185,14 @@ impl Lowering {
 		if kind == UPDATE {
 			return self.update(Update::of(&found), at);
 		}
-		if kind == CALL && self.typing.evaluator.tree.armed(Call::of(&found).arguments) {
-			return self.invoke(Call::of(&found), expected, at);
-		}
 		if !pieces {
 			let known = self.ideal(node);
 			if known is Some && (known as Some) is Code {
-				return self.expanded((known as Some).id(), expected, at);
+				let from = if kind == CALL { Call::of(&found).callee } else { node };
+				let outer = replace(usize)(&mut self.expanding, from);
+				let value = self.expanded((known as Some).id(), expected, at);
+				self.expanding = outer;
+				return value;
 			}
 			if known is Some && self.draft.ghost {
 				if (known as Some) is Function {
@@ -10712,6 +10707,9 @@ impl Lowering {
 		}
 		self.draft.slots.try_index(local.place.slot).or_panic().name = binding.name;
 		self.draft.locals.push(Variable { name: binding.name, operand: local.named() });
+		if self.watch.on && binding.name.len != 0 && binding.name[0] != '~' {
+			self.watch.bound.push(TypedAt { at: self.typing.evaluator.at(binding.value), ty: ty });
+		}
 		if unset {
 			self.draft.emit(Inst::about(Inst::CHANGED, local, Inst::UNSET), ty, at);
 		}

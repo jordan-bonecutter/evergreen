@@ -170,7 +170,7 @@ function expressions(bare) {
       node($, 'marker_expression'),
       node($, 'try_expression'),
       node($, 'generic_expression'),
-      ...(bare ? [] : [$.struct_expression]),
+      ...(bare ? [] : [$.struct_expression, $.holed_block]),
       $._primary,
     ),
 
@@ -279,7 +279,8 @@ module.exports = grammar({
   // A `<` after a value either compares or opens type arguments; both are
   // tried, and `generic_expression` wins by dynamic precedence.
   conflicts: ($) => [
-    [$._primary, $.arm],
+    [$._type_postfix, $._primary, $.block_inputs],
+    [$._primary, $.block_inputs],
     [$._operand, $.generic_expression],
     [$._bare_operand, $._bare_generic_expression],
     [$.struct_type, $._plain_struct_type],
@@ -818,7 +819,7 @@ module.exports = grammar({
       field('value', $._expression),
     ),
 
-    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument, $.arm), ','), ')'),
+    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument), ','), ')'),
 
     // `owned(const T)`: the owner reads and frees the `T`, never writes it.
     // `shared(volatile T)`: holders on any thread, touched only through atomic steps.
@@ -878,14 +879,14 @@ module.exports = grammar({
       optional(seq('->', field('result', choice($.inferred_type, $._type_postfix)))),
     )),
 
-    // `Parser::arm`: `select(woke = tick => .., late => ..)`, an arm among a call's arguments. A
-    // name before `=>` there starts an arm and never an implication.
-    arm: ($) => prec.dynamic(2, seq(
-      field('name', $.identifier),
-      optional(seq('=', field('given', $._operand))),
-      '=>',
-      field('value', $._expression),
+    // `Parser::holed`: `(woke, late) { .. }`, a block that names its inputs, given where a
+    // `codeblock` with holes is taken.
+    holed_block: ($) => prec.dynamic(2, seq(
+      field('inputs', $.block_inputs),
+      field('body', $.block),
     )),
+
+    block_inputs: ($) => seq('(', field('name', $.identifier), repeat(seq(',', field('name', $.identifier))), optional(','), ')'),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

@@ -48,13 +48,14 @@ const BOUND = 43;
 const ATTACH = 44;
 const FN_POINTER = 45;
 const CODEBLOCK = 46;
+const HOLED = 47;
 
 /// What the parser spells the kind `name` of an ideal fn's parameter as, so the word stays free to
 /// name anything else.
 const NAME_KIND = "core::name";
 
 fn is_expression(kind: usize) -> bool {
-	kind < LET || kind == ATTACH || kind == FN_POINTER || kind == CODEBLOCK
+	kind < LET || kind == ATTACH || kind == FN_POINTER || kind == CODEBLOCK || kind == HOLED
 }
 
 ideal fn holder(T: type, kind: Integer) -> fn(&Node) -> T {
@@ -102,6 +103,9 @@ type FnPointer = struct { parameters: usize; result: usize; ideal: bool; };
 impl FnPointer { const of = holder(Self, FN_POINTER); }
 type Codeblock = struct { holes: usize; result: usize; };
 impl Codeblock { const of = holder(Self, CODEBLOCK); }
+/// A block that names its inputs, `(a, b) { .. }`: the names, each a `MARKER`, and the block.
+type Holed = struct { names: usize; body: usize; };
+impl Holed { const of = holder(Self, HOLED); }
 type Function = struct { declaration: usize; };
 impl Function { const of = holder(Self, FUNCTION); }
 type Assign = struct { target: usize; value: usize; };
@@ -203,6 +207,7 @@ type Payload = Number
 	| Attach
 	| FnPointer
 	| Codeblock
+	| Holed
 	| Function
 	| Let
 	| Assign
@@ -248,6 +253,7 @@ type Node = struct {
 	fact attach = self.kind == ATTACH <=> typeof(self.payload) == Attach;
 	fact fn_pointer = self.kind == FN_POINTER <=> typeof(self.payload) == FnPointer;
 	fact codeblock = self.kind == CODEBLOCK <=> typeof(self.payload) == Codeblock;
+	fact holed = self.kind == HOLED <=> typeof(self.payload) == Holed;
 	fact function = self.kind == FUNCTION <=> typeof(self.payload) == Function;
 	fact let = self.kind == LET || self.kind == CONST <=> typeof(self.payload) == Let;
 	fact assign = self.kind == ASSIGN <=> typeof(self.payload) == Assign;

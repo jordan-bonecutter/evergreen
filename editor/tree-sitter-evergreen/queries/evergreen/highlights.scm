@@ -169,7 +169,7 @@
   function: (identifier) @function.builtin)
 
 ; `select(..) { woke = tick => .., }`: each arm names what its code reads.
-(arm
+(block_inputs
   name: (identifier) @variable.parameter)
 
 ; ------------------------------------------------------------ keywords

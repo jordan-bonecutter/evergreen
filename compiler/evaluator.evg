@@ -5000,7 +5000,8 @@ impl Evaluator {
 	/// `wanted`: held as it is written, not run. In ideal code only `{ .. }` writes one, and any
 	/// other expression is evaluated to one that code already holds.
 	mut method& written_block(node: usize, wanted: usize, home: usize, scope: usize) -> Value {
-		if self.calls.len != 0 && self.tree.nodes.try_index(node).or_panic().kind != BLOCK {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if self.calls.len != 0 && found.kind != BLOCK && found.kind != HOLED {
 			let held = self.argument(node, scope);
 			if self.flow == flow::NEXT && !(held is Code) {
 				return self.error(
@@ -5011,7 +5012,7 @@ impl Evaluator {
 			return held;
 		}
 		self.splices.push(Splice {
-			node: node,
+			node: if found.kind == HOLED { Holed::of(&found).body } else { node },
 			kind: wanted,
 			home: home,
 			scope: scope,
@@ -5019,6 +5020,7 @@ impl Evaluator {
 			first: 0,
 			last: 0,
 			after: 0,
+			names: if found.kind == HOLED { Holed::of(&found).names } else { NONE },
 		});
 		Value::Code(self.splices.len - 1)
 	}

@@ -444,17 +444,27 @@ impl Notes {
 	}
 
 	mut method& bindings() {
+		let bound = HashMap(usize, usize)::new();
+		for i in 0..self.lowering.watch.bound.len {
+			let typed = *self.lowering.watch.bound.try_index(i).or_panic();
+			if bound.get(&typed.at) is None {
+				bound.insert(typed.at, typed.ty);
+			}
+		}
 		let tree = &self.lowering.typing.evaluator.tree;
 		for node in 0..tree.nodes.len {
 			let found = *tree.nodes.try_index(node).or_panic();
 			if found.kind == LET && self.watched(found.at) && Let::of(&found).annotation == NONE {
 				let binding = Let::of(&found);
-				let ty = self.types.get(&tree.nodes.try_index(binding.value).or_panic().at);
+				let ty = bound.get(&tree.nodes.try_index(binding.value).or_panic().at);
 				let file = self.lowering.typing.evaluator.modules.sources.file_at(found.at);
 				let from = found.at - file.start;
 				if ty is Some && file.text.try_after(from).or_panic().starts_with("let ") {
 					let end = word_position(file.text, from + 4, binding.name) + binding.name.len;
 					self.add("L\t{file.path}\t{end}\t{self.lowering.typing.show(*(ty as Some))}\n");
+					self.add(
+						"T\t{file.path}\t{end - binding.name.len}\t{self.lowering.typing.show(*(ty as Some))}\n"
+					);
 					self.add("K\t{file.path}\t{end}\t{self.key(self.bottom(*(ty as Some)))}\n");
 				}
 			}
