@@ -191,7 +191,7 @@ verified as its own function. What it calls is lowered for the same `T`, so the
 summaries the proof relies on cover what any type could do.
 
 One thing about `T` is left to the types that are used: whether what it holds
-writes. `made.push(items.pop_last())` passes the borrow check for the abstract
+writes. `made.push(items.pop())` passes the borrow check for the abstract
 `T`, though for `&mut usize` the two arguments may reach one number. The borrow
 check runs for every type, whichever proof it shares, and refuses
 `turned<&mut usize>` at the call that asks for it

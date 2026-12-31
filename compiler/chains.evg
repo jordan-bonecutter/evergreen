@@ -60,7 +60,7 @@ impl Chains {
 			if inst.opens() {
 				self.labels.push(at);
 			} else if kind == Inst::END {
-				let open = self.labels.pop().or_panic();
+				let open = self.labels.try_pop().or_panic();
 				if ended
 					&& routine.insts.try_index(open).or_panic().kind == Inst::IF
 					&& routine.insts.try_index(shut).or_panic().kind == Inst::IF
@@ -113,7 +113,7 @@ impl Chains {
 					)
 					.or_panic() = true;
 			} else if kind == Inst::END {
-				let open = self.labels.pop().or_panic();
+				let open = self.labels.try_pop().or_panic();
 				spare += (insts.try_index(open).or_panic().kind == Inst::BLOCK
 					&& !*(self.left.try_index(open) as Some)).into_usize();
 			}
@@ -132,7 +132,7 @@ impl Chains {
 				self.labels.push(self.depth);
 				self.depth += 1;
 			} else if kind == Inst::END {
-				if self.labels.pop().or_panic() == GONE {
+				if self.labels.try_pop().or_panic() == GONE {
 					continue;
 				}
 				self.depth -= 1;
@@ -358,7 +358,7 @@ impl Chains {
 			self.labels.push(self.depth);
 			self.depth += 1;
 		} else if inst.kind == Inst::END {
-			if self.labels.pop().or_panic() == GONE {
+			if self.labels.try_pop().or_panic() == GONE {
 				return;
 			}
 			self.depth -= 1;
@@ -511,7 +511,7 @@ impl Chains {
 	mut method& inside(zeros: &Zeros, insts: &Vec<Inst>, from: usize, to: usize, label: usize) {
 		self.labels.push(label);
 		self.walk(zeros, insts, from, to);
-		self.labels.pop();
+		self.labels.try_pop();
 	}
 
 	mut method& open(tested: Place, blocks: usize) {
@@ -521,22 +521,22 @@ impl Chains {
 			&& self.output.last().to == tested
 		{
 			tested = self.output.last().from;
-			self.lifted.push(self.output.pop() as Some);
+			self.lifted.push(self.output.try_pop() as Some);
 		}
 		if self.output.len != 0
 			&& self.output.last().kind == Inst::OP
 			&& self.output.last().to == tested
 		{
-			self.lifted.push(self.output.pop() as Some);
+			self.lifted.push(self.output.try_pop() as Some);
 			if self.output.len != 0 && self.output.last().kind == Inst::LITERAL {
-				self.lifted.push(self.output.pop() as Some);
+				self.lifted.push(self.output.try_pop() as Some);
 			}
 		}
 		for i in 0..blocks {
 			self.output.push(Inst::mark(Inst::BLOCK));
 		}
 		while self.lifted.len != 0 {
-			self.output.push(self.lifted.pop() as Some);
+			self.output.push(self.lifted.try_pop() as Some);
 		}
 		self.depth += blocks;
 	}

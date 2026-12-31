@@ -509,7 +509,7 @@ impl Verifier {
 				}
 				self.walk.suspended.push(held);
 			} else if inst.kind == Inst::RESUME {
-				self.walk.suspended.pop();
+				self.walk.suspended.try_pop();
 			} else if self.walk.live {
 				if !self.borrows.summaries.try_index(index).or_panic().owed.is_empty() {
 					self.owes(inst, i);
@@ -868,7 +868,7 @@ impl Verifier {
 	}
 
 	mut method& shift(inst: Inst) {
-		let transit = self.walk.transits.pop().or_panic();
+		let transit = self.walk.transits.try_pop().or_panic();
 		let object = transit.object;
 		let spot = self.instance(inst).spot;
 		let union = inst.ty;
@@ -1128,7 +1128,7 @@ impl Verifier {
 	}
 
 	mut method& transit(inst: Inst) {
-		let transit = self.walk.transits.pop().or_panic();
+		let transit = self.walk.transits.try_pop().or_panic();
 		let object = transit.object;
 		let spot = self.instance(inst).spot;
 		let kept = self.lowering.typing.sole(inst.ty);
@@ -1208,7 +1208,7 @@ impl Verifier {
 					.or_panic()
 			);
 		}
-		self.walk.holding.pop();
+		self.walk.holding.try_pop();
 		let found = replace(Option<usize>)(&mut self.walk.gathered, gathered).or_panic();
 		self.walk.retire(self.walk.base, slots);
 		self.walk.windows = windows;
@@ -1294,7 +1294,7 @@ impl Verifier {
 			);
 			i += 1;
 		}
-		self.walk.holding.pop();
+		self.walk.holding.try_pop();
 		self.walk.retire(self.walk.base, slots);
 		self.walk.windows = windows;
 		self.walk.base = base;
@@ -1363,7 +1363,7 @@ impl Verifier {
 					.or_panic()
 			);
 		}
-		self.walk.holding.pop();
+		self.walk.holding.try_pop();
 		self.walk.retire(self.walk.base, slots);
 		self.walk.windows = windows;
 		self.walk.base = base;
@@ -6092,7 +6092,7 @@ impl Verifier {
 
 	mut method& release() {
 		while self.walk.loose.len != 0 {
-			let memory = self.walk.loose.pop() as Some;
+			let memory = self.walk.loose.try_pop() as Some;
 			self.handed(memory.spot(), memory.ty);
 			self.surrender(memory.spot(), memory.ty, memory.term);
 		}
@@ -6485,13 +6485,13 @@ impl Verifier {
 		if kind == Inst::IF && !(self.walk.forks.try_index(top) as Some).split {
 			self.walk.otherwise();
 		}
-		let fork = self.walk.forks.pop() as Some;
+		let fork = self.walk.forks.try_pop() as Some;
 		let paths = fork.paths.take();
 		if kind == Inst::IF && fork.entered {
 			self.join(fork);
 		}
 		while paths.len != 0 {
-			self.join(paths.pop() as Some);
+			self.join(paths.try_pop() as Some);
 		}
 	}
 
@@ -6648,8 +6648,8 @@ fn copy_real(
 			&& !(kind == Inst::CALL && *erased.try_index(inst.number).or_panic())
 		{
 			if kind == Inst::OP && output.len > 1 && waits(output, output.len - 2) {
-				let load = output.pop() as Some;
-				let literal = output.pop() as Some;
+				let load = output.try_pop() as Some;
+				let literal = output.try_pop() as Some;
 				output.push(load);
 				output.push(literal);
 			}
@@ -6669,7 +6669,7 @@ fn copy_real(
 				let bare = output.len;
 				copy_real(insts, at, then, erased, output);
 				if output.len == bare {
-					output.pop();
+					output.try_pop();
 				}
 				at = end;
 			}

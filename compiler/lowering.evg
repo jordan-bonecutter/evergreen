@@ -368,7 +368,7 @@ impl Lowering {
 		}
 		self.defining = true;
 		while self.typing.evaluator.awaited.len != 0 {
-			let waiting = self.typing.evaluator.awaited.pop_last();
+			let waiting = self.typing.evaluator.awaited.pop();
 			self.define(waiting, at);
 		}
 		self.defining = false;
@@ -396,7 +396,7 @@ impl Lowering {
 			}
 			i += 2;
 		}
-		self.typing.evaluator.working.pop();
+		self.typing.evaluator.working.try_pop();
 		self.signed(function, at);
 	}
 	mut method& ahead(function: usize) {
@@ -2209,7 +2209,7 @@ impl Lowering {
 		}
 		if open {
 			self.draft.result = if self.draft.result == 0 { value.ty } else { self.draft.result };
-			self.typing.evaluator.working.pop();
+			self.typing.evaluator.working.try_pop();
 			self.decide(id, signature, declaration.at);
 		}
 		if self.markers != marked {
@@ -2692,7 +2692,7 @@ impl Lowering {
 			for i in 0..fields.count {
 				let field = self.typing.evaluator.types.field(fields, i);
 				if field.name == name && levels.len != 0 {
-					let narrowed = levels.pop() as Some;
+					let narrowed = levels.try_pop() as Some;
 					let low = narrowed.low + field.offset;
 					levels.push(Stretch { low: low, high: low + self.typing.size(field.ty, at) });
 					*ty = field.ty;
@@ -2876,7 +2876,7 @@ impl Lowering {
 			}
 			body = self.related(if all.some { AND } else { IMPLIES }, guard, body, at);
 		}
-		self.draft.locals.pop();
+		self.draft.locals.try_pop();
 		let to = self.temp(self.typing.known.boolean, at);
 		let every = Inst::every(to.place, variable, self.frame(body, at));
 		if opaque {
@@ -3051,7 +3051,7 @@ impl Lowering {
 		let value = self.expr(self.typing.evaluator.binding(call.arguments, 0).value, 0);
 		self.recalling = false;
 		while self.revisited.len != 0 {
-			let read = self.revisited.pop() as Some;
+			let read = self.revisited.try_pop() as Some;
 			if self.casts != casts {
 				self.about(Inst::HOLD, read, Inst::ENTERED, at);
 			}
@@ -7718,8 +7718,8 @@ impl Lowering {
 			}
 		}
 		while self.operands.len != held {
-			let value = self.operands.pop().or_panic();
-			self.store(self.operands.pop().or_panic(), value, at);
+			let value = self.operands.try_pop().or_panic();
+			self.store(self.operands.try_pop().or_panic(), value, at);
 		}
 		self.omitted(result, fields, chosen, at);
 		self.draft.insts.push(
@@ -7731,7 +7731,7 @@ impl Lowering {
 			let index = *self.typing.evaluator.chosen.try_index(chosen + last).or_panic();
 			let field = self.typing.evaluator.types.field(fields, index);
 			if field.ideal && !self.typing.evaluator.holds_type_field(field) {
-				let value = self.operands.pop().or_panic();
+				let value = self.operands.try_pop().or_panic();
 				self.idealize(result, self.typing.rooted(ty, index), value, at);
 			}
 		}
@@ -8298,7 +8298,7 @@ impl Lowering {
 		} else {
 			self.expr(declaration.body, 0)
 		};
-		let stray = self.strays.pop().or_panic();
+		let stray = self.strays.try_pop().or_panic();
 		self.reading = reading;
 		if casts != self.casts && self.recurring.contains(&prop) {
 			self.fail(
@@ -8306,9 +8306,9 @@ impl Lowering {
 				"`{declaration.name}` mentions itself, so it cannot change a type with `as`: cast the argument where it is called".into(),
 			);
 		}
-		self.bases.pop();
-		self.entered.pop();
-		self.unfolding.pop();
+		self.bases.try_pop();
+		self.entered.try_pop();
+		self.unfolding.try_pop();
 		if self.recurring.contains(&prop) {
 			for i in first..self.reads.len {
 				self.draft.insts
@@ -8882,13 +8882,13 @@ impl Lowering {
 	mut method& unwatch(first: usize, at: usize) {
 		let kept = Vec<CalledAt>::new();
 		while self.watch.called.len > first {
-			let called = self.watch.called.pop();
+			let called = self.watch.called.try_pop();
 			if called is Some && (called as Some).at != at {
 				kept.push(called as Some);
 			}
 		}
 		while kept.len != 0 {
-			self.watch.called.push(kept.pop().or_panic());
+			self.watch.called.push(kept.try_pop().or_panic());
 		}
 	}
 
@@ -9350,7 +9350,7 @@ impl Lowering {
 			self.lambda(declaration);
 		}
 		while self.captures.visits.len != 0 {
-			let visit = self.captures.visits.pop() as Some;
+			let visit = self.captures.visits.try_pop() as Some;
 			self.visit(visit.node, visit.how);
 		}
 		if self.captures.caught.len != 0 {
@@ -9804,7 +9804,7 @@ impl Lowering {
 		self.leaving(mark, scope);
 		self.draft.locals.truncate(mark);
 		while self.draft.typed.len != 0 && self.draft.typed.last().declared >= first {
-			self.draft.typed.pop();
+			self.draft.typed.try_pop();
 		}
 		if value.indirect || (!value.fresh && value.place.slot >= first) {
 			let kept = self.temp(value.ty, at).guarded(value);
@@ -9871,12 +9871,17 @@ impl Lowering {
 		self.draft.open(Inst::open(Inst::BLOCK, self.draft.slots.len));
 		self.block(node, 0);
 		self.draft.close();
-		self.draft.loops.pop().or_panic().left
+		self.draft.loops.try_pop().or_panic().left
 	}
 
 	mut method& again(first: usize, forms: Vec<Form>) {
 		self.draft.typed = forms;
-		self.loop_facts(self.draft.carried(first), first, self.trying.pop().or_panic(), Inst::KEPT);
+		self.loop_facts(
+			self.draft.carried(first),
+			first,
+			self.trying.try_pop().or_panic(),
+			Inst::KEPT,
+		);
 		self.facts.truncate(first);
 		self.draft.insts.push(Inst::branch(0));
 		self.draft.close();
@@ -10063,7 +10068,7 @@ impl Lowering {
 		}
 		self.counting = outer;
 		self.instants = made;
-		self.draft.updating.pop();
+		self.draft.updating.try_pop();
 		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		for i in 0..lines.len {
 			self.draft.insts.push(lines[i]);
@@ -10438,7 +10443,7 @@ impl Lowering {
 		self.draft.locals.push(Variable { name: range.name, operand: index.named() });
 		self.loop_body(range.body, facts, false);
 		self.leaving(self.draft.locals.len - 1, range.body);
-		self.draft.locals.pop();
+		self.draft.locals.try_pop();
 		if !risen && self.draft.touched(index.place.slot, past) {
 			*self.draft.insts.try_index(past).or_panic() = Inst::mark(Inst::GHOST);
 		}
@@ -10493,7 +10498,7 @@ impl Lowering {
 		self.formed(each.name, given, at);
 		self.loop_body(each.body, facts, false);
 		self.leaving(self.draft.locals.len - 1, each.body);
-		self.draft.locals.pop();
+		self.draft.locals.try_pop();
 		self.again(facts, forms);
 	}
 }

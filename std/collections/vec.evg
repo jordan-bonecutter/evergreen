@@ -132,18 +132,18 @@ impl<T, A> Vec<T, A> {
 	}
 
 	/// Removes and returns the last item, or `None` when the vector is empty.
-	mut method& pop() -> Option<T>
+	mut method& try_pop() -> Option<T>
 		ensures result is Some <=> old(self.len) != 0
 		ensures self.len == old(self.len) - 1 || (self.len == 0 && old(self.len) == 0)
 	{
 		if self.len == 0 {
 			return Option::None();
 		}
-		Option::Some(self.pop_last())
+		Option::Some(self.pop())
 	}
 
 	/// Removes and returns the last item of a vector proven not empty.
-	mut method& pop_last() -> T where self.len > 0 ensures self.len == old(self.len) - 1 {
+	mut method& pop() -> T where self.len > 0 ensures self.len == old(self.len) - 1 {
 		update self.initialized_up_to_length by {
 			self.len -= 1;
 			self.data[self.len] as T
@@ -186,7 +186,7 @@ impl<T, A> Vec<T, A> {
 			let start = self.len;
 			fact between = (len <= start => len <= self.len) && (start <= len => self.len == start);
 			while self.len > len {
-				self.pop();
+				self.try_pop();
 			}
 		} else if len < self.len {
 			self.len = len;
@@ -242,7 +242,7 @@ impl<T, A> Vec<T, A> {
 		for i in at + 1..self.len {
 			self.swap(i - 1, i);
 		}
-		self.pop_last()
+		self.pop()
 	}
 
 	/// The item at `at` taken out, or `None` when `at` is past the end.
@@ -398,7 +398,7 @@ impl<T, A> Close for Vec<T, A> where implements(T, Close) {
 	method close() -> Result<(), T::Fault> {
 		let first = Result<(), T::Fault>::Ok(());
 		while self.len > 0 {
-			let closed = self.pop_last().close();
+			let closed = self.pop().close();
 			if first is Ok {
 				first = closed;
 			}

@@ -543,7 +543,7 @@ freely. On an unsigned type `a.checked_mul(b)` is an `Option` holding exactly
 A loop forgets what is known about the memory its body can write: what a
 pointer it stores through, or a reference it hands to a call that writes it,
 can reach. So `v.len` survives a loop that writes `v`'s items or pushes to
-another `Vec`, and not one that calls `v.pop()`.
+another `Vec`, and not one that calls `v.try_pop()`.
 
 A `while true` that no `break` leaves never falls through, so it can end a
 function: nothing is owed after it, neither a value nor the `ensures`, which
@@ -1230,7 +1230,7 @@ Inside one function two references may still reach the same storage, as
 pointer forgets what was known behind every pointer that may reach the same
 storage, and a call forgets what the arguments its callee writes through
 may reach. Behind a `&mut` argument that is only the fields the callee
-writes: `values.pop()` keeps what is known about `values.capacity`. Fields
+writes: `values.try_pop()` keeps what is known about `values.capacity`. Fields
 that share a pointer-size word are forgotten together, and an array the
 callee indexes counts as written. What a written field holds afterwards is
 the callee's to promise, with `old` for its value on entry:

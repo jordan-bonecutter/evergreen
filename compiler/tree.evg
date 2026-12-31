@@ -260,54 +260,6 @@ impl Tree {
 		self.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: list } })
 	}
 
-	mut method& writer(pieces: usize, sink: usize, formats: &mut Vec<usize>, at: usize) -> usize {
-		let statements = Vec<usize>::new();
-		for i in 0..self.count(pieces) {
-			let piece = self.item(pieces, i);
-			let found = *self.nodes.try_index(piece).or_panic();
-			let to = self.named("\{", found.at);
-			if found.kind != PIECE {
-				let call = self.sent(piece, "format", to, found.at);
-				formats.push(Call::of(&self.expect(call, CALL)).callee);
-				statements.push(call);
-			} else if Text::of(&found).bytes.len != 0 {
-				let text = self.add(Node {
-					kind: TEXT,
-					at: found.at,
-					payload: Text { bytes: Text::of(&found).bytes },
-				});
-				statements.push(self.sent(to, "push_str", text, found.at));
-			}
-		}
-		let parameters = Vec<usize>::new();
-		parameters.push(self.bound("\{", sink, at));
-		let list = self.list(&parameters);
-		let body = self.block(&statements, NONE, at);
-		self.declare(Declaration {
-			name: "",
-			ideal: false,
-			parameters: list,
-			result: NONE,
-			requires: Tree::EMPTY,
-			ensures: Tree::EMPTY,
-			modifies: Tree::EMPTY,
-			body: body,
-			is_op: false,
-			trusted: false,
-			at: at,
-			generic: false,
-			bounds: Tree::EMPTY,
-			defaults: Tree::EMPTY,
-			apart: false,
-			prop: false,
-			captures: false,
-			variant: Tree::EMPTY,
-			inferred: NONE,
-			quiet: false,
-			claimed: false,
-		})
-	}
-
 	mut method& declare(declaration: Declaration) -> usize {
 		self.declarations.push(declaration);
 		self.declarations.len - 1
@@ -568,15 +520,15 @@ impl Tree {
 	/// The `if` chain of a `match`'s arms, each taken when its test holds, the last when none
 	/// before it did.
 	mut method& arms(tests: &mut Vec<usize>, arms: &mut Vec<usize>, at: usize) -> usize {
-		let chain = arms.pop().or_panic();
-		tests.pop();
+		let chain = arms.try_pop().or_panic();
+		tests.try_pop();
 		while arms.len != 0 {
 			chain = self.add(Node {
 				kind: IF,
 				at: at,
 				payload: If {
-					condition: tests.pop().or_panic(),
-					then: arms.pop().or_panic(),
+					condition: tests.try_pop().or_panic(),
+					then: arms.try_pop().or_panic(),
 					otherwise: chain,
 				},
 			});
@@ -782,16 +734,16 @@ impl Tree {
 			let chain = if lone {
 				self.unheld(payload, bare, empty, &mut facts, at)
 			} else {
-				owners.pop();
-				dropped.pop() as Some
+				owners.try_pop();
+				dropped.try_pop() as Some
 			};
 			while dropped.len != 0 {
 				chain = self.add(Node {
 					kind: IF,
 					at: at,
 					payload: If {
-						condition: owners.pop().or_panic(),
-						then: dropped.pop() as Some,
+						condition: owners.try_pop().or_panic(),
+						then: dropped.try_pop() as Some,
 						otherwise: chain,
 					},
 				});

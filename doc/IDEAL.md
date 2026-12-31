@@ -17,7 +17,7 @@ type Id<T, In: ideal Arena<T>> = struct {
 };
 
 mut method& push(value: T) -> Id<T, In: self> ensures self.items.len == old(self.items.len) + 1 ensures result.at == old(self.items.len)
-mut method& pop() -> Option<T>
+mut method& try_pop() -> Option<T>
 method& index(id: Id<T, In: self>) -> &T where id.at < self.items.len
 method& try_index(id: Id<T, In: self>) -> Option<&T>
 ```
@@ -29,7 +29,7 @@ an ordinary fact, `id.at < nodes.items.len`, the same one `v[i]` needs:
 let k = nodes.push(node);     // k: Id<Node, In: nodes>, and k.at < nodes.items.len
 nodes[k]                      // proven, no test
 nodes.push(other);            // the length grew: still proven
-nodes.pop();                  // the length shrank: no longer known
+nodes.try_pop();                  // the length shrank: no longer known
 nodes[k]                      // refused: cannot prove `id.at < self.items.len`
 nodes.try_index(k)            // an Option, tested at run time
 if k.at < nodes.items.len { nodes[k] }
