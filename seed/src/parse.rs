@@ -319,6 +319,9 @@ impl Parser {
         if !member && self.starts("trait") {
             self.at += 2;
             self.generics()?;
+            while !self.is("{") {
+                self.at += 1;
+            }
             let mut depth = 0;
             loop {
                 depth += self.is("{") as usize;
