@@ -538,7 +538,7 @@ impl Solving {
 			return Self::solved(typing.known.string);
 		}
 		if found.kind == BORROW {
-			return self.borrow(typing, Borrow::of(&found), expected);
+			return self.borrow(typing, Borrow::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == CAST {
 			return self.cast(typing, Cast::of(&found), typing.evaluator.at(node));
@@ -1127,6 +1127,7 @@ impl Solving {
 		typing: &mut Typing,
 		borrow: Borrow,
 		expected: Option<TypeId>,
+		at: usize,
 	) -> Option<Typed> {
 		let wanted = Self::raw(expected);
 		let inner = self.expr(typing, borrow.operand, type_named(typing.pointee(wanted)))?;
@@ -1137,11 +1138,11 @@ impl Solving {
 			inner.ty.into_usize(),
 			typing.borrow_grant(borrow, inner),
 		);
-		if wanted != 0 && ty != wanted && typing.inward(ty, wanted) {
-			return Self::unsolved();
-		}
 		let lent = Typed::owned(type_named(ty)?);
 		lent.lent = borrow.mutable;
+		if wanted != 0 && ty != wanted && typing.inward(ty, wanted) {
+			return typing.recast_found(lent, wanted, at);
+		}
 		Option::Some(lent)
 	}
 
