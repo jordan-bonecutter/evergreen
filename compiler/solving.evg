@@ -994,10 +994,12 @@ impl Solving {
 			}
 			return self.expanded(typing, call.callee, made.id(), expected);
 		}
+		if !typing.is_prop(id) && !typing.lemma(id) && typing.evaluator.templated(id) is Some {
+			return self.inferred(typing, function, call.arguments, expected, at);
+		}
 		if typing.is_prop(id)
 			|| typing.lemma(id)
 			|| typing.is_ideal(id)
-			|| typing.evaluator.templated(id) is Some
 			|| typing.depends(id)
 			|| typing.evaluator.signature(id).parameters.count != count
 		{
@@ -1005,6 +1007,126 @@ impl Solving {
 		}
 		let signature = Self::signed(typing, function);
 		self.called(typing, function, signature, call.arguments, Self::any())
+	}
+
+	/// A call of the generic function `template` that does not say its type arguments: they are
+	/// told by the arguments, each read as what its parameter hopes for and then tied to how the
+	/// parameter is written, and by what the call is wanted to give. A bare number waits for the
+	/// others when its parameter is not settled without them. Unsolved when an argument is, or
+	/// when the arguments do not tell every type argument.
+	mut method& inferred(
+		typing: &mut Typing,
+		template: FunctionId,
+		arguments: usize,
+		expected: Option<TypeId>,
+		at: usize,
+	) -> Option<Typed> {
+		let id = template.into_usize();
+		let outer = *typing.evaluator.tree.declarations
+			.try_index(typing.evaluator.functions.try_index(id).or_panic().declaration)
+			.or_panic();
+		let inner = *typing.evaluator.tree.declarations
+			.try_index(typing.evaluator.templated(id)?)
+			.or_panic();
+		let count = typing.evaluator.tree.count(arguments);
+		if typing.evaluator.tree.count(inner.parameters) != count {
+			return Self::unsolved();
+		}
+		let mark = typing.evaluator.scopes.locals.len;
+		let scope = typing.evaluator.scopes.open(
+			typing.evaluator.functions.try_index(id).or_panic().scope,
+			0,
+		);
+		let given = Vec<usize>::new();
+		let all = true;
+		for i in 0..count {
+			let waits = typing.evaluator.tree.nodes
+				.try_index(typing.evaluator.binding(arguments, i).value)
+				.or_panic().kind
+				== NUMBER
+				&& typing.evaluator.unsettled(
+					typing.evaluator.binding(inner.parameters, i).value,
+					scope,
+					outer.parameters,
+				);
+			let told = if waits {
+				Self::any()
+			} else {
+				self.telling(typing, arguments, inner.parameters, i, scope, outer.parameters)
+			};
+			all = all && (waits || told is Some);
+			given.push(Self::raw(told));
+		}
+		if all && expected is Some && inner.result != NONE {
+			typing.evaluator.unify(inner.result, Self::raw(expected), scope, outer.parameters);
+		}
+		typing.evaluator.settle(id, scope);
+		for i in 0..count {
+			if all && *given.try_index(i).or_panic() == 0 {
+				let told = self.telling(
+					typing,
+					arguments,
+					inner.parameters,
+					i,
+					scope,
+					outer.parameters,
+				);
+				all = told is Some;
+				*given.try_index(i).or_panic() = Self::raw(told);
+			}
+		}
+		for i in 0..typing.evaluator.tree.count(outer.parameters) {
+			let name = typing.evaluator.binding(outer.parameters, i).name;
+			all = all && typing.evaluator.scopes.local(scope, name) != 0;
+		}
+		if !all {
+			typing.evaluator.scopes.close(scope, mark);
+			return Self::unsolved();
+		}
+		let function = function_named(typing.evaluator.deduce(id, scope, at));
+		typing.evaluator.scopes.close(scope, mark);
+		let made = function?;
+		if typing.is_ideal(made.into_usize()) || typing.depends(made.into_usize()) {
+			return Self::unsolved();
+		}
+		let signature = Self::signed(typing, made);
+		if signature.parameters.count != count || signature.result == 0 {
+			return Self::unsolved();
+		}
+		for i in 0..count {
+			*given.try_index(i).or_panic() = typing.passed_as(
+				*given.try_index(i).or_panic(),
+				typing.evaluator.parameter(signature, i),
+				false,
+			);
+		}
+		Self::solved(typing.returned(made.into_usize(), signature, &given))
+	}
+
+	/// What argument `index` of a generic call is passed as, having told the type arguments its
+	/// parameter is written with; none when the argument is not solved. A format string passed
+	/// where anything that turns into a `String` is taken is built another way, and not read yet.
+	mut method& telling(
+		typing: &mut Typing,
+		arguments: usize,
+		parameters: usize,
+		index: usize,
+		scope: usize,
+		generics: usize,
+	) -> Option<TypeId> {
+		let value = typing.evaluator.binding(arguments, index).value;
+		let annotation = typing.evaluator.binding(parameters, index).value;
+		let want = typing.evaluator.hoped(annotation, scope, generics);
+		if want == 0 {
+			want = typing.listed_array(annotation, value, scope, generics);
+		}
+		if want == 0 && typing.evaluator.tree.nodes.try_index(value).or_panic().kind == FORMAT {
+			return Option::None();
+		}
+		let found = self.expr(typing, value, type_named(want))?.ty.into_usize();
+		let given = if want == 0 || typing.lendable(found, want) { found } else { want };
+		typing.evaluator.unify(annotation, given, scope, generics);
+		type_named(given)
 	}
 
 	/// An operator between two values: what the method that carries it out gives. The right side
