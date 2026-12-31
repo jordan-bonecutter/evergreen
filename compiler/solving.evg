@@ -1024,6 +1024,9 @@ impl Solving {
 			}
 		}
 		let method = function_named(typing.find(ty, access.name, self.scope, at))?;
+		if typing.evaluator.templated(method.into_usize()) is Some {
+			return self.inferred(typing, method, Option::Some(receiver), call, expected, at);
+		}
 		let tying = typing.evaluator.ideals != 0 && typing.depends(method.into_usize());
 		if typing.is_ideal(method.into_usize()) || (tying && self.adrift) {
 			return Self::unsolved();
@@ -1536,7 +1539,7 @@ impl Solving {
 			return self.expanded(typing, call.callee, made.id(), expected);
 		}
 		if !typing.is_prop(id) && !typing.lemma(id) && typing.evaluator.templated(id) is Some {
-			return self.inferred(typing, function, call, expected, at);
+			return self.inferred(typing, function, Self::unsolved(), call, expected, at);
 		}
 		self.plainly(typing, function, call.arguments, at)
 	}
@@ -1611,11 +1614,13 @@ impl Solving {
 	mut method& inferred(
 		typing: &mut Typing,
 		template: FunctionId,
+		receiver: Option<Typed>,
 		call: Call,
 		expected: Option<TypeId>,
 		at: usize,
 	) -> Option<Typed> {
 		let arguments = call.arguments;
+		let first: usize = if receiver is Some { 1 } else { 0 };
 		let id = template.into_usize();
 		let outer = *typing.evaluator.tree.declarations
 			.try_index(typing.evaluator.functions.try_index(id).or_panic().declaration)
@@ -1624,7 +1629,7 @@ impl Solving {
 			.try_index(typing.evaluator.templated(id)?)
 			.or_panic();
 		let count = typing.evaluator.tree.count(arguments);
-		if typing.evaluator.tree.count(inner.parameters) != count {
+		if typing.evaluator.tree.count(inner.parameters) != count + first {
 			return Self::unsolved();
 		}
 		let mark = typing.evaluator.scopes.locals.len;
@@ -1632,6 +1637,10 @@ impl Solving {
 			typing.evaluator.functions.try_index(id).or_panic().scope,
 			0,
 		);
+		if receiver is Some {
+			typing.evaluator.type_at(typing.evaluator.binding(inner.parameters, 0).value, scope);
+			typing.evaluator.settle(id, scope);
+		}
 		let given = Vec<usize>::new();
 		let wants = Vec<usize>::filled(0, count);
 		let all = true;
@@ -1641,7 +1650,7 @@ impl Solving {
 				.or_panic().kind
 				== NUMBER
 				&& typing.evaluator.unsettled(
-					typing.evaluator.binding(inner.parameters, i).value,
+					typing.evaluator.binding(inner.parameters, first + i).value,
 					scope,
 					outer.parameters,
 				);
@@ -1652,6 +1661,7 @@ impl Solving {
 					typing,
 					arguments,
 					inner.parameters,
+					first,
 					i,
 					scope,
 					outer.parameters,
@@ -1671,6 +1681,7 @@ impl Solving {
 					typing,
 					arguments,
 					inner.parameters,
+					first,
 					i,
 					scope,
 					outer.parameters,
@@ -1695,25 +1706,32 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, made);
-		if signature.parameters.count != count || signature.result == 0 {
+		if signature.parameters.count != count + first || signature.result == 0 {
 			return Self::unsolved();
 		}
-		self.calls.insert(
-			call.callee,
-			Called { function: made.into_usize(), first: self.passed.len },
-		);
-		for i in 0..count {
-			self.passed.push(*wants.try_index(i).or_panic());
-			self.passed.push(*given.try_index(i).or_panic());
+		let passed = Vec<usize>::new();
+		if receiver is Some {
+			passed.push(Self::aimed(typing, receiver as Some, made)?.into_usize());
+		} else {
+			self.calls.insert(
+				call.callee,
+				Called { function: made.into_usize(), first: self.passed.len },
+			);
+			for i in 0..count {
+				self.passed.push(*wants.try_index(i).or_panic());
+				self.passed.push(*given.try_index(i).or_panic());
+			}
 		}
 		for i in 0..count {
-			*given.try_index(i).or_panic() = typing.passed_as(
-				*given.try_index(i).or_panic(),
-				typing.evaluator.parameter(signature, i),
-				false,
+			passed.push(
+				typing.passed_as(
+					*given.try_index(i).or_panic(),
+					typing.evaluator.parameter(signature, first + i),
+					false,
+				)
 			);
 		}
-		Self::solved(typing.returned(made.into_usize(), signature, &given))
+		Self::solved(typing.returned(made.into_usize(), signature, &passed))
 	}
 
 	/// What argument `index` of a generic call is passed as, having told the type arguments its
@@ -1723,13 +1741,14 @@ impl Solving {
 		typing: &mut Typing,
 		arguments: usize,
 		parameters: usize,
+		first: usize,
 		index: usize,
 		scope: usize,
 		generics: usize,
 		wants: &mut Vec<usize>,
 	) -> Option<TypeId> {
 		let value = typing.evaluator.binding(arguments, index).value;
-		let annotation = typing.evaluator.binding(parameters, index).value;
+		let annotation = typing.evaluator.binding(parameters, first + index).value;
 		let want = typing.evaluator.hoped(annotation, scope, generics);
 		if want == 0 {
 			want = typing.listed_array(annotation, value, scope, generics);
