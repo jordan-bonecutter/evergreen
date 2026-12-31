@@ -1588,13 +1588,32 @@ impl Solving {
 
 	/// A call of a local that holds a function by its name, as a parameter given `compare` is
 	/// called: a call of that function. One that takes its one argument apart, a tuple for
-	/// several parameters, is not solved yet.
+	/// several parameters, is not solved yet. A local that holds a pointer to a function is
+	/// called with each argument asked to be what the pointer's type takes, and gives what that
+	/// type gives.
 	mut method& through(typing: &mut Typing, call: Call, at: usize) -> Option<Typed> {
 		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if callee.kind != NAME {
 			return Self::unsolved();
 		}
 		let holder = self.named(Named::of(&callee).name)?;
+		let pointer = holder.ty.into_usize();
+		if typing.evaluator.types.all.try_index(pointer).or_panic().is_routine() {
+			let count = typing.evaluator.tree.count(call.arguments);
+			if count + 1 != typing.evaluator.types.all.try_index(pointer).or_panic().count
+				|| typing.evaluator.tied(pointer)
+			{
+				return Self::unsolved();
+			}
+			for i in 0..count {
+				self.expr(
+					typing,
+					typing.evaluator.binding(call.arguments, i).value,
+					type_named(typing.evaluator.types.taken(pointer, i)),
+				);
+			}
+			return Self::solved(typing.evaluator.types.returned(pointer));
+		}
 		let function = function_named(typing.item(holder.ty.into_usize())?)?;
 		let id = function.into_usize();
 		if typing.evaluator.templated(id) is Some
