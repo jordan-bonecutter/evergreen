@@ -269,7 +269,8 @@ fn spliced(
 
 /// The code of a block argument as a function of its one hole, `name`, to be run later: an
 /// anonymous function that holds what it uses of the place it is written, as any closure does.
-/// The hole is what the type of the local `of` calls its `Out`. What would leave the function
+/// The hole is what the type of the local `of` calls its `Out`, and so is what the code gives of
+/// the local `gives`, when one is named. What would leave the function
 /// around the call is refused with `reason`, since that function is over when this runs.
 fn deferred_code(
 	evaluator: &mut Evaluator,
@@ -303,6 +304,17 @@ fn deferred_code(
 	let parameters = Vec<usize>::new();
 	parameters.push(evaluator.tree.bound(name.leak().as_str(), typed, evaluator.at(written.node)));
 	let body = evaluator.tree.block(&Vec<usize>::new(), written.node, at);
+	let gives = String::new();
+	evaluator.bytes_into(step_part(evaluator, given, "gives"), &mut gives.bytes);
+	if gives.len() != 0 {
+		let same = evaluator.typed_name(local_name(gives.as_str(), held).as_str());
+		let result = evaluator.tree.add(Node {
+			kind: PATH,
+			at: evaluator.at(written.node),
+			payload: Access { base: evaluator.tree.named(same, at), name: "Out" },
+		});
+		return Option::Some(evaluator.tree.generated_function("", &parameters, result, body, at));
+	}
 	let made = evaluator.tree.generated_function("", &parameters, NONE, body, at);
 	let declaration = Function::of(&evaluator.tree.expect(made, FUNCTION)).declaration;
 	let none = evaluator.tree.list(&Vec<usize>::new());
