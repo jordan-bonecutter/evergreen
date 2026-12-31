@@ -134,6 +134,8 @@ type Lowering = struct {
 	solved: usize;
 	unsolved: Vec<usize>;
 	lowered: usize;
+	stated: usize;
+	unwalked: usize;
 	reason: str;
 	holder: usize;
 	calling: usize;
@@ -238,6 +240,8 @@ impl Lowering {
 			solved: 0,
 			unsolved: Vec<usize>::new(),
 			lowered: 0,
+			stated: 0,
+			unwalked: 0,
 			reason: "",
 			holder: 0,
 			calling: 0,
@@ -2299,6 +2303,7 @@ impl Lowering {
 			&& !self.draft.ghost
 			&& !self.typing.lemma(id)
 		{
+			self.solving.walked = true;
 			self.solving.scope = self.draft.scope;
 			self.solving.result = signature.result;
 			for i in 0..signature.parameters.count {
@@ -9085,7 +9090,11 @@ impl Lowering {
 		self.depth -= 1;
 		self.lowered += 1;
 		let solved = self.solving.found.get(&node);
-		if solved is None {
+		if solved is None && self.draft.ghost {
+			self.stated += 1;
+		} else if solved is None && !self.solving.walked {
+			self.unwalked += 1;
+		} else if solved is None {
 			let kind = self.typing.evaluator.tree.nodes.try_index(node).or_panic().kind;
 			while self.unsolved.len <= kind {
 				self.unsolved.push(0);
