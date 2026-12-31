@@ -666,7 +666,8 @@ impl Solving {
 			}
 		}
 		let method = function_named(typing.find(ty, access.name, self.scope, at))?;
-		if typing.is_ideal(method.into_usize()) || typing.depends(method.into_usize()) {
+		let tying = typing.evaluator.ideals != 0 && typing.depends(method.into_usize());
+		if typing.is_ideal(method.into_usize()) || (tying && self.adrift) {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, method);
@@ -674,7 +675,28 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let first = Self::aimed(typing, receiver, method);
+		if tying {
+			let texts = Vec<str>::new();
+			texts.push(self.spelled(typing, access.base));
+			for i in 0..count {
+				texts.push(
+					if typing.spells(method.into_usize(), call.arguments, i) {
+						self.spelled(typing, typing.evaluator.binding(call.arguments, i).value)
+					} else {
+						""
+					}
+				);
+			}
+			signature = typing.tied_to(method.into_usize(), signature, &texts, at);
+		}
 		self.called(typing, method, signature, call.arguments, first)
+	}
+
+	/// What a type calls the place the expression at `node` is, empty when it is not a place
+	/// under a local.
+	method& spelled(typing: &mut Typing, node: usize) -> str {
+		let root = typing.root_of(node);
+		if root == "" || !self.holds(root) { "" } else { typing.spelled(node) }
 	}
 
 	/// `x.base()` and `x.into_usize()` and its like, where the type of `x` is made from another
@@ -1560,13 +1582,7 @@ impl Solving {
 		}
 		let ty = field.ty;
 		if typing.evaluator.ideals != 0 && typing.evaluator.tied(ty) {
-			let root = typing.root_of(access.base);
-			let holder = if root == "" || !self.holds(root) {
-				""
-			} else {
-				typing.spelled(access.base)
-			};
-			ty = typing.housed(ty, found.of, holder, at);
+			ty = typing.housed(ty, found.of, self.spelled(typing, access.base), at);
 		}
 		let part = whole.part(type_named(ty)?);
 		part.fenced = whole.fenced || typing.finds_facts(found.of);

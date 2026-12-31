@@ -20,6 +20,7 @@ use operator_found::OperatorFound;
 use received::Received;
 use ownership::Ownership;
 use signature::Signature;
+use span::Span;
 use std::collections::map::HashMap;
 use tree::Tree;
 use type_info::TypeInfo;
@@ -459,6 +460,117 @@ impl Typing {
 			tos.push(self.evaluator.rooted(name).leak().as_str());
 		}
 		self.evaluator.rebased(ty, &froms, &tos, at)
+	}
+
+	mut method& names_values(ty: usize) -> bool {
+		if self.evaluator.ideals == 0 || self.evaluator.refined(ty) == 0 {
+			return false;
+		}
+		let info = *self.evaluator.types.all.try_index(ty).or_panic();
+		for i in 0..self.evaluator.tree.count(info.facts) {
+			if self.evaluator.reads_named(info.scope, self.struct_fact(info.facts, i).value) {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& reads_parameter(ty: usize, name: str) -> bool {
+		if !self.names_values(ty) {
+			return false;
+		}
+		let outer = self.evaluator.types.all.try_index(ty).or_panic().scope;
+		while outer != 0 {
+			let local = self.evaluator.scopes.all.try_index(outer).or_panic().locals;
+			while local != 0 {
+				let held = *self.evaluator.scopes.locals.try_index(local).or_panic();
+				if held.value is Named {
+					let text = self.evaluator.spelled(held.value);
+					let path = text.as_str();
+					let dot = path.find('.');
+					if (if dot is Some { path.slice(0, dot as Some) } else { path }) == name {
+						return true;
+					}
+				}
+				local = held.next;
+			}
+			outer = self.evaluator.scopes.all.try_index(outer).or_panic().parent;
+		}
+		false
+	}
+
+	mut method& tied_to(
+		function: usize,
+		signature: Signature,
+		texts: &Vec<str>,
+		at: usize,
+	) -> Signature {
+		if !self.depends(function) {
+			return signature;
+		}
+		let parameters = self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic().parameters;
+		if signature.mutable == 0 {
+			signature.mutable = self.evaluator.mutable_result(function);
+		}
+		let froms = Vec<str>::new();
+		let tos = Vec<str>::new();
+		let back = Vec<str>::new();
+		let named = self.evaluator.tree.count(parameters);
+		for i in 0..signature.parameters.count {
+			froms.push(
+				if i + named < signature.parameters.count {
+					"self"
+				} else {
+					anchor(
+						function,
+						self.evaluator.binding(
+							parameters,
+							i + named - signature.parameters.count,
+						).name,
+					)
+				}
+			);
+			let text = if i < texts.len { texts[i] } else { "" };
+			tos.push(self.known_as(text));
+			let lent = self.kind(self.evaluator.parameter(signature, i)) == TypeInfo::REF;
+			let copy = self.evaluator.copying();
+			let read = !lent
+				&& copy is Some
+				&& self.reads_parameter(signature.result, *froms.last())
+				&& self.evaluator.implements(self.evaluator.parameter(signature, i), copy as Some);
+			back.push(if lent || read { *tos.last() } else { self.evaluator.unknown() });
+		}
+		let start = self.evaluator.parameter_types.len;
+		for i in 0..signature.parameters.count {
+			let ty = self.evaluator.rebased(
+				self.evaluator.parameter(signature, i),
+				&froms,
+				&tos,
+				at,
+			);
+			self.evaluator.parameter_types.push(ty);
+		}
+		Signature {
+			parameters: Span { start: start, count: signature.parameters.count },
+			result: self.rebound(signature.result, &froms, &back, at),
+			constant: self.rebound(signature.constant, &froms, &back, at),
+			mutable: self.rebound(signature.mutable, &froms, &back, at),
+		}
+	}
+
+	/// Whether a call of `function` with the arguments in `list` spells the place its `i`th
+	/// argument is: the function's types name that parameter, or the call gives more arguments
+	/// than the function declares.
+	mut method& spells(function: usize, list: usize, i: usize) -> bool {
+		let declared = self.evaluator.tree.count(
+			self.evaluator.tree.declarations
+				.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+				.or_panic().parameters
+		);
+		let given = self.evaluator.tree.count(list);
+		given > declared || self.names(function, i + declared - given)
 	}
 
 	/// Whether passing `&mut x` as the parameter `index` of `function` leaves `x` another value:

@@ -1741,57 +1741,17 @@ impl Lowering {
 		}
 	}
 
-	mut method& names_values(ty: usize) -> bool {
-		if self.typing.evaluator.ideals == 0 || self.typing.evaluator.refined(ty) == 0 {
-			return false;
-		}
-		let info = *self.typing.evaluator.types.all.try_index(ty).or_panic();
-		for i in 0..self.typing.evaluator.tree.count(info.facts) {
-			if self.typing.evaluator.reads_named(
-				info.scope,
-				self.typing.struct_fact(info.facts, i).value,
-			) {
-				return true;
-			}
-		}
-		false
-	}
-
 	mut method& names_signature(signature: Signature) -> bool {
 		for i in 0..signature.parameters.count {
-			if self.names_values(self.typing.evaluator.parameter(signature, i)) {
+			if self.typing.names_values(self.typing.evaluator.parameter(signature, i)) {
 				return true;
 			}
 		}
-		self.names_values(signature.result)
-	}
-
-	mut method& reads_parameter(ty: usize, name: str) -> bool {
-		if !self.names_values(ty) {
-			return false;
-		}
-		let outer = self.typing.evaluator.types.all.try_index(ty).or_panic().scope;
-		while outer != 0 {
-			let local = self.typing.evaluator.scopes.all.try_index(outer).or_panic().locals;
-			while local != 0 {
-				let held = *self.typing.evaluator.scopes.locals.try_index(local).or_panic();
-				if held.value is Named {
-					let text = self.typing.evaluator.spelled(held.value);
-					let path = text.as_str();
-					let dot = path.find('.');
-					if (if dot is Some { path.slice(0, dot as Some) } else { path }) == name {
-						return true;
-					}
-				}
-				local = held.next;
-			}
-			outer = self.typing.evaluator.scopes.all.try_index(outer).or_panic().parent;
-		}
-		false
+		self.typing.names_values(signature.result)
 	}
 
 	mut method& named_facts(made: Operand, how: usize, at: usize) {
-		if !self.names_values(made.ty) {
+		if !self.typing.names_values(made.ty) {
 			return;
 		}
 		let info = *self.typing.evaluator.types.all.try_index(made.ty).or_panic();
@@ -2086,71 +2046,6 @@ impl Lowering {
 		self.typing.depends(function)
 	}
 
-	mut method& tied_to(
-		function: usize,
-		signature: Signature,
-		texts: &Vec<str>,
-		at: usize,
-	) -> Signature {
-		if !self.depends(function) {
-			return signature;
-		}
-		let parameters = self.typing.evaluator.tree.declarations
-			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
-			.or_panic().parameters;
-		if signature.mutable == 0 {
-			signature.mutable = self.typing.evaluator.mutable_result(function);
-		}
-		let froms = Vec<str>::new();
-		let tos = Vec<str>::new();
-		let back = Vec<str>::new();
-		let named = self.typing.evaluator.tree.count(parameters);
-		for i in 0..signature.parameters.count {
-			froms.push(
-				if i + named < signature.parameters.count {
-					"self"
-				} else {
-					anchor(
-						function,
-						self.typing.evaluator.binding(
-							parameters,
-							i + named - signature.parameters.count,
-						).name,
-					)
-				}
-			);
-			let text = if i < texts.len { texts[i] } else { "" };
-			tos.push(self.typing.known_as(text));
-			let lent = self.typing.kind(self.typing.evaluator.parameter(signature, i))
-				== TypeInfo::REF;
-			let copy = self.typing.evaluator.copying();
-			let read = !lent
-				&& copy is Some
-				&& self.reads_parameter(signature.result, *froms.last())
-				&& self.typing.evaluator.implements(
-					self.typing.evaluator.parameter(signature, i),
-					copy as Some,
-				);
-			back.push(if lent || read { *tos.last() } else { self.typing.evaluator.unknown() });
-		}
-		let start = self.typing.evaluator.parameter_types.len;
-		for i in 0..signature.parameters.count {
-			let ty = self.typing.evaluator.rebased(
-				self.typing.evaluator.parameter(signature, i),
-				&froms,
-				&tos,
-				at,
-			);
-			self.typing.evaluator.parameter_types.push(ty);
-		}
-		Signature {
-			parameters: Span { start: start, count: signature.parameters.count },
-			result: self.typing.rebound(signature.result, &froms, &back, at),
-			constant: self.typing.rebound(signature.constant, &froms, &back, at),
-			mutable: self.typing.rebound(signature.mutable, &froms, &back, at),
-		}
-	}
-
 	mut method& spellings(function: usize, list: usize, first: str) -> Vec<str> {
 		let texts = Vec<str>::new();
 		if !self.depends(function) {
@@ -2159,17 +2054,9 @@ impl Lowering {
 		if first != "-" {
 			texts.push(first);
 		}
-		let declared = self.typing.evaluator.tree.count(
-			self.typing.evaluator.tree.declarations
-				.try_index(
-					self.typing.evaluator.functions.try_index(function).or_panic().declaration
-				)
-				.or_panic().parameters
-		);
-		let given = self.typing.evaluator.tree.count(list);
-		for i in 0..given {
+		for i in 0..self.typing.evaluator.tree.count(list) {
 			texts.push(
-				if given > declared || self.typing.names(function, i + declared - given) {
+				if self.typing.spells(function, list, i) {
 					self.spelled(self.typing.evaluator.binding(list, i).value)
 				} else {
 					""
@@ -6009,7 +5896,7 @@ impl Lowering {
 		let count = self.typing.evaluator.tree.count(arguments);
 		let signature = self.signature(function, count, at);
 		if self.typing.evaluator.ideals != 0 {
-			signature = self.tied_to(
+			signature = self.typing.tied_to(
 				function,
 				signature,
 				&self.spellings(function, arguments, "-"),
@@ -6147,7 +6034,7 @@ impl Lowering {
 			);
 		}
 		if self.typing.evaluator.ideals != 0 && first == 0 && plain == count {
-			signature = self.tied_to(
+			signature = self.typing.tied_to(
 				function,
 				signature,
 				&self.spellings(function, arguments, "-"),
@@ -6361,7 +6248,7 @@ impl Lowering {
 		if wanted == count || (wanted != 2 && count != 2) {
 			let signature = self.aim(method, receiver, count, at);
 			if tying {
-				signature = self.tied_to(
+				signature = self.typing.tied_to(
 					method,
 					signature,
 					&self.spellings(
@@ -6384,7 +6271,7 @@ impl Lowering {
 				if receiving == 0 { "" } else { self.spelled(receiving) },
 			);
 			texts.truncate(1);
-			signature = self.tied_to(method, signature, &texts, at);
+			signature = self.typing.tied_to(method, signature, &texts, at);
 		}
 		if count == 2 {
 			let whole = self.expr(self.typing.evaluator.binding(given, 0).value, 0);
@@ -6947,7 +6834,7 @@ impl Lowering {
 			let texts = Vec<str>::new();
 			texts.push(if self.receiving == 0 { "" } else { self.spelled(self.receiving) });
 			texts.push(if self.typing.names(method, 1) { self.spelled(index) } else { "" });
-			signature = self.tied_to(method, signature, &texts, at);
+			signature = self.typing.tied_to(method, signature, &texts, at);
 		}
 		self.receiving = 0;
 		let position = self.expr(index, self.typing.evaluator.parameter(signature, 1));
