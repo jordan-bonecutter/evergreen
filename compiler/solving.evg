@@ -2,11 +2,13 @@ use declaration::Declaration;
 use flow;
 use node::*;
 use operator::*;
+use placed::Placed;
 use std::collections::map::HashMap;
 use std::mem::replace;
 use type_info::TypeInfo;
 use typed::Typed;
 use typing::Typing;
+use value::Value;
 
 /// The types of one function's expressions, worked out from the tree alone, before any of its
 /// code is lowered. `found` holds what each expression gives; an expression not in it is not
@@ -151,7 +153,13 @@ impl Solving {
 	/// What the expression at `node` gives where a `expected` is wanted, 0 for nothing wanted. A
 	/// type tied to a place is not solved yet: lowering names the place it is tied to.
 	mut method& expr(typing: &mut Typing, node: usize, expected: usize) -> Typed {
+		let placed = typing.evaluator.placed;
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == CALL {
+			typing.evaluator.placed = Placed { path: Call::of(&found).callee, ty: expected };
+		}
 		let solved = self.read(typing, node, expected);
+		typing.evaluator.placed = placed;
 		if solved.ty != 0 && typing.evaluator.tied(solved.ty) {
 			solved = Self::unsolved();
 		}
@@ -189,9 +197,9 @@ impl Solving {
 		local
 	}
 
-	/// What the expression at `node` gives when it is worked out as the program is compiled: the
-	/// type its value has as a machine value. `None` when it is code for when the program runs.
-	mut method& known(typing: &mut Typing, node: usize, expected: usize) -> Option<Typed> {
+	/// The value of the expression at `node` when it reads no local and can be worked out as the
+	/// program is compiled.
+	mut method& ideal(typing: &mut Typing, node: usize) -> Option<Value> {
 		if self.mentions(typing, node) {
 			return Option::None();
 		}
@@ -205,6 +213,31 @@ impl Solving {
 			typing.evaluator.pending.truncate(mark);
 			return Option::None();
 		}
+		Option::Some(value)
+	}
+
+	/// Passes over code that is never lowered, as the arm not taken of an `if` decided as the
+	/// program is compiled: nothing in it happens.
+	mut method& discard(typing: &Typing, node: usize) {
+		let mark = self.pending.len;
+		self.pending.push(node);
+		while self.pending.len > mark {
+			let at = self.pending.pop().or_panic();
+			if self.seen.get(&at) is None {
+				self.seen.insert(at, true);
+				typing.evaluator.tree.parts(at, &mut self.pending);
+			}
+		}
+	}
+
+	/// What the expression at `node` gives when it is worked out as the program is compiled: the
+	/// type its value has as a machine value. `None` when it is code for when the program runs.
+	mut method& known(typing: &mut Typing, node: usize, expected: usize) -> Option<Typed> {
+		let worked = self.ideal(typing, node);
+		if worked is None {
+			return Option::None();
+		}
+		let value = worked as Some;
 		if value is Code {
 			return Option::Some(Self::unsolved());
 		}
@@ -396,6 +429,10 @@ impl Solving {
 	/// One with no argument that reads a local may be worked out as the program is compiled, which
 	/// is not read yet.
 	mut method& direct(typing: &mut Typing, call: Call) -> Typed {
+		let hollow = typing.evaluator.hollow(call, self.scope);
+		if hollow != 0 {
+			return Typed::owned(hollow);
+		}
 		let mark = typing.evaluator.pending.len;
 		typing.evaluator.tentative = true;
 		typing.evaluator.constant = 0;
@@ -452,10 +489,18 @@ impl Solving {
 			self.expr(typing, binary.left, typing.known.boolean);
 			let before = self.held.clone();
 			self.expr(typing, binary.right, typing.known.boolean);
-			self.join(&before);
+			self.held = before;
 			return Typed::owned(typing.known.boolean);
 		}
 		if binary.operator == IS {
+			let subject = self.expr(typing, binary.left, 0);
+			let right = *typing.evaluator.tree.nodes.try_index(binary.right).or_panic();
+			if subject.ty != 0
+				&& right.kind == NAME
+				&& typing.kind(typing.bare(subject.ty)) != TypeInfo::UNION
+			{
+				typing.tested_variant(subject.ty, Named::of(&right).name, at);
+			}
 			return Typed::owned(typing.known.boolean);
 		}
 		if member_name(binary.operator).len == 0 {
@@ -607,6 +652,25 @@ impl Solving {
 	/// An `if`: what its first arm gives, the other asked to be the same. A local is afterwards
 	/// what it is on both ways through.
 	mut method& branch(typing: &mut Typing, branch: If, expected: usize) -> Typed {
+		let decided = self.ideal(typing, branch.condition);
+		if decided is Some
+			&& (decided as Some) is Boolean
+			&& typing.evaluator.settled(branch.condition, self.scope) is Some
+		{
+			let truth = (decided as Some).truth();
+			let taken = if truth { branch.then } else { branch.otherwise };
+			let left = if truth { branch.otherwise } else { branch.then };
+			if left != 0 {
+				self.discard(typing, left);
+			}
+			if branch.otherwise == 0 {
+				if truth {
+					self.expr(typing, branch.then, 0);
+				}
+				return Typed::owned(typing.evaluator.types.unit);
+			}
+			return self.expr(typing, taken, expected);
+		}
 		let condition = self.expr(typing, branch.condition, typing.known.boolean);
 		let before = self.held.clone();
 		let then = self.expr(
