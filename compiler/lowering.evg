@@ -415,21 +415,14 @@ impl Lowering {
 	}
 
 	mut method& decide(id: usize, signature: Signature, at: usize) {
-		let info = *self.typing.evaluator.types.all.try_index(self.draft.result).or_panic();
-		let shown = self.typing.evaluator.seal(id, self.draft.result);
-		let known = Signature {
-			parameters: signature.parameters,
-			result: shown,
-			constant: shown,
-			mutable: shown,
-		};
-		if shown == self.draft.result && info.is_perfect() {
-			known.constant = self.typing.evaluator.types.lent(info.of, TypeInfo::CONSTANT);
-			known.mutable = self.typing.evaluator.types.lent(info.of, TypeInfo::MUTABLE);
-		} else if shown == self.draft.result {
-			known.constant = self.typing.evaluator.variant(shown, TypeInfo::CONSTANT);
-			known.mutable = self.typing.evaluator.variant(shown, TypeInfo::MUTABLE);
+		let solved = self.solving.result;
+		if self.solving.walked && solved != 0 && solved != self.draft.result {
+			self.typing.evaluator.fail(
+				at,
+				"the type solver gives `{self.typing.show(solved)}` as what this function gives, and lowering `{self.typing.show(self.draft.result)}`",
+			);
 		}
+		let known = self.typing.decided(id, signature, self.draft.result);
 		self.typing.evaluator.functions
 			.try_index(id)
 			.or_panic().signature = Option<Signature>::Some(known);
@@ -2297,16 +2290,7 @@ impl Lowering {
 			&& !self.draft.ghost
 			&& !self.typing.lemma(id)
 		{
-			self.solving.walked = true;
-			self.solving.scope = self.draft.scope;
-			self.solving.result = signature.result;
-			for i in 0..signature.parameters.count {
-				self.solving.give(
-					self.typing.evaluator.binding(declaration.parameters, i).name,
-					Typed::owned(self.typing.evaluator.parameter(signature, i)),
-				);
-			}
-			self.solving.expr(&mut self.typing, declaration.body, signature.result);
+			self.solving = Solving::function(&mut self.typing, id);
 		}
 		let value = if relayed {
 			self.relay(id, signature, end)

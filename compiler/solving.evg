@@ -3,6 +3,7 @@ use flow;
 use node::*;
 use operator::*;
 use placed::Placed;
+use signature::Signature;
 use std::collections::map::HashMap;
 use std::mem::replace;
 use type_info::TypeInfo;
@@ -25,6 +26,8 @@ type Solving = struct {
 	pending: Vec<usize>;
 	scope: usize;
 	result: usize;
+	open: bool;
+	lost: bool;
 	walked: bool;
 };
 
@@ -39,8 +42,94 @@ impl Solving {
 			pending: Vec<usize>::new(),
 			scope: 0,
 			result: 0,
+			open: false,
+			lost: false,
 			walked: false,
 		}
+	}
+
+	/// Solves the function `id` from its signature and its body alone. Where its result is
+	/// written `infer`, `result` is what the body gives, or 0 when that is not solved.
+	fn function(typing: &mut Typing, id: usize) -> Self {
+		let declaration = *typing.evaluator.tree.declarations
+			.try_index(typing.evaluator.functions.try_index(id).or_panic().declaration)
+			.or_panic();
+		let signature = typing.evaluator.signature(id);
+		let solving = Self::new();
+		solving.walked = true;
+		solving.scope = typing.evaluator.functions.try_index(id).or_panic().scope;
+		solving.result = signature.result;
+		solving.open = signature.result == 0;
+		for i in 0..signature.parameters.count {
+			solving.give(
+				typing.evaluator.binding(declaration.parameters, i).name,
+				Typed::owned(typing.evaluator.parameter(signature, i)),
+			);
+		}
+		let body = solving.expr(typing, declaration.body, signature.result);
+		if body.ty == 0 || !typing.is_never(body.ty) {
+			solving.returned(typing, body.ty);
+		}
+		if solving.open && solving.result == 0 && !solving.lost {
+			solving.result = body.ty;
+		}
+		if solving.lost {
+			solving.result = 0;
+		}
+		solving
+	}
+
+	/// The function gives a `given` here, 0 for one not solved. Where its result is written
+	/// `infer`, the first one given is the result, and one after a `never` replaces it.
+	mut method& returned(typing: &Typing, given: usize) {
+		if self.open && (self.result == 0 || typing.is_never(self.result)) {
+			self.lost = self.lost || given == 0;
+			self.result = given;
+		}
+	}
+
+	/// The signature of `function` with its result known. One written `infer` is solved from
+	/// the function's body; while that function is itself being solved it is not known.
+	fn signed(typing: &mut Typing, function: usize) -> Signature {
+		let signature = typing.evaluator.signature(function);
+		if signature.result != 0 {
+			return signature;
+		}
+		let known = typing.inferred.get(&function);
+		let result = if known is Some { *(known as Some) } else { Self::infer(typing, function) };
+		if result == 0 {
+			return signature;
+		}
+		typing.decided(function, signature, result)
+	}
+
+	/// What the body of `function`, whose result is written `infer`, gives; 0 when the solver
+	/// cannot walk it or does not solve it.
+	fn infer(typing: &mut Typing, function: usize) -> usize {
+		let declaration = *typing.evaluator.tree.declarations
+			.try_index(typing.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic();
+		if typing.solving.contains(&function)
+			|| declaration.body == NONE
+			|| declaration.ideal
+			|| declaration.is_op
+			|| typing.evaluator.tree.count(declaration.inferred) != 0
+			|| typing.relays.get(&function) is Some
+			|| typing.lemma(function)
+			|| typing.is_prop(function)
+			|| (typing.evaluator.ideals != 0 && typing.depends(function))
+		{
+			return 0;
+		}
+		typing.solving.push(function);
+		let heads = typing.evaluator.heads.take();
+		let solved = Self::function(typing, function);
+		typing.evaluator.heads = heads;
+		typing.solving.pop();
+		if solved.result != 0 || typing.solving.len == 0 {
+			typing.inferred.insert(function, solved.result);
+		}
+		solved.result
 	}
 
 	/// Nothing known: what an expression gives until it is solved.
@@ -319,9 +408,12 @@ impl Solving {
 			return Self::unsolved();
 		}
 		if found.kind == RETURN {
-			if Return::of(&found).value != 0 {
-				self.expr(typing, Return::of(&found).value, self.result);
-			}
+			let given = if Return::of(&found).value == 0 {
+				Typed::owned(typing.evaluator.types.unit)
+			} else {
+				self.expr(typing, Return::of(&found).value, self.result)
+			};
+			self.returned(typing, given.ty);
 			return Typed::owned(typing.evaluator.types.never);
 		}
 		if found.kind == BREAK || found.kind == CONTINUE {
@@ -399,7 +491,7 @@ impl Solving {
 		if method == 0 || typing.is_ideal(method) || typing.depends(method) {
 			return Self::unsolved();
 		}
-		let signature = typing.evaluator.signature(method);
+		let signature = Self::signed(typing, method);
 		if signature.parameters.count != count + 1 {
 			return Self::unsolved();
 		}
@@ -446,7 +538,7 @@ impl Solving {
 	/// The type the receiver `receiver` is passed as to `method`, 0 when it is not what the
 	/// method takes.
 	fn aimed(typing: &mut Typing, receiver: Typed, method: usize) -> usize {
-		let signature = typing.evaluator.signature(method);
+		let signature = Self::signed(typing, method);
 		let want = typing.evaluator.parameter(signature, 0);
 		let this = typing.taken_as(receiver, want);
 		if !this.found {
@@ -474,7 +566,7 @@ impl Solving {
 		if method == 0 || typing.is_ideal(method) || typing.depends(method) {
 			return Self::unsolved();
 		}
-		let signature = typing.evaluator.signature(method);
+		let signature = Self::signed(typing, method);
 		let first = Self::aimed(typing, receiver, method);
 		if signature.parameters.count != 1 || first == 0 || signature.result == 0 {
 			return Self::unsolved();
@@ -579,7 +671,7 @@ impl Solving {
 		if method == 0 || typing.is_ideal(method) || typing.depends(method) {
 			return Self::unsolved();
 		}
-		let signature = typing.evaluator.signature(method);
+		let signature = Self::signed(typing, method);
 		let first = Self::aimed(typing, base, method);
 		if signature.parameters.count != 2 || first == 0 || signature.result == 0 {
 			return Self::unsolved();
@@ -740,7 +832,7 @@ impl Solving {
 		{
 			return Self::unsolved();
 		}
-		let signature = typing.evaluator.signature(function);
+		let signature = Self::signed(typing, function);
 		let given = Vec<usize>::new();
 		let all = true;
 		for i in 0..count {
@@ -815,7 +907,7 @@ impl Solving {
 		if found.method == 0 || typing.depends(found.method) {
 			return Self::unsolved();
 		}
-		let signature = typing.evaluator.signature(found.method);
+		let signature = Self::signed(typing, found.method);
 		let mutable = if signature.mutable == 0 {
 			typing.evaluator.mutable_result(found.method)
 		} else {
@@ -907,7 +999,7 @@ impl Solving {
 
 	/// What a call of `method` gives when that does not depend on the grant of what it is given.
 	mut method& plain(typing: &mut Typing, method: usize) -> Typed {
-		let signature = typing.evaluator.signature(method);
+		let signature = Self::signed(typing, method);
 		let mutable = if signature.mutable == 0 {
 			typing.evaluator.mutable_result(method)
 		} else {

@@ -38,6 +38,8 @@ type Typing = struct {
 	raw: usize;
 	relays: HashMap(usize, usize);
 	dependent: Notes;
+	inferred: HashMap(usize, usize);
+	solving: Vec<usize>;
 };
 
 impl Typing {
@@ -48,6 +50,8 @@ impl Typing {
 			aliased: HashMap(u64, bool)::new(),
 			relays: HashMap(usize, usize)::new(),
 			dependent: Notes::new(),
+			inferred: HashMap(usize, usize)::new(),
+			solving: Vec<usize>::new(),
 			integer: evaluator.types.simple(TypeInfo::INTEGER),
 			rational: evaluator.types.simple(TypeInfo::RATIONAL),
 			meta: evaluator.types.simple(TypeInfo::TYPE),
@@ -1440,6 +1444,27 @@ impl Typing {
 		} else {
 			signature.result
 		}
+	}
+
+	/// The signature of the function `id`, whose result is written `infer`, once what it gives
+	/// is known to be a `result`: a perfect reference is given as lent as the call's grant.
+	mut method& decided(id: usize, signature: Signature, result: usize) -> Signature {
+		let info = *self.evaluator.types.all.try_index(result).or_panic();
+		let shown = self.evaluator.seal(id, result);
+		let known = Signature {
+			parameters: signature.parameters,
+			result: shown,
+			constant: shown,
+			mutable: shown,
+		};
+		if shown == result && info.is_perfect() {
+			known.constant = self.evaluator.types.lent(info.of, TypeInfo::CONSTANT);
+			known.mutable = self.evaluator.types.lent(info.of, TypeInfo::MUTABLE);
+		} else if shown == result {
+			known.constant = self.evaluator.variant(shown, TypeInfo::CONSTANT);
+			known.mutable = self.evaluator.variant(shown, TypeInfo::MUTABLE);
+		}
+		known
 	}
 
 	/// What `value as target` gives where the cast is one that is allowed: the `target`, in the
