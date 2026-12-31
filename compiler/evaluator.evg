@@ -4969,6 +4969,12 @@ impl Evaluator {
 					home,
 					scope,
 				);
+				if member is Code && i != 0 {
+					self.splices.try_index(member.id()).or_panic().after = self.binding(
+						fields,
+						i - 1,
+					).value;
+				}
 				self.pending.push(member);
 			}
 			let made = self.store.instance(ty, &self.pending, base);
@@ -5012,6 +5018,7 @@ impl Evaluator {
 			built: false,
 			first: 0,
 			last: 0,
+			after: 0,
 		});
 		Value::Code(self.splices.len - 1)
 	}
@@ -5025,6 +5032,25 @@ impl Evaluator {
 			}
 		}
 		false
+	}
+
+	/// The node the code at `node`, given to a call as a block, comes after; `node` itself when it
+	/// was no arm's.
+	method& arm_after(node: usize) -> usize {
+		let i = self.splices.len;
+		while i != 0 {
+			i -= 1;
+			let splice = self.splices.try_index(i).or_panic();
+			if splice.node == node && splice.after != 0 {
+				return splice.after;
+			}
+		}
+		node
+	}
+
+	/// The name the type of the generated local `name` is bound to, once the local is made.
+	mut method& typed_name(name: str) -> str {
+		"{name}~type".leak().as_str()
 	}
 
 	/// What to say when a receiver lacks the method the field `callee` names, or nothing.

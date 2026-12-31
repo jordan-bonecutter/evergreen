@@ -170,7 +170,7 @@ function expressions(bare) {
       node($, 'marker_expression'),
       node($, 'try_expression'),
       node($, 'generic_expression'),
-      ...(bare ? [] : [$.struct_expression, $.arms_expression]),
+      ...(bare ? [] : [$.struct_expression]),
       $._primary,
     ),
 
@@ -279,6 +279,7 @@ module.exports = grammar({
   // A `<` after a value either compares or opens type arguments; both are
   // tried, and `generic_expression` wins by dynamic precedence.
   conflicts: ($) => [
+    [$._primary, $.arm],
     [$._operand, $.generic_expression],
     [$._bare_operand, $._bare_generic_expression],
     [$.struct_type, $._plain_struct_type],
@@ -784,10 +785,7 @@ module.exports = grammar({
       ';',
     ),
 
-    expression_statement: ($) => choice(
-      seq($._expression, ';'),
-      prec(PREC.statement, $.arms_expression),
-    ),
+    expression_statement: ($) => seq($._expression, ';'),
 
     // --------------------------------------------------------- expressions
 
@@ -820,7 +818,7 @@ module.exports = grammar({
       field('value', $._expression),
     ),
 
-    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument), ','), ')'),
+    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument, $.arm), ','), ')'),
 
     // `owned(const T)`: the owner reads and frees the `T`, never writes it.
     // `shared(volatile T)`: holders on any thread, touched only through atomic steps.
@@ -880,23 +878,14 @@ module.exports = grammar({
       optional(seq('->', field('result', choice($.inferred_type, $._type_postfix)))),
     )),
 
-    // `Parser::arms`: `select(..) { name = future => code, }`, the arms the last argument of the
-    // call. Never in a bare expression.
-    arms_expression: ($) => seq(
-      field('call', $._postfix),
-      field('arms', $.arm_block),
-    ),
-
-    arm_block: ($) => seq('{', repeat1($.arm), '}'),
-
-    arm: ($) => seq(
+    // `Parser::arm`: `select(woke = tick => .., late => ..)`, an arm among a call's arguments. A
+    // name before `=>` there starts an arm and never an implication.
+    arm: ($) => prec.dynamic(2, seq(
       field('name', $.identifier),
-      '=',
-      field('given', $._operand),
+      optional(seq('=', field('given', $._operand))),
       '=>',
       field('value', $._expression),
-      optional(','),
-    ),
+    )),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

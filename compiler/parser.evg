@@ -2957,6 +2957,8 @@ impl Parser {
 	mut method& arguments() -> usize {
 		let open = self.at - 1;
 		let arguments = Vec<usize>::new();
+		let arms = Vec<usize>::new();
+		let armed = self.position();
 		while !self.eat(")") {
 			let at = self.position();
 			let first = self.at;
@@ -2967,6 +2969,14 @@ impl Parser {
 				if self.is("ideal") && !self.ahead_is(1, "fn") {
 					self.at += 1;
 				}
+			}
+			if self.token().kind == WORD && (self.ahead_is(1, "=") || self.ahead_is(1, "=>")) {
+				arms.push(self.arm());
+				self.marks.mark(Marks::ELEMENT, first, self.at, 0);
+				if !self.is(")") {
+					self.expect(",");
+				}
+				continue;
 			}
 			let crossing = !named && self.is("volatile") && self.ahead(1).kind == WORD;
 			let value = if !named && (crossing || self.is("const")) {
@@ -2994,6 +3004,14 @@ impl Parser {
 			if !self.is(")") {
 				self.expect(",");
 			}
+		}
+		if arms.len != 0 {
+			let list = self.tree.add(Node {
+				kind: LIST,
+				at: armed,
+				payload: Items { items: self.tree.list(&arms) },
+			});
+			arguments.push(self.tree.bound("", list, armed));
 		}
 		self.marks.mark(Marks::CALL, open, self.at, 0);
 		self.tree.list(&arguments)
@@ -3066,9 +3084,6 @@ impl Parser {
 					at: at,
 					payload: Index { base: value, index: index },
 				});
-			} else if literals && self.starts_arms(value) {
-				value = self.arms(value);
-				break;
 			} else if literals && self.starts_literal(value) {
 				value = self.literal(value, at);
 			} else if symbol == "@" {
@@ -3230,64 +3245,28 @@ impl Parser {
 		})
 	}
 
-	/// Whether `{` starts the arms of a call, `f(..) { open = input => .., }`.
-	method& starts_arms(value: usize) -> bool {
-		self.is("\{")
-			&& self.tree.nodes.try_index(value).or_panic().kind == CALL
-			&& (self.ahead(1).kind == WORD && self.ahead_is(2, "="))
-	}
-
-	/// The call `value` with the arms after it for its last argument: a list holding, for each
-	/// `name = first => then`, the name and the two blocks.
-	mut method& arms(value: usize) -> usize {
-		let call = self.tree.expect(value, CALL);
-		let open = self.at;
-		self.expect("\{");
-		let arms = Vec<usize>::new();
-		while !self.eat("\}") {
-			let at = self.position();
-			let first = self.at;
-			let name = self.name();
-			self.expect("=");
-			let waited = self.binary(level(IMPLIES) + 1, true);
-			self.expect("=>");
-			let then = self.expression();
-			self.marks.mark(Marks::ARM, first, self.at, 0);
-			if !self.eat(",")
-				&& !self.is("\}")
-				&& self.tree.nodes.try_index(then).or_panic().kind != BLOCK
-			{
-				self.fail("expected `,`, found {self.shown()}");
-			}
-			let named = self.tree.add(Node {
-				kind: MARKER,
-				at: at,
-				payload: Marker { name: name },
-			});
-			let parts = Vec<usize>::new();
-			parts.push(self.tree.bound("0", named, at));
-			parts.push(self.tree.bound("1", waited, at));
-			parts.push(self.tree.bound("2", then, at));
-			arms.push(
-				self.tree.add(Node {
-					kind: LITERAL,
-					at: at,
-					payload: Literal { ty: NONE, fields: self.tree.list(&parts) },
-				})
-			);
-		}
-		self.marks.mark(Marks::ARMS, open, self.at, 0);
-		let list = self.tree.add(Node {
-			kind: LIST,
-			at: call.at,
-			payload: Items { items: self.tree.list(&arms) },
-		});
-		let last = self.tree.bound("", list, call.at);
-		let given = Call::of(&call);
+	/// An arm among a call's arguments, `name = given => code`: a tuple of the name and the two
+	/// blocks. `name => code`, for a local `name`, is `name = name => code`. The arms of a call are
+	/// its last argument, a list, so an implication that starts with a name is given in brackets.
+	mut method& arm() -> usize {
+		let at = self.position();
+		let name = self.name();
+		let given = if self.eat("=") {
+			self.binary(level(IMPLIES) + 1, true)
+		} else {
+			self.tree.named(name, at)
+		};
+		self.expect("=>");
+		let code = self.expression();
+		let named = self.tree.add(Node { kind: MARKER, at: at, payload: Marker { name: name } });
+		let parts = Vec<usize>::new();
+		parts.push(self.tree.bound("0", named, at));
+		parts.push(self.tree.bound("1", given, at));
+		parts.push(self.tree.bound("2", code, at));
 		self.tree.add(Node {
-			kind: CALL,
-			at: call.at,
-			payload: Call { callee: given.callee, arguments: self.tree.with(given.arguments, last) },
+			kind: LITERAL,
+			at: at,
+			payload: Literal { ty: NONE, fields: self.tree.list(&parts) },
 		})
 	}
 
