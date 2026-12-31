@@ -3,6 +3,7 @@ use node::*;
 use operator::*;
 use std::collections::map::HashMap;
 use std::mem::replace;
+use type_info::TypeInfo;
 use typed::Typed;
 use typing::Typing;
 
@@ -30,26 +31,9 @@ impl Solving {
 		}
 	}
 
-	/// A value of the type `ty` in a place of its own, as a parameter or a `let` holds one.
-	fn owned(ty: usize) -> Typed {
-		Typed {
-			ty: ty,
-			fresh: false,
-			mutable: true,
-			perfect: true,
-			lent: false,
-			shared: false,
-			crossing: false,
-			view: false,
-			volatile: false,
-			fenced: false,
-			sealed: false,
-		}
-	}
-
 	/// Nothing known: what an expression gives until it is solved.
 	fn unsolved() -> Typed {
-		Self::owned(0)
+		Typed::owned(0)
 	}
 
 	mut method& give(name: str, typed: Typed) {
@@ -110,7 +94,7 @@ impl Solving {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == NUMBER && expected != 0 && typing.numeric(expected, typing.evaluator.at(node)) {
-			return Self::owned(expected);
+			return Typed::owned(expected);
 		}
 		if found.kind == CAST {
 			return self.cast(typing, Cast::of(&found), node, typing.evaluator.at(node));
@@ -145,10 +129,10 @@ impl Solving {
 			if Return::of(&found).value != 0 {
 				self.expr(typing, Return::of(&found).value, self.result);
 			}
-			return Self::owned(typing.evaluator.types.never);
+			return Typed::owned(typing.evaluator.types.never);
 		}
 		if found.kind == BREAK || found.kind == CONTINUE {
-			return Self::owned(typing.evaluator.types.never);
+			return Typed::owned(typing.evaluator.types.never);
 		}
 		if found.kind == ASSIGN {
 			let target = self.expr(typing, Assign::of(&found).target, 0);
@@ -195,25 +179,34 @@ impl Solving {
 		if signature.parameters.count != count + 1 {
 			return Self::unsolved();
 		}
+		let want = typing.evaluator.parameter(signature, 0);
+		let this = typing.taken_as(receiver, want);
+		let given = Vec<usize>::new();
+		let first = this.typed.ty;
+		if this.found
+			&& typing.kind(receiver.ty) != TypeInfo::REF
+			&& typing.evaluator.types.all.try_index(first).or_panic().mutable
+			&& typing.evaluator.types.all.try_index(want).or_panic().is_perfect()
+			&& signature.constant != signature.result
+			&& typing.evaluator.wields(typing.evaluator.mutable_result(method))
+		{
+			first = typing.evaluator.types.lent(typing.pointee(first), TypeInfo::CONSTANT);
+		}
+		given.push(first);
+		let all = this.found;
 		for i in 0..count {
-			self.expr(
-				typing,
-				typing.evaluator.binding(call.arguments, i).value,
-				typing.evaluator.parameter(signature, i + 1),
+			let wanted = typing.evaluator.parameter(signature, i + 1);
+			let argument = self.expr(typing, typing.evaluator.binding(call.arguments, i).value, wanted);
+			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
+			all = all && (argument.ty != 0 || apart);
+			given.push(
+				if argument.ty == 0 { wanted } else { typing.passed_as(argument.ty, wanted, false) }
 			);
 		}
-		let mutable = if signature.mutable == 0 {
-			typing.evaluator.mutable_result(method)
-		} else {
-			signature.mutable
-		};
-		if signature.result == 0
-			|| mutable != signature.result
-			|| signature.constant != signature.result
-		{
+		if !all || signature.result == 0 {
 			return Self::unsolved();
 		}
-		Self::owned(signature.result)
+		Typed::owned(typing.returned(method, signature, &given))
 	}
 
 	/// An operator between two values: what the method that carries it out gives. The right side
@@ -224,13 +217,13 @@ impl Solving {
 			let before = self.held.clone();
 			self.expr(typing, binary.right, typing.known.boolean);
 			self.held = before;
-			return Self::owned(typing.known.boolean);
+			return Typed::owned(typing.known.boolean);
 		}
 		if binary.operator == IS {
 			if self.casts(typing, binary.left) {
 				self.forget();
 			}
-			return Self::owned(typing.known.boolean);
+			return Typed::owned(typing.known.boolean);
 		}
 		if member_name(binary.operator).len == 0 {
 			return Self::unsolved();
@@ -267,7 +260,7 @@ impl Solving {
 		{
 			return Self::unsolved();
 		}
-		Self::owned(signature.result)
+		Typed::owned(signature.result)
 	}
 
 	/// `place as Variant`, which reads the payload a pattern holds: what the variant's `take`
@@ -307,7 +300,7 @@ impl Solving {
 		if signature.result == 0 || mutable != signature.result || signature.constant != signature.result {
 			return Self::unsolved();
 		}
-		Self::owned(signature.result)
+		Typed::owned(signature.result)
 	}
 
 	/// What a `for` counts in: a word between two bare numbers, else what its bounds are, the
@@ -316,7 +309,7 @@ impl Solving {
 		let from = typing.evaluator.tree.nodes.try_index(range.from).or_panic().kind == NUMBER;
 		let to = typing.evaluator.tree.nodes.try_index(range.to).or_panic().kind == NUMBER;
 		if from && to {
-			return Self::owned(typing.known.word);
+			return Typed::owned(typing.known.word);
 		}
 		if from {
 			return self.expr(typing, range.to, 0);
@@ -334,7 +327,7 @@ impl Solving {
 			range.to,
 			typing.partner_wanted(left.ty, LT, typing.evaluator.at(range.to)),
 		);
-		Self::owned(left.ty)
+		Typed::owned(left.ty)
 	}
 
 	/// The body of a loop whose variable `name` is a `counted`. A local is afterwards only what
@@ -368,7 +361,7 @@ impl Solving {
 			return if condition.ty == 0 {
 				Self::unsolved()
 			} else {
-				Self::owned(typing.evaluator.types.unit)
+				Typed::owned(typing.evaluator.types.unit)
 			};
 		}
 		if then.ty == 0 && expected == 0 {
@@ -395,7 +388,7 @@ impl Solving {
 		if condition.ty == 0 || then.ty == 0 || otherwise.ty == 0 {
 			return Self::unsolved();
 		}
-		Self::owned(then.ty)
+		Typed::owned(then.ty)
 	}
 
 	/// Keeps of each local only what it also is in `other`, another way of reaching this point.
@@ -423,18 +416,22 @@ impl Solving {
 			typing.evaluator.fields(found.of, at),
 			found.index as Some,
 		);
-		if field.ideal
-			|| typing.evaluator.holds_type_field(field)
-			|| typing.evaluator.tied(field.ty)
-		{
+		if field.ideal || typing.evaluator.holds_type_field(field) || typing.evaluator.tied(field.ty) {
 			return Self::unsolved();
 		}
-		Self::owned(field.ty)
+		let whole = base;
+		for i in 0..found.derefs {
+			whole = typing.behind(whole);
+		}
+		let part = whole.part(field.ty);
+		part.fenced = whole.fenced || typing.finds_facts(found.of);
+		part.lent = whole.lent && typing.writes(field.ty);
+		part
 	}
 
 	mut method& block(typing: &mut Typing, block: Block, expected: usize) -> Typed {
 		let mark = self.names.len;
-		let last = Self::owned(typing.evaluator.types.unit);
+		let last = Typed::owned(typing.evaluator.types.unit);
 		for i in 0..typing.evaluator.tree.count(block.statements) {
 			last = self.statement(typing, typing.evaluator.tree.item(block.statements, i));
 		}
@@ -451,12 +448,12 @@ impl Solving {
 		if found.kind != LET {
 			let value = self.expr(typing, node, 0);
 			if found.kind == ASSIGN {
-				return Self::owned(typing.evaluator.types.unit);
+				return Typed::owned(typing.evaluator.types.unit);
 			}
 			return if value.ty == 0 || typing.is_never(value.ty) {
 				value
 			} else {
-				Self::owned(typing.evaluator.types.unit)
+				Typed::owned(typing.evaluator.types.unit)
 			};
 		}
 		let binding = Let::of(&found);
@@ -469,11 +466,11 @@ impl Solving {
 		let known = ty != 0
 			&& typing.evaluator.opened.get(&ty) is None
 			&& !typing.evaluator.tied(ty);
-		self.give(binding.name, if known { Self::owned(ty) } else { Self::unsolved() });
+		self.give(binding.name, if known { Typed::owned(ty) } else { Self::unsolved() });
 		if value.ty != 0 && typing.is_never(value.ty) {
 			value
 		} else {
-			Self::owned(typing.evaluator.types.unit)
+			Typed::owned(typing.evaluator.types.unit)
 		}
 	}
 }

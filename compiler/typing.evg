@@ -13,6 +13,7 @@ use notes::Notes;
 use operand::Operand;
 use operator::*;
 use operator_found::OperatorFound;
+use received::Received;
 use ownership::Ownership;
 use signature::Signature;
 use std::collections::map::HashMap;
@@ -1347,6 +1348,90 @@ impl Typing {
 		self.sole(room) != 0 && self.sole(room) == items
 	}
 
+	/// What is behind the pointer `pointer`: it may be written and is perfect only as far as the
+	/// pointer lets it be.
+	method& behind(pointer: Typed) -> Typed {
+		let info = *self.evaluator.types.all.try_index(pointer.ty).or_panic();
+		let sealed = info.kind == TypeInfo::OWNED && info.constant;
+		let through = (info.kind == TypeInfo::OWNED && !sealed) || info.mutable;
+		let inner = Typed::owned(self.pointee(pointer.ty));
+		inner.indirect = true;
+		inner.mutable = pointer.mutable && through;
+		inner.perfect = pointer.perfect && (through || info.is_perfect());
+		inner.volatile = pointer.volatile || (info.volatile && info.kind != TypeInfo::SHARED);
+		inner.sealed = pointer.sealed || sealed;
+		inner.shared = info.kind == TypeInfo::SHARED;
+		inner.crossing = inner.shared && info.volatile;
+		inner
+	}
+
+	/// `given` as a method that takes a `want` receives it: read through the pointers to what the
+	/// method takes, and lent as it asks. `derefs` counts those pointers. `found` is false when
+	/// `given` is not that at any depth, or would be lent to be written and may not be.
+	mut method& taken_as(given: Typed, want: usize) -> Received {
+		let target = self.pointee(want);
+		let wanted = if target == 0 { want } else { target };
+		let current = given;
+		current.ty = self.unveiled_type(current.ty, wanted);
+		let derefs: usize = 0;
+		while target == 0
+			|| (target != current.ty
+				&& target != self.evaluator.types.all.try_index(current.ty).or_panic().root)
+		{
+			if target == 0 && current.ty == want {
+				return Received { found: true, derefs: derefs, typed: current };
+			}
+			if self.pointee(current.ty) == 0 || self.evaluator.unsealed(current.ty) != 0 {
+				return Received { found: false, derefs: derefs, typed: current };
+			}
+			current = self.behind(current);
+			current.ty = self.unveiled_type(current.ty, wanted);
+			derefs += 1;
+		}
+		if self.evaluator.types.all.try_index(want).or_panic().mutable && !current.mutable {
+			return Received { found: false, derefs: derefs, typed: current };
+		}
+		let lent = Typed::owned(self.lending_type(current, want));
+		lent.lent = self.evaluator.types.all.try_index(want).or_panic().mutable;
+		Received { found: true, derefs: derefs, typed: lent }
+	}
+
+	method& unveiled_type(ty: usize, wanted: usize) -> usize {
+		if self.evaluator.unsealed(ty) == wanted { wanted } else { ty }
+	}
+
+	/// The type an argument that is a `found` is passed as where a `want` is taken: its own when
+	/// that is lent or roomed as the `want`, else the `want`.
+	mut method& passed_as(found: usize, want: usize, ghost: bool) -> usize {
+		if self.lendable(found, want) || (!ghost && self.rooms(found, want)) { found } else { want }
+	}
+
+	/// What a call of `function` gives when its arguments are passed as the types `given`: the
+	/// result for the least grant among what it is lent.
+	mut method& returned(function: usize, signature: Signature, given: &Vec<usize>) -> usize {
+		let grant: usize = TypeInfo::MUTABLE;
+		for i in 0..given.len {
+			let passed = *given.try_index(i).or_panic();
+			let want = self.evaluator.parameter(signature, i);
+			if self.lendable(passed, want) {
+				grant = usize::min(grant, self.lease(passed, want));
+			} else if self.evaluator.carries(passed) {
+				grant = usize::min(grant, TypeInfo::PERFECT);
+			}
+		}
+		if grant == TypeInfo::MUTABLE {
+			if signature.mutable == 0 {
+				self.evaluator.mutable_result(function)
+			} else {
+				signature.mutable
+			}
+		} else if grant == TypeInfo::CONSTANT {
+			signature.constant
+		} else {
+			signature.result
+		}
+	}
+
 	method& unveiled(operand: Operand, wanted: usize) -> Operand {
 		let shown = operand;
 		if self.evaluator.unsealed(operand.ty) == wanted {
@@ -1356,6 +1441,11 @@ impl Typing {
 	}
 
 	mut method& lending(place: Operand, want: usize) -> usize {
+		self.lending_type(place.typed(), want)
+	}
+
+	/// The reference type a `place` is lent as to a method that takes a `want`.
+	mut method& lending_type(place: Typed, want: usize) -> usize {
 		let info = *self.evaluator.types.all.try_index(want).or_panic();
 		if !info.is_perfect() {
 			return if info.kind == TypeInfo::REF && info.of != place.ty {
