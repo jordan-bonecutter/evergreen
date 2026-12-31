@@ -955,9 +955,7 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let current = self.expr(typing, index.base, Self::any())?;
-		if typing.range(index.index) is Some {
-			return Self::unsolved();
-		}
+		let range = typing.range(index.index);
 		while typing.kind(current.ty.into_usize()) != TypeInfo::ARRAY {
 			if current.volatile && typing.ranged(current.ty.into_usize()) {
 				return Self::unsolved();
@@ -968,7 +966,11 @@ impl Solving {
 			let ty = current.ty.into_usize();
 			let to = typing.pointee(ty);
 			if to == 0 {
-				return self.indexed(typing, current, index.index, at);
+				return if range is Some {
+					Self::unsolved()
+				} else {
+					self.indexed(typing, current, index.index, at)
+				};
 			}
 			if typing.evaluator.unsealed(ty) != 0 {
 				return Self::unsolved();
@@ -978,10 +980,13 @@ impl Solving {
 				break;
 			}
 		}
+		let of = typing.evaluator.types.all.try_index(current.ty.into_usize()).or_panic().of;
+		if range is Some {
+			return self.sliced(typing, current, of, range as Some);
+		}
 		if self.expr(typing, index.index, type_named(typing.known.word)) is None {
 			return Self::unsolved();
 		}
-		let of = typing.evaluator.types.all.try_index(current.ty.into_usize()).or_panic().of;
 		let found = Typed::owned(type_named(of)?);
 		found.indirect = true;
 		found.mutable = current.mutable;
@@ -990,6 +995,33 @@ impl Solving {
 		found.lent = current.lent && typing.writes(of);
 		found.volatile = current.volatile;
 		found.fenced = current.fenced;
+		Option::Some(found)
+	}
+
+	/// `whole[low..high]`, a run of items of the type `of` inside `whole`: an array whose length
+	/// is not part of its type, in the place the whole is.
+	mut method& sliced(
+		typing: &mut Typing,
+		whole: Typed,
+		of: usize,
+		range: Binary,
+	) -> Option<Typed> {
+		if range.right == NONE {
+			return Self::unsolved();
+		}
+		let low = self.expr(typing, range.left, type_named(typing.known.word));
+		let high = self.expr(typing, range.right, type_named(typing.known.word));
+		if low is None || high is None {
+			return Self::unsolved();
+		}
+		let run = typing.evaluator.types.sequence(TypeInfo::ARRAY_HEAD, of, 0);
+		let found = Typed::owned(type_named(run)?);
+		found.indirect = true;
+		found.mutable = whole.mutable;
+		found.perfect = whole.perfect;
+		found.sealed = whole.sealed;
+		found.volatile = whole.volatile;
+		found.fenced = whole.fenced;
 		Option::Some(found)
 	}
 
