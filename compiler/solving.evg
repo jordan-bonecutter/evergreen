@@ -1,0 +1,157 @@
+use node::*;
+use operator::*;
+use std::collections::map::HashMap;
+use typed::Typed;
+use typing::Typing;
+
+/// The types of one function's expressions, worked out from the tree alone, before any of its
+/// code is lowered. `found` holds what each expression gives; an expression not in it is not
+/// solved yet. `names` and `held` are the locals in scope where the walk stands, innermost last.
+type Solving = struct {
+	found: HashMap(usize, Typed);
+	names: Vec<str>;
+	held: Vec<Typed>;
+	scope: usize;
+};
+
+impl Solving {
+	fn new() -> Self {
+		Self {
+			found: HashMap(usize, Typed)::new(),
+			names: Vec<str>::new(),
+			held: Vec<Typed>::new(),
+			scope: 0,
+		}
+	}
+
+	/// A value of the type `ty` in a place of its own, as a parameter or a `let` holds one.
+	fn owned(ty: usize) -> Typed {
+		Typed {
+			ty: ty,
+			fresh: false,
+			mutable: true,
+			perfect: true,
+			lent: false,
+			shared: false,
+			crossing: false,
+			view: false,
+			volatile: false,
+			fenced: false,
+			sealed: false,
+		}
+	}
+
+	/// Nothing known: what an expression gives until it is solved.
+	fn unsolved() -> Typed {
+		Self::owned(0)
+	}
+
+	mut method& give(name: str, typed: Typed) {
+		self.names.push(name);
+		self.held.push(typed);
+	}
+
+	method& named(name: str) -> Typed {
+		let i = self.names.len;
+		while i != 0 {
+			i -= 1;
+			if *self.names.try_index(i).or_panic() == name {
+				return *self.held.try_index(i).or_panic();
+			}
+		}
+		Self::unsolved()
+	}
+
+	/// Forgets what every local in scope is, after code the solver cannot read yet: it may have
+	/// changed any of them.
+	mut method& forget() {
+		for i in 0..self.held.len {
+			*self.held.try_index(i).or_panic() = Self::unsolved();
+		}
+	}
+
+	/// What the expression at `node` gives where a `expected` is wanted, 0 for nothing wanted.
+	mut method& expr(typing: &mut Typing, node: usize, expected: usize) -> Typed {
+		let solved = self.read(typing, node, expected);
+		if solved.ty != 0 {
+			self.found.insert(node, solved);
+		}
+		solved
+	}
+
+	mut method& read(typing: &mut Typing, node: usize, expected: usize) -> Typed {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return self.named(Named::of(&found).name);
+		}
+		if found.kind == BLOCK {
+			return self.block(typing, Block::of(&found), expected);
+		}
+		if found.kind == FIELD {
+			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
+		}
+		if found.kind == CAST
+			|| found.kind == IF
+			|| found.kind == FUNCTION
+			|| found.kind >= LET
+			|| (found.kind == BINARY && Binary::of(&found).operator == IS)
+		{
+			self.forget();
+		}
+		Self::unsolved()
+	}
+
+	/// A field of a value: the field's type, in a place as the value's is.
+	mut method& field(typing: &mut Typing, access: Access, at: usize) -> Typed {
+		let base = self.expr(typing, access.base, 0);
+		if base.ty == 0 {
+			return Self::unsolved();
+		}
+		let found = typing.field_found(base.ty, access.name, at);
+		if found.of == 0 || found.index is None {
+			return Self::unsolved();
+		}
+		let field = typing.evaluator.types.field(
+			typing.evaluator.fields(found.of, at),
+			found.index as Some,
+		);
+		if field.ideal || typing.evaluator.holds_type_field(field) || typing.evaluator.tied(field.ty) {
+			return Self::unsolved();
+		}
+		Self::owned(field.ty)
+	}
+
+	mut method& block(typing: &mut Typing, block: Block, expected: usize) -> Typed {
+		let mark = self.names.len;
+		for i in 0..typing.evaluator.tree.count(block.statements) {
+			self.statement(typing, typing.evaluator.tree.item(block.statements, i));
+		}
+		let value = if block.tail != 0 {
+			self.expr(typing, block.tail, expected)
+		} else {
+			Self::unsolved()
+		};
+		self.names.truncate(mark);
+		self.held.truncate(mark);
+		value
+	}
+
+	mut method& statement(typing: &mut Typing, node: usize) {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != LET {
+			self.expr(typing, node, 0);
+			return;
+		}
+		let binding = Let::of(&found);
+		let annotation: usize = 0;
+		if binding.annotation != 0 {
+			annotation = typing.evaluator.value_type(binding.annotation, self.scope);
+		}
+		let value = self.expr(typing, binding.value, annotation);
+		let ty = if annotation == 0 { value.ty } else { annotation };
+		let known = ty != 0
+			&& typing.evaluator.opened.get(&ty) is None
+			&& !typing.evaluator.tied(ty);
+		self.give(binding.name, if known { Self::owned(ty) } else { Self::unsolved() });
+	}
+}

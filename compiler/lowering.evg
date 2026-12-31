@@ -38,6 +38,7 @@ use routine::Routine;
 use shared_write::SharedWrite;
 use signature::Signature;
 use sized::Sized;
+use solving::Solving;
 use span::Span;
 use statement::Statement;
 use std::collections::map::HashMap;
@@ -129,6 +130,9 @@ type Lowering = struct {
 	receiving: usize;
 	expanding: usize;
 	settling: usize;
+	solving: Solving;
+	solved: usize;
+	lowered: usize;
 	reason: str;
 	holder: usize;
 	dependent: Notes;
@@ -231,6 +235,9 @@ impl Lowering {
 			receiving: 0,
 			expanding: 0,
 			settling: 0,
+			solving: Solving::new(),
+			solved: 0,
+			lowered: 0,
 			reason: "",
 			holder: 0,
 			dependent: Notes::new(),
@@ -2208,7 +2215,10 @@ impl Lowering {
 	}
 
 	mut method& function(id: usize) -> Routine {
-		self.lower_once(id)
+		let outer = replace(Solving)(&mut self.solving, Solving::new());
+		let made = self.lower_once(id);
+		self.solving = outer;
+		made
 	}
 
 	mut method& lower_once(id: usize) -> Routine {
@@ -2297,6 +2307,16 @@ impl Lowering {
 		} else {
 			self.typing.ending(declaration.body)
 		};
+		if !relayed && !framing && self.draft.captured.count == 0 {
+			self.solving.scope = self.draft.scope;
+			for i in 0..signature.parameters.count {
+				self.solving.give(
+					self.typing.evaluator.binding(declaration.parameters, i).name,
+					Solving::owned(self.typing.evaluator.parameter(signature, i)),
+				);
+			}
+			self.solving.expr(&mut self.typing, declaration.body, signature.result);
+		}
 		let value = if relayed {
 			self.relay(id, signature, end)
 		} else {
@@ -9116,6 +9136,17 @@ impl Lowering {
 		let value = self.lower(node, expected);
 		self.typing.evaluator.placed = placed;
 		self.depth -= 1;
+		self.lowered += 1;
+		let solved = self.solving.found.get(&node);
+		if solved is Some {
+			self.solved += 1;
+			if (solved as Some).ty != value.ty {
+				self.fail(
+					self.typing.evaluator.at(node),
+					"the type solver gives `{self.typing.show((solved as Some).ty)}` here, and lowering `{self.typing.show(value.ty)}`",
+				);
+			}
+		}
 		if self.watch.on && self.typing.evaluator.unwritten_node(node) {
 			if self.typing.evaluator.tree.nodes.try_index(node).or_panic().kind == CALL {
 				self.unwatch(noted, self.typing.evaluator.at(node));
