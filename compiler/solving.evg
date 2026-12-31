@@ -686,7 +686,7 @@ impl Solving {
 		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if target.kind != FIELD {
 			return if self.mentions(typing, call.callee) {
-				self.through(typing, call)
+				self.through(typing, call, at)
 			} else {
 				self.direct(typing, call, expected, at)
 			};
@@ -723,15 +723,7 @@ impl Solving {
 		if tying {
 			let texts = Vec<str>::new();
 			texts.push(self.spelled(typing, access.base));
-			for i in 0..count {
-				texts.push(
-					if typing.spells(method.into_usize(), call.arguments, i) {
-						self.spelled(typing, typing.evaluator.binding(call.arguments, i).value)
-					} else {
-						""
-					}
-				);
-			}
+			texts.extend(&self.spellings(typing, method.into_usize(), call.arguments));
 			signature = typing.tied_to(method.into_usize(), signature, &texts, at);
 		}
 		self.called(typing, method, signature, call.arguments, first)
@@ -1233,29 +1225,55 @@ impl Solving {
 		if !typing.is_prop(id) && !typing.lemma(id) && typing.evaluator.templated(id) is Some {
 			return self.inferred(typing, function, call.arguments, expected, at);
 		}
-		self.plainly(typing, function, call.arguments)
+		self.plainly(typing, function, call.arguments, at)
 	}
 
 	/// A call of `function`, one that is not generic, with the arguments in `list`: what it
 	/// gives, each argument asked to be what it takes.
-	mut method& plainly(typing: &mut Typing, function: FunctionId, list: usize) -> Option<Typed> {
+	mut method& plainly(
+		typing: &mut Typing,
+		function: FunctionId,
+		list: usize,
+		at: usize,
+	) -> Option<Typed> {
 		let id = function.into_usize();
+		let tying = typing.evaluator.ideals != 0 && typing.depends(id);
 		if typing.is_prop(id)
 			|| typing.lemma(id)
 			|| typing.is_ideal(id)
-			|| typing.depends(id)
+			|| (tying && self.adrift)
 			|| typing.evaluator.signature(id).parameters.count != typing.evaluator.tree.count(list)
 		{
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, function);
+		if tying {
+			let texts = self.spellings(typing, id, list);
+			signature = typing.tied_to(id, signature, &texts, at);
+		}
 		self.called(typing, function, signature, list, Self::any())
+	}
+
+	/// What a type calls the place each argument in `list` of a call of `function` is, for those
+	/// the function's types name, empty for the others.
+	mut method& spellings(typing: &mut Typing, function: usize, list: usize) -> Vec<str> {
+		let texts = Vec<str>::new();
+		for i in 0..typing.evaluator.tree.count(list) {
+			texts.push(
+				if typing.spells(function, list, i) {
+					self.spelled(typing, typing.evaluator.binding(list, i).value)
+				} else {
+					""
+				}
+			);
+		}
+		texts
 	}
 
 	/// A call of a local that holds a function by its name, as a parameter given `compare` is
 	/// called: a call of that function. One that takes its one argument apart, a tuple for
 	/// several parameters, is not solved yet.
-	mut method& through(typing: &mut Typing, call: Call) -> Option<Typed> {
+	mut method& through(typing: &mut Typing, call: Call, at: usize) -> Option<Typed> {
 		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if callee.kind != NAME {
 			return Self::unsolved();
@@ -1269,7 +1287,7 @@ impl Solving {
 		{
 			return Self::unsolved();
 		}
-		self.plainly(typing, function, call.arguments)
+		self.plainly(typing, function, call.arguments, at)
 	}
 
 	/// A call of the generic function `template` that does not say its type arguments: they are
