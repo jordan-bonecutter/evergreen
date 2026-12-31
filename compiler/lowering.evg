@@ -39,6 +39,7 @@ use shared_write::SharedWrite;
 use signature::Signature;
 use sized::Sized;
 use solving::Solving;
+use function_id::function_named;
 use span::Span;
 use statement::Statement;
 use std::collections::map::HashMap;
@@ -416,10 +417,13 @@ impl Lowering {
 
 	mut method& decide(id: usize, signature: Signature, at: usize) {
 		let solved = self.solving.result;
-		if self.solving.walked && solved != 0 && solved != self.draft.result {
+		if self.solving.walked
+			&& solved is Some
+			&& (solved as Some).into_usize() != self.draft.result
+		{
 			self.typing.evaluator.fail(
 				at,
-				"the type solver gives `{self.typing.show(solved)}` as what this function gives, and lowering `{self.typing.show(self.draft.result)}`",
+				"the type solver gives `{self.typing.show((solved as Some).into_usize())}` as what this function gives, and lowering `{self.typing.show(self.draft.result)}`",
 			);
 		}
 		let known = self.typing.decided(id, signature, self.draft.result);
@@ -2290,7 +2294,7 @@ impl Lowering {
 			&& !self.draft.ghost
 			&& !self.typing.lemma(id)
 		{
-			self.solving = Solving::function(&mut self.typing, id);
+			self.solving = Solving::function(&mut self.typing, function_named(id).or_panic());
 		}
 		let value = if relayed {
 			self.relay(id, signature, end)
@@ -9081,10 +9085,10 @@ impl Lowering {
 		}
 		if solved is Some {
 			self.solved += 1;
-			if !self.draft.ghost && !ending && (solved as Some).ty != value.ty {
+			if !self.draft.ghost && !ending && (solved as Some).ty.into_usize() != value.ty {
 				self.typing.evaluator.fail(
 					self.typing.evaluator.at(node),
-					"the type solver gives `{self.typing.show((solved as Some).ty)}` here, and lowering `{self.typing.show(value.ty)}`",
+					"the type solver gives `{self.typing.show((solved as Some).ty.into_usize())}` here, and lowering `{self.typing.show(value.ty)}`",
 				);
 			}
 		}

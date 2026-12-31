@@ -7,6 +7,9 @@ use evaluator::Evaluator;
 use inst::Inst;
 use integer::Integer128;
 use local::Local;
+use function_id::FunctionId;
+use type_id::TypeId;
+use type_id::type_named;
 use typed::Typed;
 use node::*;
 use notes::Notes;
@@ -38,8 +41,8 @@ type Typing = struct {
 	raw: usize;
 	relays: HashMap(usize, usize);
 	dependent: Notes;
-	inferred: HashMap(usize, usize);
-	solving: Vec<usize>;
+	inferred: HashMap(FunctionId, Option<TypeId>);
+	solving: Vec<FunctionId>;
 };
 
 impl Typing {
@@ -50,8 +53,8 @@ impl Typing {
 			aliased: HashMap(u64, bool)::new(),
 			relays: HashMap(usize, usize)::new(),
 			dependent: Notes::new(),
-			inferred: HashMap(usize, usize)::new(),
-			solving: Vec<usize>::new(),
+			inferred: HashMap(FunctionId, Option<TypeId>)::new(),
+			solving: Vec<FunctionId>::new(),
 			integer: evaluator.types.simple(TypeInfo::INTEGER),
 			rational: evaluator.types.simple(TypeInfo::RATIONAL),
 			meta: evaluator.types.simple(TypeInfo::TYPE),
@@ -1365,10 +1368,10 @@ impl Typing {
 	/// What is behind the pointer `pointer`: it may be written and is perfect only as far as the
 	/// pointer lets it be.
 	method& behind(pointer: Typed) -> Typed {
-		let info = *self.evaluator.types.all.try_index(pointer.ty).or_panic();
+		let info = *self.evaluator.types.all.try_index(pointer.ty.into_usize()).or_panic();
 		let sealed = info.kind == TypeInfo::OWNED && info.constant;
 		let through = (info.kind == TypeInfo::OWNED && !sealed) || info.mutable;
-		let inner = Typed::owned(self.pointee(pointer.ty));
+		let inner = Typed::owned(type_named(self.pointee(pointer.ty.into_usize())).or_panic());
 		inner.indirect = true;
 		inner.mutable = pointer.mutable && through;
 		inner.perfect = pointer.perfect && (through || info.is_perfect());
@@ -1385,33 +1388,39 @@ impl Typing {
 	mut method& taken_as(given: Typed, want: usize) -> Received {
 		let target = self.pointee(want);
 		let wanted = if target == 0 { want } else { target };
-		let current = given;
-		current.ty = self.unveiled_type(current.ty, wanted);
+		let current = self.seen_as(given, wanted);
 		let derefs: usize = 0;
 		while target == 0
-			|| (target != current.ty
-				&& target != self.evaluator.types.all.try_index(current.ty).or_panic().root)
+			|| (target != current.ty.into_usize()
+				&& target
+					!= self.evaluator.types.all.try_index(current.ty.into_usize()).or_panic().root)
 		{
-			if target == 0 && current.ty == want {
+			if target == 0 && current.ty.into_usize() == want {
 				return Received { found: true, derefs: derefs, typed: current };
 			}
-			if self.pointee(current.ty) == 0 || self.evaluator.unsealed(current.ty) != 0 {
+			if self.pointee(current.ty.into_usize()) == 0
+				|| self.evaluator.unsealed(current.ty.into_usize()) != 0
+			{
 				return Received { found: false, derefs: derefs, typed: current };
 			}
-			current = self.behind(current);
-			current.ty = self.unveiled_type(current.ty, wanted);
+			current = self.seen_as(self.behind(current), wanted);
 			derefs += 1;
 		}
 		if self.evaluator.types.all.try_index(want).or_panic().mutable && !current.mutable {
 			return Received { found: false, derefs: derefs, typed: current };
 		}
-		let lent = Typed::owned(self.lending_type(current, want));
+		let lent = Typed::owned(type_named(self.lending_type(current, want)).or_panic());
 		lent.lent = self.evaluator.types.all.try_index(want).or_panic().mutable;
 		Received { found: true, derefs: derefs, typed: lent }
 	}
 
-	method& unveiled_type(ty: usize, wanted: usize) -> usize {
-		if self.evaluator.unsealed(ty) == wanted { wanted } else { ty }
+	/// `value` read as the `wanted` its type seals, when it seals one.
+	method& seen_as(value: Typed, wanted: usize) -> Typed {
+		let seen = value;
+		if self.evaluator.unsealed(value.ty.into_usize()) == wanted {
+			seen.ty = type_named(wanted).or_panic();
+		}
+		seen
 	}
 
 	/// The type an argument that is a `found` is passed as where a `want` is taken: its own when
@@ -1471,33 +1480,31 @@ impl Typing {
 	/// place of the value when the cast only reads it differently and in a place of its own when
 	/// it makes a new value. Nothing when the type of the value has a `cast` of its own, when the
 	/// cast makes or unmakes a type declared with `where`, or when it rehouses the value.
-	mut method& recast_found(value: Typed, target: usize, at: usize) -> Typed {
+	mut method& recast_found(value: Typed, target: usize, at: usize) -> Option<Typed> {
+		let from = value.ty.into_usize();
 		let given = value;
-		given.ty = target;
-		if value.ty == target || self.shapes(target, value.ty) {
-			return given;
+		given.ty = type_named(target)?;
+		if from == target || self.shapes(target, from) {
+			return Option::Some(given);
 		}
-		if self.evaluator.refined(target) == value.ty
-			|| self.evaluator.refined(value.ty) == target
-			|| (self.member_fn(value.ty, "cast", at) != 0 && self.pointee(target) == 0)
-			|| self.rehouses(value.ty, target)
+		if self.evaluator.refined(target) == from
+			|| self.evaluator.refined(from) == target
+			|| (self.member_fn(from, "cast", at) != 0 && self.pointee(target) == 0)
+			|| self.rehouses(from, target)
 		{
-			return Typed::owned(0);
+			return Option::None();
 		}
-		if self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::REF {
+		if self.kind(from) == TypeInfo::OWNED && self.kind(target) == TypeInfo::REF {
 			given.indirect = false;
 			given.view = false;
-			return given;
+			return Option::Some(given);
 		}
-		let plain = !self.owning(value.ty) && !self.owning(target);
-		if !plain
-			|| self.size(target, at) > self.size(value.ty, at)
-			|| self.inward(value.ty, target)
-		{
-			return Typed::owned(target);
+		let plain = !self.owning(from) && !self.owning(target);
+		if !plain || self.size(target, at) > self.size(from, at) || self.inward(from, target) {
+			return Option::Some(Typed::owned(given.ty));
 		}
-		given.view = given.view || self.narrows(value.ty, target);
-		given
+		given.view = given.view || self.narrows(from, target);
+		Option::Some(given)
 	}
 
 	/// The type a compile-time `value` has as a machine value where a `expected` is wanted, 0
@@ -1542,10 +1549,11 @@ impl Typing {
 
 	/// The reference type a `place` is lent as to a method that takes a `want`.
 	mut method& lending_type(place: Typed, want: usize) -> usize {
+		let held = place.ty.into_usize();
 		let info = *self.evaluator.types.all.try_index(want).or_panic();
 		if !info.is_perfect() {
-			return if info.kind == TypeInfo::REF && info.of != place.ty {
-				self.evaluator.types.lent(place.ty, info.grant())
+			return if info.kind == TypeInfo::REF && info.of != held {
+				self.evaluator.types.lent(held, info.grant())
 			} else {
 				want
 			};
@@ -1559,7 +1567,7 @@ impl Typing {
 		} else {
 			TypeInfo::CONSTANT
 		};
-		self.evaluator.types.lent(place.ty, grant)
+		self.evaluator.types.lent(held, grant)
 	}
 
 	method& item(ty: usize) -> Option<usize> {

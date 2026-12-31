@@ -113,7 +113,8 @@ impl Parser {
         let span = self.span();
         self.generics()?;
         let mut named = self.binary(UNION, false)?;
-        if self.eat_word("for") {
+        let claimed = self.eat_word("for");
+        if claimed {
             named = self.binary(UNION, false)?;
         }
         while self.eat_word("where") {
@@ -137,6 +138,9 @@ impl Parser {
                 && let Some(body) = Rc::get_mut(body)
             {
                 body.items.extend(members);
+                return Ok(());
+            }
+            if claimed {
                 return Ok(());
             }
         }
