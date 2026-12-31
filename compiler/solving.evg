@@ -1269,7 +1269,7 @@ impl Solving {
 				return if range is Some {
 					Self::unsolved()
 				} else {
-					self.indexed(typing, current, index.index, at)
+					self.indexed(typing, current, index, at)
 				};
 			}
 			if typing.evaluator.unsealed(ty) != 0 {
@@ -1382,18 +1382,26 @@ impl Solving {
 	mut method& indexed(
 		typing: &mut Typing,
 		base: Typed,
-		index: usize,
+		written: Index,
 		at: usize,
 	) -> Option<Typed> {
+		let index = written.index;
 		let ty = base.ty.into_usize();
 		if typing.item(ty) is Some {
 			return Self::unsolved();
 		}
 		let method = function_named(typing.find(ty, "index", self.scope, at))?;
-		if typing.is_ideal(method.into_usize()) || typing.depends(method.into_usize()) {
+		let id = method.into_usize();
+		if typing.is_ideal(id) || (typing.depends(id) && self.adrift) {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, method);
+		if typing.depends(id) {
+			let texts = Vec<str>::new();
+			texts.push(if typing.names(id, 0) { self.spelled(typing, written.base) } else { "" });
+			texts.push(if typing.names(id, 1) { self.spelled(typing, index) } else { "" });
+			signature = typing.tied_to(id, signature, &texts, at);
+		}
 		let first = Self::aimed(typing, base, method)?;
 		if signature.parameters.count != 2 || signature.result == 0 {
 			return Self::unsolved();
