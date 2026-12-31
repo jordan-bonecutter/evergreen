@@ -42,13 +42,17 @@ ideal fn forget(T: type) -> fn(T) {
 	}
 }
 
+/// Whether the machine writes many copies of a `T` at once, which `fill(T)` then does: a
+/// `Copy` value of one byte, or of a word the machine fills by.
+ideal fn machine_fills(T: type) -> Boolean {
+	copyable(T)
+		&& (size_of(T) == 1
+			|| (machine::has::WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
+}
+
 ideal fn fill(T: type) -> fn(&mut array_head(T | shape(T)), usize, &T, usize) {
 	fn(to: &mut array_head(T | shape(T), n: ideal n), n: usize, value: &T, count: usize)
-		where count <= n
-			&& copyable(T)
-			&& (size_of(T) == 1
-				|| (machine::has::WORD_FILL
-					&& (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
+		where count <= n && machine_fills(T)
 		ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == T }
 		ensures forall(i: Integer) where count <= i && i < n { typeof(to[i]) == old(typeof(to[i])) }
 		by {trustme}

@@ -599,6 +599,32 @@ impl Typing {
 		self.evaluator.tainted(of)
 	}
 
+	/// Where the numbers of functions asked later start, past every built-in question's.
+	const QUESTIONS = 4096;
+
+	/// Whether the function `id` is an ideal one that says it asks a yes or no of one type:
+	/// `ideal fn name(T: type) -> Boolean`. A generic may ask it of a type it knows only by its
+	/// bounds, and each use of the generic answers.
+	method& tests_a_type(id: usize) -> bool {
+		let declaration = self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(id).or_panic().declaration)
+			.or_panic();
+		declaration.ideal
+			&& !declaration.generic
+			&& self.evaluator.tree.count(declaration.parameters) == 1
+			&& self.evaluator.tree.spells(
+				self.evaluator.binding(declaration.parameters, 0).value,
+				"type",
+			)
+			&& self.evaluator.tree.spells(declaration.result, "Boolean")
+	}
+
+	/// The number an answer given later is known to the verifier by: a built-in question's own,
+	/// and past those a function's.
+	method& question(callee: Value) -> usize {
+		if callee is Builtin { callee.id() } else { Self::QUESTIONS + callee.id() }
+	}
+
 	/// Whether `arguments` are a type and a trait it is bound by, read in `scope`.
 	mut method& bounded_by(arguments: usize, scope: usize) -> bool {
 		if self.evaluator.tree.count(arguments) != 2 {
@@ -673,6 +699,10 @@ impl Typing {
 	}
 
 	mut method& answered_later(callee: Value, arguments: usize, scope: usize) -> usize {
+		if callee is Function {
+			let later = self.tests_a_type(callee.id()) && self.asked(arguments, scope);
+			return if later { self.known.boolean } else { 0 };
+		}
 		if !(callee is Builtin) {
 			return 0;
 		}

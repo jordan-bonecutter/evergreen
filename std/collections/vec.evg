@@ -1,5 +1,4 @@
 use core::moved::moved_into;
-use machine::has::WORD_FILL;
 use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
@@ -10,6 +9,7 @@ use std::hash::fnv::BASIS;
 use std::hash::fnv::PRIME;
 use std::mem::leaked::Leaked;
 use std::mem::fill;
+use std::mem::machine_fills;
 use std::mem::replace;
 use std::mem::null::Null;
 use std::ops::eq::Eq;
@@ -509,23 +509,20 @@ impl<T: Clone> Vec<T> {
 		ensures result is Ok => (result as Ok).len == count
 	{
 		let items = Self::try_with_capacity(count)?;
-		if copyable(T)
-			&& (size_of(T) == 1
-				|| (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
-		{
+		if machine_fills(T) {
 			if count > 0 {
 				update items.initialized_up_to_length by {
 					fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
 					items.len = count;
 				}
 			}
-		} else {
-			fact room = items.len <= count && count <= items.capacity;
-			while items.len < count {
-				update items.initialized_up_to_length by {
-					items.data[items.len] = (&value).clone();
-					items.len += 1;
-				}
+			return Result::Ok(items);
+		}
+		fact room = items.len <= count && count <= items.capacity;
+		while items.len < count {
+			update items.initialized_up_to_length by {
+				items.data[items.len] = (&value).clone();
+				items.len += 1;
 			}
 		}
 		Result::Ok(items)

@@ -215,7 +215,9 @@ A generic body is checked once, knowing `T` only by its bounds: it may call
 the bounds' members and `drop`, and cannot read its fields or compare it with
 another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)`, `copyable(T)` and
 `has_member(T, ...)` and `implements(T, ...)` are unknown there, so both arms of an `if` on one are
-checked; only the arm a type takes is compiled for it. A `T` moves;
+checked; only the arm a type takes is compiled for it. So is an ideal function
+that says it asks a yes or no of one type, `ideal fn wide(T: type) -> Boolean`:
+`if wide(T) { ... }` in a generic is answered by each type it is used with. A `T` moves;
 `<T: Copy>` lets the body copy it.
 
 A `where` can say what the body needs to know about them, and each
