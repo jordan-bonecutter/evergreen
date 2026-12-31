@@ -1,4 +1,5 @@
 use anchor::anchor;
+use builtin;
 use capture::Capture;
 use clause::spoken_at;
 use declaration::Declaration;
@@ -571,6 +572,47 @@ impl Typing {
 		);
 		let given = self.evaluator.tree.count(list);
 		given > declared || self.names(function, i + declared - given)
+	}
+
+	/// Whether the first of `arguments`, a type read in `scope`, is one a question about waits
+	/// for: its size or what it holds is not known until the whole program is.
+	mut method& asked(arguments: usize, scope: usize) -> bool {
+		if self.evaluator.tree.count(arguments) == 0 {
+			return false;
+		}
+		let of = self.evaluator.type_at(self.evaluator.binding(arguments, 0).value, scope);
+		self.evaluator.tainted(of)
+	}
+
+	/// Whether `arguments` are a type and a trait it is bound by, read in `scope`.
+	mut method& bounded_by(arguments: usize, scope: usize) -> bool {
+		if self.evaluator.tree.count(arguments) != 2 {
+			return false;
+		}
+		let of = self.evaluator.type_at(self.evaluator.binding(arguments, 0).value, scope);
+		let trait = self.evaluator.type_at(self.evaluator.binding(arguments, 1).value, scope);
+		self.evaluator.types.all.try_index(trait).or_panic().kind == TypeInfo::TRAIT
+			&& self.evaluator.implements(of, trait)
+	}
+
+	/// The type a call of `callee` with `arguments` gives when it asks something of a type that
+	/// is answered once the whole program is known: a word for a size, an alignment or a type's
+	/// number, a boolean for a test. 0 for any other call.
+	mut method& answered_later(callee: Value, arguments: usize, scope: usize) -> usize {
+		if !(callee is Builtin) {
+			return 0;
+		}
+		let sizes = callee.id() == builtin::SIZE_OF
+			|| callee.id() == builtin::ALIGN_OF
+			|| callee.id() == builtin::TYPE_ID;
+		let tests = callee.id() == builtin::NEEDS_DROP
+			|| callee.id() == builtin::COPIES
+			|| callee.id() == builtin::HAS_MEMBER
+			|| (callee.id() == builtin::IMPLEMENTS && !self.bounded_by(arguments, scope));
+		if !(sizes || tests) || !self.asked(arguments, scope) {
+			return 0;
+		}
+		if sizes { self.known.word } else { self.known.boolean }
 	}
 
 	/// Whether passing `&mut x` as the parameter `index` of `function` leaves `x` another value:

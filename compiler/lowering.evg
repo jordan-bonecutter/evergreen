@@ -6939,7 +6939,7 @@ impl Lowering {
 		let callee = self.typing.evaluator.eval(Call::of(&inner).callee, self.draft.scope);
 		if !(callee is Builtin)
 			|| (callee.id() != builtin::NEEDS_DROP && callee.id() != builtin::POINTER_FREE)
-			|| self.asked(Call::of(&inner).arguments)
+			|| self.typing.asked(Call::of(&inner).arguments, self.draft.scope)
 		{
 			return Option::None();
 		}
@@ -8163,20 +8163,9 @@ impl Lowering {
 		if callee is Builtin && (callee as Builtin) == builtin::EXPORT {
 			return self.exported(call, at);
 		}
-		let sizes = callee is Builtin
-			&& (callee.id() == builtin::SIZE_OF
-				|| callee.id() == builtin::ALIGN_OF
-				|| callee.id() == builtin::TYPE_ID);
-		let tests = callee is Builtin
-			&& (callee.id() == builtin::NEEDS_DROP
-				|| callee.id() == builtin::COPIES
-				|| callee.id() == builtin::HAS_MEMBER
-				|| callee.id() == builtin::IMPLEMENTS && !self.bounded_by(call.arguments));
-		if (sizes || tests) && self.asked(call.arguments) {
-			let answer = self.temp(
-				if sizes { self.typing.known.word } else { self.typing.known.boolean },
-				at,
-			);
+		let later = self.typing.answered_later(callee, call.arguments, self.draft.scope);
+		if later != 0 {
+			let answer = self.temp(later, at);
 			if callee.id() != builtin::HAS_MEMBER && callee.id() != builtin::IMPLEMENTS {
 				let of = self.typing.evaluator.type_at(
 					self.typing.evaluator.binding(call.arguments, 0).value,
@@ -8910,33 +8899,6 @@ impl Lowering {
 		let to = self.temp(ty, at);
 		self.draft.emit(Inst::relate(to.place, operator, first, second), ty, at);
 		to
-	}
-
-	mut method& bounded_by(arguments: usize) -> bool {
-		if self.typing.evaluator.tree.count(arguments) != 2 {
-			return false;
-		}
-		let of = self.typing.evaluator.type_at(
-			self.typing.evaluator.binding(arguments, 0).value,
-			self.draft.scope,
-		);
-		let trait = self.typing.evaluator.type_at(
-			self.typing.evaluator.binding(arguments, 1).value,
-			self.draft.scope,
-		);
-		self.typing.evaluator.types.all.try_index(trait).or_panic().kind == TypeInfo::TRAIT
-			&& self.typing.evaluator.implements(of, trait)
-	}
-
-	mut method& asked(arguments: usize) -> bool {
-		if self.typing.evaluator.tree.count(arguments) == 0 {
-			return false;
-		}
-		let of = self.typing.evaluator.type_at(
-			self.typing.evaluator.binding(arguments, 0).value,
-			self.draft.scope,
-		);
-		self.typing.evaluator.tainted(of)
 	}
 
 	mut method& expr(node: usize, expected: usize) -> Operand {
