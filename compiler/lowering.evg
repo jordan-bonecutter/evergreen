@@ -140,7 +140,6 @@ type Lowering = struct {
 	unwalked: usize;
 	reason: str;
 	holder: usize;
-	calling: usize;
 	quantified: usize;
 	eigen: Vec<usize>;
 	eigen_ordinal: usize;
@@ -245,7 +244,6 @@ impl Lowering {
 			unwalked: 0,
 			reason: "",
 			holder: 0,
-			calling: 0,
 			quantified: 0,
 			eigen: Vec<usize>::new(),
 			eigen_ordinal: 0,
@@ -5795,7 +5793,7 @@ impl Lowering {
 		}
 		self.untied(pointer.ty, at);
 		let signature = self.signature(callee, count + 1, at);
-		self.arguments(arguments, signature, 0);
+		self.arguments(arguments, 0, signature, 0);
 		self.operands.push(
 			Operand::frame(pointer.ty, self.passed(pointer, pointer.ty, at), pointer.fresh).guarded(
 				pointer
@@ -5902,9 +5900,8 @@ impl Lowering {
 				&self.spellings(function, arguments, "-"),
 				at,
 			);
-			self.calling = function;
 		}
-		self.arguments(arguments, signature, 0);
+		self.arguments(arguments, function, signature, 0);
 		self.dispatch(function, signature, count, at)
 	}
 
@@ -6259,8 +6256,7 @@ impl Lowering {
 					at,
 				);
 			}
-			self.calling = method;
-			self.arguments(given, signature, 1);
+			self.arguments(given, method, signature, 1);
 			return self.dispatch(method, signature, count, at);
 		}
 		let signature = self.aim(method, receiver, wanted, at);
@@ -6344,14 +6340,16 @@ impl Lowering {
 		signature
 	}
 
-	mut method& arguments(list: usize, signature: Signature, first: usize) {
-		let calling = self.calling;
+	/// Lowers the arguments in `list` of a call of `function`, each as `signature` takes it from
+	/// the parameter `first` on. `function` is 0 for a call through a pointer, of which the
+	/// signature is all that is known.
+	mut method& arguments(list: usize, function: usize, signature: Signature, first: usize) {
 		for i in 0..self.typing.evaluator.tree.count(list) {
 			let value = self.typing.evaluator.binding(list, i).value;
 			let within = self.typing.evaluator.at(value);
 			let want = self.typing.evaluator.parameter(signature, first + i);
-			if self.typing.evaluator.ideals != 0 {
-				self.hidden_from(calling, signature, first + i, value, within);
+			if self.typing.evaluator.ideals != 0 && function != 0 {
+				self.hidden_from(function, signature, first + i, value, within);
 			}
 			let operand = self.expr(value, want);
 			let given = if self.typing.lendable(operand.ty, want)

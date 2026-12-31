@@ -43,6 +43,7 @@ type Solving = struct {
 	lost: bool;
 	walked: bool;
 	adrift: bool;
+	argued: usize;
 };
 
 impl Solving {
@@ -62,6 +63,7 @@ impl Solving {
 			lost: false,
 			walked: false,
 			adrift: false,
+			argued: 0,
 		}
 	}
 
@@ -321,11 +323,8 @@ impl Solving {
 		let solved = self.read(typing, node, expected);
 		typing.evaluator.spot = spot;
 		typing.evaluator.placed = placed;
-		if found.kind == BORROW
-			&& Borrow::of(&found).mutable
-			&& self.holds(typing.root_of(Borrow::of(&found).operand))
-		{
-			self.adrift = true;
+		if found.kind == CALL && Call::of(&found).arguments != self.argued {
+			self.adrift = self.adrift || self.lends(typing, Call::of(&found).arguments);
 		}
 		if self.adrift
 			&& solved is Some
@@ -338,6 +337,52 @@ impl Solving {
 		}
 		self.rest(typing, node);
 		solved
+	}
+
+	/// Whether an argument in `list` is `&mut x` of a local `x`. Passing one may leave `x` another
+	/// value, which the rule that passes the arguments knows.
+	method& lends(typing: &Typing, list: usize) -> bool {
+		for i in 0..typing.evaluator.tree.count(list) {
+			let argument = *typing.evaluator.tree.nodes
+				.try_index(typing.evaluator.binding(list, i).value)
+				.or_panic();
+			if argument.kind == BORROW
+				&& Borrow::of(&argument).mutable
+				&& self.holds(typing.root_of(Borrow::of(&argument).operand))
+			{
+				return true;
+			}
+		}
+		false
+	}
+
+	/// The argument at `node` is passed as the parameter `index` of `function`. Where that is
+	/// `&mut x` of a local and the function says it writes there in terms a caller cannot
+	/// follow, `x` is another value from here on.
+	mut method& lent_out(
+		typing: &mut Typing,
+		function: usize,
+		signature: Signature,
+		index: usize,
+		node: usize,
+	) {
+		if typing.evaluator.ideals == 0 || !typing.replaces(function, signature, index) {
+			return;
+		}
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != BORROW {
+			return;
+		}
+		let onto = *typing.evaluator.tree.nodes.try_index(Borrow::of(&found).operand).or_panic();
+		if onto.kind != NAME || !self.holds(Named::of(&onto).name) {
+			return;
+		}
+		let held = self.named(Named::of(&onto).name);
+		if held is None {
+			self.adrift = true;
+		} else if typing.pointee((held as Some).ty.into_usize()) == 0 {
+			typing.renewed(Named::of(&onto).name, Borrow::of(&found).operand);
+		}
 	}
 
 	/// Whether the expression at `node` reads a local, which makes it code for when the program
@@ -752,11 +797,9 @@ impl Solving {
 		}
 		for i in 0..count {
 			let wanted = typing.evaluator.parameter(signature, i + receiver);
-			let argument = self.expr(
-				typing,
-				typing.evaluator.binding(arguments, i).value,
-				type_named(wanted),
-			);
+			let value = typing.evaluator.binding(arguments, i).value;
+			self.lent_out(typing, function.into_usize(), signature, i + receiver, value);
+			let argument = self.expr(typing, value, type_named(wanted));
 			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
 			all = all && (argument is Some || apart);
 			given.push(
@@ -767,6 +810,7 @@ impl Solving {
 				}
 			);
 		}
+		self.argued = arguments;
 		if !all || signature.result == 0 {
 			return Self::unsolved();
 		}
