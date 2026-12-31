@@ -1,6 +1,7 @@
 use anchor::anchor;
 use applied::Applied;
 use builtins::pointer_free;
+use called::Called;
 use called_at::CalledAt;
 use capture::Capture;
 use captures::Captures;
@@ -5905,6 +5906,43 @@ impl Lowering {
 		self.dispatch(function, signature, count, at)
 	}
 
+	/// A call by name of a generic function that the solver resolved: `called` says which
+	/// function it is, what each argument is asked to be and what it is passed as.
+	mut method& resolved(called: Called, arguments: usize, at: usize) -> Operand {
+		let count = self.typing.evaluator.tree.count(arguments);
+		for i in 0..count {
+			let value = self.typing.evaluator.binding(arguments, i).value;
+			let want = *self.solving.passed.try_index(called.first + 2 * i).or_panic();
+			let given = *self.solving.passed.try_index(called.first + 2 * i + 1).or_panic();
+			let operand = self.expr(value, want);
+			let within = self.typing.evaluator.at(value);
+			self.operands.push(
+				Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(
+					operand
+				)
+			);
+		}
+		let signature = self.signature(called.function, count, at);
+		for i in 0..count {
+			self.hidden_from(
+				called.function,
+				signature,
+				i,
+				self.typing.evaluator.binding(arguments, i).value,
+				at,
+			);
+		}
+		if self.typing.evaluator.ideals != 0 {
+			signature = self.typing.tied_to(
+				called.function,
+				signature,
+				&self.spellings(called.function, arguments, "-"),
+				at,
+			);
+		}
+		self.dispatch(called.function, signature, count, at)
+	}
+
 	mut method& inferred(
 		template: usize,
 		receiver: Operand,
@@ -8212,7 +8250,10 @@ impl Lowering {
 			self.draft.ghost = true;
 			self.draft.insts.push(Inst::mark(Inst::GHOST));
 		}
-		let given = if self.typing.evaluator.templated(callee.id()) is Some {
+		let resolved = self.solving.calls.get(&call.callee);
+		let given = if resolved is Some {
+			self.resolved(*(resolved as Some), call.arguments, at)
+		} else if self.typing.evaluator.templated(callee.id()) is Some {
 			self.inferred(callee.id(), self.draft.nothing, 0, call.arguments, expected, at)
 		} else {
 			self.direct(callee.id(), call.arguments, at)
