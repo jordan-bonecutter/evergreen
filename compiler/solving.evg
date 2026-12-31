@@ -148,9 +148,13 @@ impl Solving {
 		}
 	}
 
-	/// What the expression at `node` gives where a `expected` is wanted, 0 for nothing wanted.
+	/// What the expression at `node` gives where a `expected` is wanted, 0 for nothing wanted. A
+	/// type tied to a place is not solved yet: lowering names the place it is tied to.
 	mut method& expr(typing: &mut Typing, node: usize, expected: usize) -> Typed {
 		let solved = self.read(typing, node, expected);
+		if solved.ty != 0 && typing.evaluator.tied(solved.ty) {
+			solved = Self::unsolved();
+		}
 		if solved.ty != 0 {
 			self.found.insert(node, solved);
 		}
@@ -158,8 +162,75 @@ impl Solving {
 		solved
 	}
 
+	/// Whether the expression at `node` reads a local, which makes it code for when the program
+	/// runs. A block, an `if` and a nested function always are.
+	mut method& mentions(typing: &Typing, node: usize) -> bool {
+		let mark = self.pending.len;
+		self.pending.push(node);
+		let local = false;
+		while self.pending.len > mark {
+			let at = self.pending.pop().or_panic();
+			let found = *typing.evaluator.tree.nodes.try_index(at).or_panic();
+			if found.kind == NAME {
+				local = self.rank(Named::of(&found).name) is Some;
+			} else if found.kind == IF
+				|| found.kind == BLOCK
+				|| found.kind == FORALL
+				|| found.kind == FUNCTION
+			{
+				local = true;
+			} else {
+				typing.evaluator.tree.parts(at, &mut self.pending);
+			}
+			if local {
+				self.pending.truncate(mark);
+			}
+		}
+		local
+	}
+
+	/// What the expression at `node` gives when it is worked out as the program is compiled: the
+	/// type its value has as a machine value. `None` when it is code for when the program runs.
+	mut method& known(typing: &mut Typing, node: usize, expected: usize) -> Option<Typed> {
+		if self.mentions(typing, node) {
+			return Option::None();
+		}
+		let mark = typing.evaluator.pending.len;
+		typing.evaluator.tentative = true;
+		typing.evaluator.constant = 0;
+		let value = typing.evaluator.eval(node, self.scope);
+		typing.evaluator.tentative = false;
+		if typing.evaluator.flow == flow::RUNTIME {
+			typing.evaluator.flow = flow::NEXT;
+			typing.evaluator.pending.truncate(mark);
+			return Option::None();
+		}
+		if value is Code {
+			return Option::Some(Self::unsolved());
+		}
+		let own = typing.evaluator.settled(node, self.scope);
+		if own is None {
+			return Option::None();
+		}
+		Option::Some(
+			Typed::owned(
+				typing.materialized(value, if (own as Some) == 0 { expected } else { own as Some })
+			)
+		)
+	}
+
 	mut method& read(typing: &mut Typing, node: usize, expected: usize) -> Typed {
 		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		let pieces = found.kind == CAST
+			|| found.kind == LITERAL
+			|| ((found.kind == LIST || found.kind == REPEAT)
+				&& (expected == 0 || typing.kind(expected) == TypeInfo::ARRAY));
+		if found.kind < LET && !pieces {
+			let known = self.known(typing, node, expected);
+			if known is Some {
+				return known as Some;
+			}
+		}
 		if found.kind == NAME {
 			return self.named(Named::of(&found).name);
 		}
@@ -168,12 +239,6 @@ impl Solving {
 		}
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
-		}
-		if found.kind == NUMBER
-			&& expected != 0
-			&& typing.numeric(expected, typing.evaluator.at(node))
-		{
-			return Typed::owned(expected);
 		}
 		if found.kind == CAST {
 			return self.cast(typing, Cast::of(&found), node, typing.evaluator.at(node));
