@@ -279,6 +279,9 @@ impl Solving {
 		if found.kind == INDEX {
 			return self.index(typing, Index::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == LITERAL {
+			return self.literal(typing, Literal::of(&found), typing.evaluator.at(node));
+		}
 		if found.kind == BORROW {
 			return self.borrow(typing, Borrow::of(&found), expected);
 		}
@@ -556,6 +559,42 @@ impl Solving {
 			return Self::unsolved();
 		}
 		typing.behind(Typed::owned(found))
+	}
+
+	/// `T { field: value, .. }`: a `T`, each value asked to be what its field is. A tuple, and a
+	/// struct that holds a type or whose fields are tied to one another, are not read yet.
+	mut method& literal(typing: &mut Typing, literal: Literal, at: usize) -> Typed {
+		if literal.ty == NONE {
+			return Self::unsolved();
+		}
+		let ty = typing.evaluator.type_at(literal.ty, self.scope);
+		if typing.kind(ty) != TypeInfo::STRUCT
+			|| typing.evaluator.refined(ty) != 0
+			|| typing.evaluator.holds(ty)
+		{
+			return Self::unsolved();
+		}
+		let fields = typing.evaluator.fields(ty, at);
+		for i in 0..fields.count {
+			let field = typing.evaluator.types.field(fields, i);
+			if typing.evaluator.holds_type_field(field)
+				|| (typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty))
+			{
+				return Self::unsolved();
+			}
+		}
+		let chosen = typing.evaluator.initializers(ty, literal.fields, at);
+		for i in 0..typing.evaluator.tree.count(literal.fields) {
+			let field = typing.evaluator.types.field(
+				fields,
+				*typing.evaluator.chosen.try_index(chosen + i).or_panic(),
+			);
+			if !field.ideal {
+				self.expr(typing, typing.evaluator.binding(literal.fields, i).value, field.ty);
+			}
+		}
+		typing.evaluator.chosen.truncate(chosen);
+		Typed::owned(ty)
 	}
 
 	/// `&x` and `&mut x`: a reference to what the place is, with the grant the place allows.
