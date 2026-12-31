@@ -847,6 +847,9 @@ impl Solving {
 		if found.kind == LITERAL {
 			return self.literal(typing, Literal::of(&found), expected, typing.evaluator.at(node));
 		}
+		if found.kind == LIST || found.kind == REPEAT {
+			return self.list(typing, found, expected);
+		}
 		if found.kind == FORMAT {
 			let pieces = Items::of(&found).items;
 			for i in 0..typing.evaluator.tree.count(pieces) {
@@ -1326,6 +1329,46 @@ impl Solving {
 		found.volatile = current.volatile;
 		found.fenced = current.fenced;
 		Option::Some(found)
+	}
+
+	/// `[a, b, c]` or `[a; n]`: the array asked for, each item asked to be what it holds, or with
+	/// nothing asked an array of what the first item is.
+	mut method& list(typing: &mut Typing, found: Node, expected: Option<TypeId>) -> Option<Typed>
+		where found.kind == LIST || found.kind == REPEAT
+	{
+		let repeated = found.kind == REPEAT;
+		let items: usize = if repeated { Tree::EMPTY } else { Items::of(&found).items };
+		let count = if repeated {
+			typing.evaluator.count(Repeat::of(&found).count, self.scope)
+		} else {
+			typing.evaluator.tree.count(items)
+		};
+		let wanted = Self::raw(expected);
+		let taken = wanted == 0 && count != 0;
+		if taken {
+			let first = self.expr(
+				typing,
+				if repeated {
+					Repeat::of(&found).value
+				} else {
+					typing.evaluator.tree.item(items, 0)
+				},
+				Self::any(),
+			)?;
+			wanted = typing.evaluator.types.sequence(TypeInfo::ARRAY, first.ty.into_usize(), count);
+		}
+		if typing.kind(wanted) != TypeInfo::ARRAY {
+			return Self::unsolved();
+		}
+		let of = type_named(typing.evaluator.types.all.try_index(wanted).or_panic().of);
+		if repeated && !taken {
+			self.expr(typing, Repeat::of(&found).value, of);
+		}
+		let rest: usize = if taken { 1 } else { 0 };
+		for i in rest..typing.evaluator.tree.count(items) {
+			self.expr(typing, typing.evaluator.tree.item(items, i), of);
+		}
+		Self::solved(wanted)
 	}
 
 	/// The constant named at `base` when it is an array of numbers: it is kept with the
