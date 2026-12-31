@@ -1128,26 +1128,40 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let fields = typing.evaluator.fields(ty, at);
+		let tied = false;
 		for i in 0..fields.count {
 			let field = typing.evaluator.types.field(fields, i);
-			if typing.evaluator.holds_type_field(field)
-				|| (typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty))
-			{
+			if typing.evaluator.holds_type_field(field) {
 				return Self::unsolved();
 			}
+			tied = tied || (typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty));
+		}
+		if tied && self.adrift {
+			return Self::unsolved();
 		}
 		let chosen = typing.evaluator.initializers(ty, literal.fields, at);
+		let froms = Vec<str>::new();
+		let tos = Vec<str>::new();
+		if tied {
+			let texts = Vec<str>::new();
+			for i in 0..typing.evaluator.tree.count(literal.fields) {
+				texts.push(self.spelled(typing, typing.evaluator.binding(literal.fields, i).value));
+			}
+			typing.literal_ties(ty, fields, chosen, &texts, &mut froms, &mut tos);
+		}
 		for i in 0..typing.evaluator.tree.count(literal.fields) {
 			let field = typing.evaluator.types.field(
 				fields,
 				*typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
+			let value = typing.evaluator.binding(literal.fields, i).value;
 			if !field.ideal {
-				self.expr(
-					typing,
-					typing.evaluator.binding(literal.fields, i).value,
-					type_named(field.ty),
-				);
+				let wanted = if typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty) {
+					typing.evaluator.rebased(field.ty, &froms, &tos, typing.evaluator.at(value))
+				} else {
+					field.ty
+				};
+				self.expr(typing, value, type_named(wanted));
 			}
 		}
 		typing.evaluator.chosen.truncate(chosen);
