@@ -45,6 +45,8 @@ type Typing = struct {
 	raw: usize;
 	relays: HashMap(usize, usize);
 	closures: HashMap(u64, usize);
+	captured: HashMap(usize, Span);
+	held: Vec<Capture>;
 	dependent: Notes;
 	inferred: HashMap(FunctionId, Option<TypeId>);
 	solving: Vec<FunctionId>;
@@ -59,6 +61,8 @@ impl Typing {
 			aliased: HashMap(u64, bool)::new(),
 			relays: HashMap(usize, usize)::new(),
 			closures: HashMap(u64, usize)::new(),
+			captured: HashMap(usize, Span)::new(),
+			held: Vec<Capture>::new(),
 			dependent: Notes::new(),
 			inferred: HashMap(FunctionId, Option<TypeId>)::new(),
 			solving: Vec<FunctionId>::new(),
@@ -2472,7 +2476,7 @@ impl Typing {
 	/// field for each, by its name, and one member `call`, the function with the closure before
 	/// its own parameters. `call` takes the closure itself when it moves something caught out,
 	/// and a reference to it otherwise. Made once for a function in a scope, by whoever asks
-	/// first.
+	/// first; `captured` then tells what its `call` holds, a span of `held`.
 	mut method& closure(
 		node: usize,
 		written: usize,
@@ -2525,6 +2529,10 @@ impl Typing {
 		let call = self.evaluator.method_named(ty, "call", at).or_panic();
 		self.evaluator.named.insert(ty, call);
 		self.closures.insert(key, ty);
+		self.captured.insert(call, Span { start: self.held.len, count: caught.len });
+		for i in 0..caught.len {
+			self.held.push(*(caught.try_index(i) as Some));
+		}
 		ty
 	}
 

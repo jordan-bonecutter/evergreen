@@ -77,7 +77,10 @@ impl Solving {
 	}
 
 	/// Solves the function `id` from its signature and its body alone. Where its result is
-	/// written `infer`, `result` is what the body gives, or none when that is not solved.
+	/// written `infer`, `result` is what the body gives, or none when that is not solved. The
+	/// `call` of a closure has what the closure caught in scope after its parameters, each as
+	/// the body sees it: the local itself where it is borrowed, and what the closure holds
+	/// otherwise.
 	fn function(typing: &mut Typing, id: FunctionId) -> Self {
 		let declaration = *typing.evaluator.tree.declarations
 			.try_index(typing.evaluator.functions.try_index(id.into_usize()).or_panic().declaration)
@@ -103,6 +106,15 @@ impl Solving {
 				typing.evaluator.binding(declaration.parameters, i).name,
 				solving.bound(typing, parameter),
 			);
+		}
+		let caught = typing.captured.get(&id.into_usize());
+		if caught is Some {
+			let span = *(caught as Some);
+			for i in 0..span.count {
+				let capture = *typing.held.try_index(span.start + i).or_panic();
+				let seen = if capture.borrowed { capture.ty } else { typing.holding(capture) };
+				solving.give(capture.name, solving.bound(typing, seen));
+			}
 		}
 		let body = solving.expr(typing, declaration.body, solving.result);
 		if !Self::is_never(typing, body) {

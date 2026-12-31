@@ -2182,7 +2182,7 @@ impl Lowering {
 		}
 		self.eigens(declaration);
 		self.draft.routine = id;
-		if self.captures.held.len != 0 {
+		if self.typing.held.len != 0 {
 			self.enclose(id);
 		}
 		self.draft.nothing.place = self.slot(self.draft.nothing.ty, declaration.at);
@@ -2194,11 +2194,7 @@ impl Lowering {
 		} else {
 			self.typing.ending(declaration.body)
 		};
-		if !relayed
-			&& self.draft.captured.count == 0
-			&& !self.draft.ghost
-			&& !self.typing.lemma(id)
-		{
+		if !relayed && !self.draft.ghost && !self.typing.lemma(id) {
 			let heads = self.typing.evaluator.heads.clone();
 			self.solving = Solving::function(&mut self.typing, function_named(id).or_panic());
 			self.typing.evaluator.heads = heads;
@@ -2483,7 +2479,7 @@ impl Lowering {
 			});
 		}
 		self.draft.routine = id;
-		if self.captures.held.len != 0 {
+		if self.typing.held.len != 0 {
 			self.enclose(id);
 		}
 		self.draft.nothing.place = self.slot(self.draft.nothing.ty, declaration.at);
@@ -8442,7 +8438,7 @@ impl Lowering {
 	}
 
 	mut method& tells(function: usize, base: usize, count: usize) -> bool {
-		if self.captures.closures.get(&function) is Some {
+		if self.typing.captured.get(&function) is Some {
 			return false;
 		}
 		for i in 0..count {
@@ -8484,7 +8480,7 @@ impl Lowering {
 			given.push(*self.operands.try_index(base + i).or_panic());
 		}
 		self.operands.truncate(base);
-		if self.captures.closures.get(&function) is Some {
+		if self.typing.captured.get(&function) is Some {
 			self.fail(
 				at,
 				"this function reads what it captured, and a proposition names a call only by what its arguments hold",
@@ -8648,7 +8644,7 @@ impl Lowering {
 			let count = self.typing.evaluator.tree.count(call.arguments);
 			if !(callee is Function)
 				|| !self.typing.comparing(callee.id(), count)
-				|| self.captures.closures.get(&callee.id()) is Some
+				|| self.typing.captured.get(&callee.id()) is Some
 			{
 				return 0;
 			}
@@ -9141,7 +9137,7 @@ impl Lowering {
 		if rank < self.draft.enclosed || rank >= self.draft.enclosed + self.draft.captured.count {
 			return found;
 		}
-		let capture = *self.captures.held
+		let capture = *self.typing.held
 			.try_index(self.draft.captured.start + rank - self.draft.enclosed)
 			.or_panic();
 		let held = self.field(
@@ -9155,14 +9151,14 @@ impl Lowering {
 
 	mut method& enclose(id: usize) {
 		let span = Span { start: 0, count: 0 };
-		let found = self.captures.closures.get(&id);
+		let found = self.typing.captured.get(&id);
 		if found is Some {
 			span = *(found as Some);
 		}
 		self.draft.captured = span;
 		self.draft.enclosed = self.draft.locals.len;
 		for i in 0..span.count {
-			let capture = *self.captures.held.try_index(span.start + i).or_panic();
+			let capture = *self.typing.held.try_index(span.start + i).or_panic();
 			self.draft.locals.push(Variable {
 				name: capture.name,
 				operand: Operand::frame(capture.ty, Place::none(), false),
@@ -9174,7 +9170,6 @@ impl Lowering {
 		if !self.catches(function.declaration) {
 			self.fail(at, "this exists only at compile time");
 		}
-		let start = self.captures.held.len;
 		let given = Vec<usize>::new();
 		for i in 0..self.captures.caught.len {
 			let capture = *(self.captures.caught.try_index(i) as Some);
@@ -9189,7 +9184,6 @@ impl Lowering {
 				value = self.typing.evaluator.tree.lent(name, capture.need == Capture::WRITES, at);
 			}
 			given.push(self.typing.evaluator.tree.bound(capture.name, value, at));
-			self.captures.held.push(capture);
 		}
 		let ty = self.typing.closure(
 			node,
@@ -9199,10 +9193,6 @@ impl Lowering {
 			at,
 		);
 		let call = self.typing.evaluator.method_named(ty, "call", at).or_panic();
-		self.captures.closures.insert(
-			call,
-			Span { start: start, count: self.captures.held.len - start },
-		);
 		let known = self.typing.evaluator.tree.known(ty, at);
 		let initializers = self.typing.evaluator.tree.list(&given);
 		let made = self.literal(Literal { ty: known, fields: initializers }, at);
