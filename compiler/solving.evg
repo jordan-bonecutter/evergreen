@@ -1952,10 +1952,8 @@ impl Solving {
 				|| place.kind == CALL
 				|| place.kind == INDEX
 				|| place.kind == UNARY
+				|| place.kind == BORROW
 				|| place.kind == CAST);
-		if place.kind == BORROW && target.kind == NAME {
-			return Self::unsolved();
-		}
 		let value = Self::unsolved();
 		payload = payload && self.untyped(typing, cast.value) is None;
 		if payload {
@@ -1987,7 +1985,18 @@ impl Solving {
 					}
 					let texts = Vec<str>::new();
 					texts.push(
-						if typing.names(id, 0) { self.spelled(typing, cast.value) } else { "" }
+						if typing.names(id, 0) {
+							self.spelled(
+								typing,
+								if place.kind == BORROW {
+									Borrow::of(&place).operand
+								} else {
+									cast.value
+								},
+							)
+						} else {
+							""
+						}
 					);
 					signature = typing.tied_to(id, signature, &texts, at);
 				}
