@@ -86,7 +86,7 @@ impl Response {
 	fn new(status: u16) -> Self where 100 <= status && status <= 999 {
 		Self {
 			status: status,
-			reason: "{reason_of(status)}",
+			reason: "{reason_of(status)}".into(),
 			minor: 1,
 			headers: Headers::new(),
 			body: String::new(),
@@ -109,14 +109,14 @@ impl Response {
 	}
 
 	method& write_start(to: &mut String) {
-		to.push_str("HTTP/1.{self.minor} {self.status} {self.reason}\r\n".as_str());
+		to.push_str(String::from("HTTP/1.{self.minor} {self.status} {self.reason}\r\n").as_str());
 		self.headers.write_unframed(to);
 	}
 
 	method& write_head(to: &mut String) {
 		self.write_start(to);
 		if !self.has_no_body() {
-			to.push_str("Content-Length: {self.body.len()}\r\n".as_str());
+			to.push_str(String::from("Content-Length: {self.body.len()}\r\n").as_str());
 		}
 		to.push_str("\r\n");
 	}
@@ -136,7 +136,11 @@ impl Response {
 	/// as `write_to` writes it, and gives the turn back.
 	method& send(session: &mut Session, ready: Ready) -> Result<Ready, HttpWireError> {
 		let version = if self.minor == 0 { Version::Http10() } else { Version::Http11() };
-		let heading = ready.respond(session, "{self.status} {self.reason}".as_str(), version)?;
+		let heading = ready.respond(
+			session,
+			String::from("{self.status} {self.reason}").as_str(),
+			version,
+		)?;
 		for field in self.headers.fields.iter() {
 			if !is_framing(field.name.as_str()) {
 				heading = heading.add(session, field.name.as_str(), field.value.as_str())?;
@@ -145,7 +149,11 @@ impl Response {
 		if self.has_no_body() {
 			return heading.end(session);
 		}
-		heading = heading.add(session, "Content-Length", "{self.body.len()}".as_str())?;
+		heading = heading.add(
+			session,
+			"Content-Length",
+			String::from("{self.body.len()}").as_str(),
+		)?;
 		heading.body(session)?.chunk(session, self.body.as_str())?.end(session)
 	}
 

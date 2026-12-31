@@ -72,20 +72,20 @@ impl Parser {
 
 	mut method& expect(symbol: Symbol) {
 		if !self.eat(symbol) {
-			self.fail("expected `{symbol}`, found {self.shown()}");
+			self.fail("expected `{symbol}`, found {self.shown()}".into());
 		}
 	}
 
 	method& shown() -> String {
 		let token = self.token();
 		if token.kind == WORD || token.kind == PUNCT {
-			return "`{token.text}`";
+			return "`{token.text}`".into();
 		}
 		if token.kind == NUMERAL {
-			return "`{token.value}`";
+			return "`{token.value}`".into();
 		}
 		if token.kind == HUGE {
-			return "`{token.text}`";
+			return "`{token.text}`".into();
 		}
 		if token.kind == END {
 			return "the end of the file";
@@ -99,7 +99,7 @@ impl Parser {
 
 	mut method& word() -> Token {
 		if self.token().kind != WORD {
-			self.fail("expected a name, found {self.shown()}");
+			self.fail("expected a name, found {self.shown()}".into());
 		}
 		self.at += 1;
 		*self.tokens.try_index(self.at - 1).or_panic()
@@ -199,7 +199,7 @@ impl Parser {
 			}
 			self.sources.fail(
 				(self.tree.nodes.try_index(named) as Some).at,
-				"`impl {name}` needs `type {name} = struct` above it in this file",
+				"`impl {name}` needs `type {name} = struct` above it in this file".into(),
 			);
 		}
 		let fixed = self.fixed(
@@ -294,7 +294,7 @@ impl Parser {
 			let ty = self.spelled(written);
 			self.sources.fail(
 				self.tree.nodes.try_index(written).or_panic().at,
-				"`impl {self.spelled(claim)} for {ty}` goes after `{ty}` in the file that declares it or after `{self.spelled(claim)}` in the file that declares it, and neither is declared above it here",
+				"`impl {self.spelled(claim)} for {ty}` goes after `{ty}` in the file that declares it or after `{self.spelled(claim)}` in the file that declares it, and neither is declared above it here".into(),
 			);
 		}
 		let clauses = self.at;
@@ -355,7 +355,7 @@ impl Parser {
 			return self.spelled(Call::of(found).callee);
 		}
 		if found.kind == PATH {
-			return "{self.spelled(Access::of(found).base)}::{Access::of(found).name}"
+			return String::from("{self.spelled(Access::of(found).base)}::{Access::of(found).name}")
 				.leak()
 				.as_str();
 		}
@@ -474,7 +474,7 @@ impl Parser {
 			if self.concealed(subs, self.titled(member)) {
 				self.sources.fail(
 					self.tree.nodes.try_index(member).or_panic().at,
-					"`{self.titled(member)}` is declared again here; a module or a type has one member of each name",
+					"`{self.titled(member)}` is declared again here; a module or a type has one member of each name".into(),
 				);
 			}
 		}
@@ -574,7 +574,7 @@ impl Parser {
 			}
 		}
 		if !matched || own != names.len {
-			self.fail("`impl` gives `{name}` the parameters it declares, in order");
+			self.fail("`impl` gives `{name}` the parameters it declares, in order".into());
 		}
 		entries
 	}
@@ -813,7 +813,7 @@ impl Parser {
 		let at = self.position();
 		let root = self.name();
 		self.ideal = true;
-		let path = "{if self.fielding && root == "self" { "Self" } else { root }}";
+		let path: String = "{if self.fielding && root == "self" { "Self" } else { root }}".into();
 		while self.eat(".") {
 			path.push('.');
 			if self.token().kind == NUMERAL {
@@ -824,7 +824,9 @@ impl Parser {
 			}
 		}
 		if !self.is(",") && !self.is(">") && !self.is(">>") {
-			self.fail("an ideal argument is a path such as `self.nodes`, found {self.shown()}");
+			self.fail(
+				"an ideal argument is a path such as `self.nodes`, found {self.shown()}".into()
+			);
 		}
 		self.tree.add(Node { kind: IDEAL, at: at, payload: Marker { name: path.leak().as_str() } })
 	}
@@ -1106,7 +1108,7 @@ impl Parser {
 		}
 		self.marks.mark(Marks::MEMBERS, open, self.at, 0);
 		if active == NONE || make == NONE || is == NONE {
-			self.sources.fail(at, "`impl {name}` needs `fact active`, `make` and `is`");
+			self.sources.fail(at, "`impl {name}` needs `fact active`, `make` and `is`".into());
 		}
 		self.tree.sealed(name, at, active, make, is, take, get, false, items);
 	}
@@ -1167,14 +1169,14 @@ impl Parser {
 				self.expect(")");
 				if self.is("\{") {
 					self.fail(
-						"the variant `{variant.text}` holds the type in `(..)` or declares its fields in `\{ .. \}`, not both"
+						"the variant `{variant.text}` holds the type in `(..)` or declares its fields in `\{ .. \}`, not both".into()
 					);
 				}
 			} else if self.is("\{") {
 				let open = self.at;
 				let body = self.body();
 				spread = self.inline_fields(variant.text, body.fields, open);
-				let name = "{variant.text} \{ .. \}".leak().as_str();
+				let name = String::from("{variant.text} \{ .. \}").leak().as_str();
 				declared.push(
 					self.tree.add(Node {
 						kind: CONST,
@@ -1218,20 +1220,20 @@ impl Parser {
 			if stated.kind == UNARY && Unary::of(&stated).operator == ERASED {
 				self.sources.fail(
 					at,
-					"the fields `{variant} \{ .. \}` declares are its constructor's parameters, so `{field.name}` cannot be `ideal`; hold a named struct as `{variant}(S)` instead",
+					"the fields `{variant} \{ .. \}` declares are its constructor's parameters, so `{field.name}` cannot be `ideal`; hold a named struct as `{variant}(S)` instead".into(),
 				);
 			}
 			if field.name == "result" || field.name == "self" {
 				self.sources.fail(
 					at,
-					"the fields `{variant} \{ .. \}` declares are its constructor's parameters, so none is named `{field.name}`",
+					"the fields `{variant} \{ .. \}` declares are its constructor's parameters, so none is named `{field.name}`".into(),
 				);
 			}
 		}
 		if self.tree.count(fields) == 0 {
 			self.sources.fail(
 				at,
-				"`{variant} \{ \}` declares no fields; a variant that holds nothing is written `{variant}`",
+				"`{variant} \{ \}` declares no fields; a variant that holds nothing is written `{variant}`".into(),
 			);
 		}
 		fields
@@ -1297,7 +1299,7 @@ impl Parser {
 				&& !self.is("\}")
 				&& self.tree.nodes.try_index(body).or_panic().kind != BLOCK
 			{
-				self.fail("expected `,`, found {self.shown()}");
+				self.fail("expected `,`, found {self.shown()}".into());
 			}
 			let rest = name == "_";
 			if rest && (!self.is("\}") || bound != "_") {
@@ -1328,7 +1330,7 @@ impl Parser {
 				payload: Borrow { mutable: mutable, constant: false, volatile: false, operand: own },
 			});
 		} else if mutable {
-			self.fail("expected `&`, found {self.shown()}");
+			self.fail("expected `&`, found {self.shown()}".into());
 		}
 		self.tree.add(Node {
 			kind: BINDING,
@@ -1384,12 +1386,12 @@ impl Parser {
 			return if key == "any" { any } else if key == "all" { all } else { !all };
 		}
 		if key != "platform" && key != "machine" {
-			self.sources.fail(at, "`cfg` asks about `platform` or `machine`, not `{key}`");
+			self.sources.fail(at, "`cfg` asks about `platform` or `machine`, not `{key}`".into());
 		}
 		if !self.eat("=") || self.token().kind != QUOTE {
 			self.sources.fail(
 				at,
-				"`{key}` is given as a string, as in `{key} = \"{sample(key)}\"`",
+				"`{key}` is given as a string, as in `{key} = \"{sample(key)}\"`".into(),
 			);
 		}
 		let value = self.take_text();
@@ -1398,7 +1400,10 @@ impl Parser {
 		}
 		let holds = (self.cfg as Some).holds(key == "platform", value);
 		if holds is None {
-			self.sources.fail(at, "`{key} = \"{value}\"` names no directory under `{key}s/`");
+			self.sources.fail(
+				at,
+				"`{key} = \"{value}\"` names no directory under `{key}s/`".into(),
+			);
 		}
 		(holds as Some)
 	}
@@ -1507,7 +1512,7 @@ impl Parser {
 			);
 		}
 		if receiver == NONE && !self.eat("fn") {
-			self.fail("expected an item, found {self.shown()}");
+			self.fail("expected an item, found {self.shown()}".into());
 		}
 		let declaration = self.function(ideal, receiver, at);
 		if self.tree.declarations.try_index(declaration).or_panic().is_op {
@@ -1540,9 +1545,9 @@ impl Parser {
 		self.sources.fail(
 			at,
 			if member {
-				"`{held.name}` is a member, so it is written `{written} {held.name}(..)`, or `method {held.name}(..)` when it takes `self`; one that works only for some types goes in an `impl` that says which, as in `impl<T: Eq> Vec<T> \{ .. \}`"
+				"`{held.name}` is a member, so it is written `{written} {held.name}(..)`, or `method {held.name}(..)` when it takes `self`; one that works only for some types goes in an `impl` that says which, as in `impl<T: Eq> Vec<T> \{ .. \}`".into()
 			} else {
-				"`{held.name}` is a function, so it is written `{written} {held.name}(..)`"
+				"`{held.name}` is a function, so it is written `{written} {held.name}(..)`".into()
 			},
 		);
 	}
@@ -1711,7 +1716,7 @@ impl Parser {
 		let last = self.tree.expect(*names.try_index(names.len - 1).or_panic(), NAME);
 		if self.token().text == Named::of(&last).name {
 			self.fail(
-				"`as {Named::of(&last).name}` binds the name the path already ends in; write the `use` without it"
+				"`as {Named::of(&last).name}` binds the name the path already ends in; write the `use` without it".into()
 			);
 		}
 		self.named()
@@ -1776,11 +1781,11 @@ impl Parser {
 			if !derivable(word) {
 				self.sources.fail(
 					here,
-					"`derive` writes `Clone`, `Eq`, `Hash`, `Serialize` and `Deserialize`; `{word}` is not one of them",
+					"`derive` writes `Clone`, `Eq`, `Hash`, `Serialize` and `Deserialize`; `{word}` is not one of them".into(),
 				);
 			}
 			if wanted.contains(&word) {
-				self.sources.fail(here, "`{word}` is derived once");
+				self.sources.fail(here, "`{word}` is derived once".into());
 			}
 			wanted.push(word);
 			places.push(here);
@@ -1807,7 +1812,7 @@ impl Parser {
 				let name = (variant as Some).text;
 				self.sources.fail(
 					(variant as Some).at,
-					"`derive` remakes each variant from its one payload, and `{name} \{ .. \}` is made from its fields; hold a struct that derives them, as `{name}(S)`",
+					"`derive` remakes each variant from its one payload, and `{name} \{ .. \}` is made from its fields; hold a struct that derives them, as `{name}(S)`".into(),
 				);
 			}
 		}
@@ -1877,7 +1882,7 @@ impl Parser {
 			if request.parts[i].ideal {
 				self.sources.fail(
 					request.parts[i].at,
-					"`derive(Deserialize)` cannot decode the ideal field `{request.parts[i].name}`: it is never stored, so no data holds it. Write `Deserialize` by hand",
+					"`derive(Deserialize)` cannot decode the ideal field `{request.parts[i].name}`: it is never stored, so no data holds it. Write `Deserialize` by hand".into(),
 				);
 			}
 		}
@@ -1886,7 +1891,7 @@ impl Parser {
 			if rule.check is Err {
 				self.sources.fail(
 					rule.at,
-					"`derive(Deserialize)` checks each fact of `{request.name}` on the decoded fields, and the program cannot check `{rule.name}`: it {rule.check as Err}. Write `Deserialize` by hand",
+					"`derive(Deserialize)` checks each fact of `{request.name}` on the decoded fields, and the program cannot check `{rule.name}`: it {rule.check as Err}. Write `Deserialize` by hand".into(),
 				);
 			}
 		}
@@ -2041,7 +2046,7 @@ impl Parser {
 				if (parts.try_index(part) as Some).read_by is None {
 					(parts.try_index(part) as Some).read_by = Option<str>::Some(stated.name);
 				}
-				let local = "self.{access.name}".leak().as_str();
+				let local = String::from("self.{access.name}").leak().as_str();
 				*(self.tree.nodes.try_index(i) as Some) = Node {
 					kind: NAME,
 					at: found.at,
@@ -2134,7 +2139,7 @@ impl Parser {
 				if name.len == 0 {
 					"a lambda that returns nothing omits `->`; write `fn(...) \{ ... \}`, or name the type (`-> infer` to have it worked out)".into()
 				} else {
-					"a function that returns nothing omits `->`; write `fn {name}(...) \{ ... \}`, or name the type"
+					"a function that returns nothing omits `->`; write `fn {name}(...) \{ ... \}`, or name the type".into()
 				}
 			);
 		}
@@ -2438,7 +2443,7 @@ impl Parser {
 			if names.contains(&name) {
 				self.sources.fail(
 					at,
-					"the field `{name}` is declared again here; a struct has one field of each name",
+					"the field `{name}` is declared again here; a struct has one field of each name".into(),
 				);
 			}
 			names.push(name);
@@ -2497,7 +2502,7 @@ impl Parser {
 	mut method& trustme() {
 		self.expect("\{");
 		if !self.eat("trustme") {
-			self.fail("expected `trustme`, found {self.shown()}");
+			self.fail("expected `trustme`, found {self.shown()}".into());
 		}
 		self.expect("\}");
 	}
@@ -2505,7 +2510,7 @@ impl Parser {
 	mut method& fact(statement: bool) -> usize {
 		let at = self.position();
 		if !self.eat("fact") {
-			self.fail("expected `fact`, found {self.shown()}");
+			self.fail("expected `fact`, found {self.shown()}".into());
 		}
 		let name = self.name();
 		self.expect("=");
@@ -2537,7 +2542,7 @@ impl Parser {
 			self.marks.mark(Marks::LINES, open, self.at, 0);
 		}
 		if !self.eat("by") {
-			self.fail("expected `with` or `by`, found {self.shown()}");
+			self.fail("expected `with` or `by`, found {self.shown()}".into());
 		}
 		let body = self.block();
 		let list = self.tree.list(&lines);
@@ -2596,7 +2601,7 @@ impl Parser {
 		if self.eat(";") || kind == IF || kind == BLOCK || armed {
 			return true;
 		}
-		self.fail("expected `;`, found {self.shown()}")
+		self.fail("expected `;`, found {self.shown()}".into())
 	}
 
 	mut method& statement() -> usize {
@@ -2689,7 +2694,7 @@ impl Parser {
 			let member = self.tree.add(Node {
 				kind: FIELD,
 				at: name.at,
-				payload: Access { base: tuple, name: "{i}".leak().as_str() },
+				payload: Access { base: tuple, name: String::from("{i}").leak().as_str() },
 			});
 			parts.push(
 				self.tree.add(Node {
@@ -2725,7 +2730,7 @@ impl Parser {
 			let first = self.at;
 			let value = self.expression();
 			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
-			let name = "{members.len}".leak().as_str();
+			let name = String::from("{members.len}").leak().as_str();
 			members.push(
 				self.tree.add(Node {
 					kind: BINDING,
@@ -3442,7 +3447,7 @@ impl Parser {
 		if self.is("\{") {
 			return self.block();
 		}
-		self.fail("expected an expression, found {self.shown()}")
+		self.fail("expected an expression, found {self.shown()}".into())
 	}
 
 	mut method& interpolation(at: usize) -> usize {
@@ -3463,7 +3468,7 @@ impl Parser {
 			pieces.push(self.expression());
 			self.holed = holed;
 			if self.token().kind != HOLE_CLOSE {
-				self.fail("expected `\}`, found {self.shown()}");
+				self.fail("expected `\}`, found {self.shown()}".into());
 			}
 			self.at += 1;
 		}

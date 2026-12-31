@@ -309,7 +309,7 @@ impl Evaluator {
 		if self.tree.tried.contains(&place) {
 			self.modules.sources.fail(
 				place,
-				"{message}; this is in what `x?` stands for, `if x is Err \{ return Try::fail(x as Err); \} x as Ok`: `x` is read as a `Result`, and its `Err` is what the function fails with",
+				"{message}; this is in what `x?` stands for, `if x is Err \{ return Try::fail(x as Err); \} x as Ok`: `x` is read as a `Result`, and its `Err` is what the function fails with".into(),
 			);
 		}
 		self.modules.sources.fail(place, message)
@@ -424,7 +424,7 @@ impl Evaluator {
 		}
 		self.error(
 			self.at(node),
-			"expected `{self.types.show(float)}`, found `{self.types.show(own)}`",
+			"expected `{self.types.show(float)}`, found `{self.types.show(own)}`".into(),
 		)
 	}
 
@@ -443,7 +443,7 @@ impl Evaluator {
 			if self.carrying != 0 {
 				self.fail(
 					at,
-					"the payload of `{self.titled(self.carrying)}`, a `{self.types.show(self.parameter(self.signature(self.carrying), 0))}`, is made at runtime, so a constant cannot hold it",
+					"the payload of `{self.titled(self.carrying)}`, a `{self.types.show(self.parameter(self.signature(self.carrying), 0))}`, is made at runtime, so a constant cannot hold it".into(),
 				);
 			}
 			self.fail(at, "this runs at runtime, so it cannot be used at compile time");
@@ -533,7 +533,7 @@ impl Evaluator {
 					let first = *self.modules.packages.paths.index(earlier as Some);
 					self.fail(
 						self.at(item),
-						"`{name}` is declared in {first} and again here; the files of a directory are one module, with one item of each name",
+						"`{name}` is declared in {first} and again here; the files of a directory are one module, with one item of each name".into(),
 					);
 				}
 				self.modules.packages.items.insert(key, scope);
@@ -762,7 +762,7 @@ impl Evaluator {
 		}
 		let file = self.modules.roots.text(path);
 		if file is Err {
-			self.fail(at, "cannot read {path}: {(file as Err)}");
+			self.fail(at, "cannot read {path}: {(file as Err)}".into());
 		}
 		file as Ok
 	}
@@ -813,7 +813,7 @@ impl Evaluator {
 			self.fault_cycle(self.gluing[0], at);
 		}
 		if state == Slot::BUSY {
-			return self.error(at, "`{name}` is defined in terms of itself");
+			return self.error(at, "`{name}` is defined in terms of itself".into());
 		}
 		(self.scopes.slots.try_index(slot) as Some).state = Slot::BUSY;
 		let item = self.tree.item(
@@ -1067,6 +1067,9 @@ impl Evaluator {
 			self.within(value, of as Some, self.at(node));
 			return of;
 		}
+		if found.kind == FORMATTED {
+			return self.settled(Formatted::of(&found).literal, scope);
+		}
 		if found.kind == LIST || found.kind == FORMAT {
 			let items = Items::of(&found).items;
 			for i in 0..self.tree.count(items) {
@@ -1134,7 +1137,7 @@ impl Evaluator {
 				|| value.number() < (low as Some).number()
 				|| (high as Some).number() < value.number())
 		{
-			self.error(at, "{self.shown(value)} does not fit `{self.types.show(ty)}`");
+			self.error(at, "{self.shown(value)} does not fit `{self.types.show(ty)}`".into());
 		}
 	}
 
@@ -1180,7 +1183,7 @@ impl Evaluator {
 				encode(self, value, ty, at, &mut encoded);
 			}
 		} else if !self.is_a(value, ty) {
-			self.error(at, "`{self.shown(value)}` is not a `{self.types.show(ty)}`");
+			self.error(at, "`{self.shown(value)}` is not a `{self.types.show(ty)}`".into());
 		}
 	}
 
@@ -1203,7 +1206,7 @@ impl Evaluator {
 		} else {
 			value is Struct && (value as Struct).of == ty
 		}) {
-			self.error(at, "`{self.shown(value)}` is not a `{self.types.show(ty)}`");
+			self.error(at, "`{self.shown(value)}` is not a `{self.types.show(ty)}`".into());
 		}
 	}
 
@@ -1351,7 +1354,7 @@ impl Evaluator {
 		if own is None || !((own as Some) is Type) {
 			return self.error(
 				at,
-				"`{name}` is a type of whatever implements this trait, so it is named through one: `T::{name}`",
+				"`{name}` is a type of whatever implements this trait, so it is named through one: `T::{name}`".into(),
 			);
 		}
 		let info = *self.types.all.try_index((own as Some).id()).or_panic();
@@ -1360,7 +1363,7 @@ impl Evaluator {
 		}
 		if info.abstract {
 			let made = TypeInfo::new(TypeInfo::MADE);
-			made.name = "{info.name}::{name}".leak().as_str();
+			made.name = String::from("{info.name}::{name}").leak().as_str();
 			made.abstract = true;
 			made.scope = info.scope;
 			made.traits = self.bounded(bounds, scope, made.name, info.scope);
@@ -1382,7 +1385,7 @@ impl Evaluator {
 		if !self.gives((own as Some).id(), name, at) {
 			return self.error(
 				at,
-				"`{self.types.show((own as Some).id())}` implements a trait with `type {name};` and gives no `type {name} = ...;`",
+				"`{self.types.show((own as Some).id())}` implements a trait with `type {name};` and gives no `type {name} = ...;`".into(),
 			);
 		}
 		let lending = self.lending;
@@ -1401,7 +1404,7 @@ impl Evaluator {
 		let claims = Vec<usize>::new();
 		for i in 0..self.tree.count(bounds) {
 			let bound = self.tree.item(bounds, i);
-			let held = "{name}: {i}".leak().as_str();
+			let held = String::from("{name}: {i}").leak().as_str();
 			self.scopes.bind(home, held, Value::Type(self.type_at(bound, scope)));
 			claims.push(self.tree.named(held, self.at(bound)));
 		}
@@ -1492,7 +1495,7 @@ impl Evaluator {
 		let root = self.root(first, at);
 		self.main_step(path, at);
 		if root is None {
-			return self.error(at, "there is no module `{first}`");
+			return self.error(at, "there is no module `{first}`".into());
 		}
 		let value = root as Some;
 		for i in 1..self.tree.count(path) {
@@ -1537,7 +1540,7 @@ impl Evaluator {
 			return Option::Some(
 				self.error(
 					at,
-					"`{name}` is required by evg.mod but not fetched: run `evg get {(requirement as Some).url}@{(requirement as Some).version}`",
+					"`{name}` is required by evg.mod but not fetched: run `evg get {(requirement as Some).url}@{(requirement as Some).version}`".into(),
 				)
 			);
 		}
@@ -1561,7 +1564,7 @@ impl Evaluator {
 		if self.modules.roots.has_folder(directory) {
 			self.fail(
 				at,
-				"`main` names the root package, so the directory {directory} can never be reached: rename it",
+				"`main` names the root package, so the directory {directory} can never be reached: rename it".into(),
 			);
 		}
 		if parent(self.modules.sources.file_at(at).path) == self.modules.roots.program {
@@ -1584,13 +1587,13 @@ impl Evaluator {
 		if self.modules.roots.lone.len != 0 {
 			self.fail(
 				at,
-				"`{name}` is a file beside the lone program {self.modules.roots.lone}, which takes in nothing of its directory: make the program a directory whose entry is `main.evg`",
+				"`{name}` is a file beside the lone program {self.modules.roots.lone}, which takes in nothing of its directory: make the program a directory whose entry is `main.evg`".into(),
 			);
 		}
 		if parent(from) != self.modules.roots.program {
 			self.fail(
 				at,
-				"`{name}` is in the root package, which a subdirectory names as `main::{name}`",
+				"`{name}` is in the root package, which a subdirectory names as `main::{name}`".into(),
 			);
 		}
 	}
@@ -1607,14 +1610,14 @@ impl Evaluator {
 		if (found as Some) is Directory {
 			self.fail(
 				at,
-				"`main` names only the root package's own items; the directory `{name}` is written `{name}::` from anywhere in the program",
+				"`main` names only the root package's own items; the directory `{name}` is written `{name}::` from anywhere in the program".into(),
 			);
 		}
 		let file = self.modules.packages.paths.get(&(found as Some).id());
 		if file is Some && defines_main(self.unnoted_text_of(*(file as Some), at)) {
 			self.fail(
 				at,
-				"`{name}` holds a `fn main`: it is a program, not part of the root package",
+				"`{name}` holds a `fn main`: it is a program, not part of the root package".into(),
 			);
 		}
 	}
@@ -1623,7 +1626,7 @@ impl Evaluator {
 		let shelves = self.modules.roots.shelves(directory);
 		for i in 0..shelves.len {
 			let inner = join(shelves[i], name);
-			let file = "{inner}.evg".leak().as_str();
+			let file = String::from("{inner}.evg").leak().as_str();
 			consumed("probe", file);
 			consumed("probe", inner);
 			if self.modules.by_path.contains(&file)
@@ -1677,16 +1680,16 @@ impl Evaluator {
 			&& parent(value as Directory) == self.modules.roots.program
 			&& self.modules.roots.requirement(path::name(value as Directory)) is Some
 		{
-			return "there is no `{name}` here: the folder {value as Directory} beside the program hides the module `{path::name(value as Directory)}` that evg.mod requires";
+			return "there is no `{name}` here: the folder {value as Directory} beside the program hides the module `{path::name(value as Directory)}` that evg.mod requires".into();
 		}
 		if !(value is Module) {
-			return "there is no `{name}` here";
+			return "there is no `{name}` here".into();
 		}
 		let scope = *self.scopes.all.try_index(value as Module).or_panic();
 		if !scope.instance {
-			return "there is no `{name}` here";
+			return "there is no `{name}` here".into();
 		}
-		"`{self.types.show(self.implementor(value.id()))}` has no member `{name}` for this trait"
+		"`{self.types.show(self.implementor(value.id()))}` has no member `{name}` for this trait".into()
 	}
 
 	method& implemented(instance: usize) -> usize {
@@ -1755,7 +1758,7 @@ impl Evaluator {
 			if given is Some && found is Some {
 				self.fail(
 					at,
-					"`{name}` is declared again in a second `impl {self.types.show(trait)} for {self.types.show(id)}`; a trait's members for a type have one of each name",
+					"`{name}` is declared again in a second `impl {self.types.show(trait)} for {self.types.show(id)}`; a trait's members for a type have one of each name".into(),
 				);
 			}
 			if given is Some {
@@ -1833,7 +1836,7 @@ impl Evaluator {
 				if !self.implements(id, (trait as Some).id()) {
 					return self.error(
 						at,
-						"`{self.types.show(id)}` does not implement `{name}`{self.because(id, (trait as Some).id())}",
+						"`{self.types.show(id)}` does not implement `{name}`{self.because(id, (trait as Some).id())}".into(),
 					);
 				}
 				return Value::Module(self.instance((trait as Some).id(), id));
@@ -1843,7 +1846,10 @@ impl Evaluator {
 			}
 			inner = self.scopes.all.try_index(inner).or_panic().parent;
 		}
-		self.error(at, "`{self.types.show(id)}` has no member `{name}`{self.elsewhere(id, name)}")
+		self.error(
+			at,
+			"`{self.types.show(id)}` has no member `{name}`{self.elsewhere(id, name)}".into(),
+		)
 	}
 
 	mut method& rivals(id: usize, name: str) -> String {
@@ -1878,7 +1884,7 @@ impl Evaluator {
 			if listed.len() != 0 {
 				listed.push_str(", ");
 			}
-			listed.push_str("`{shown}`".as_str());
+			listed.push_str(String::from("`{shown}`").as_str());
 			if twin {
 				let declared = self.tree.declarations
 					.try_index(
@@ -1888,7 +1894,9 @@ impl Evaluator {
 					)
 					.or_panic().at;
 				listed.push_str(
-					" (in `{used_as(self.modules.sources.file_at(declared).path)}`)".as_str()
+					String::from(
+						" (in `{used_as(self.modules.sources.file_at(declared).path)}`)"
+					).as_str()
 				);
 			}
 		}
@@ -1901,7 +1909,9 @@ impl Evaluator {
 						listed.push_str(", ");
 					}
 					listed.push_str(
-						"`{self.types.show(self.type_at(self.tree.item(group, 0), scope))}`".as_str()
+						String::from(
+							"`{self.types.show(self.type_at(self.tree.item(group, 0), scope))}`"
+						).as_str()
 					);
 				}
 			}
@@ -1919,7 +1929,9 @@ impl Evaluator {
 			""
 		};
 		if variant != "" && name == "unwrap" {
-			return ": `x as {variant}` takes the value where `x is {variant}` is proven, and `x.or_panic()` panics otherwise"
+			return String::from(
+				": `x as {variant}` takes the value where `x is {variant}` is proven, and `x.or_panic()` panics otherwise"
+			)
 				.leak()
 				.as_str();
 		}
@@ -1930,13 +1942,17 @@ impl Evaluator {
 			return ": `x as Err` takes the error where `x is Err` is proven";
 		}
 		if variant == "Some" && (name == "is_some" || name == "is_none") {
-			return ": test the variant with `x is {if name == "is_some" { "Some" } else { "None" }}`"
+			return String::from(
+				": test the variant with `x is {if name == "is_some" { "Some" } else { "None" }}`"
+			)
 				.leak()
 				.as_str();
 		}
 		let rivals = self.rivals(id, name);
 		if rivals.len() != 0 {
-			return ": {rivals} each have one, so it is named through its trait, as in `{self.types.show(id)}::Trait::{name}`"
+			return String::from(
+				": {rivals} each have one, so it is named through its trait, as in `{self.types.show(id)}::Trait::{name}`"
+			)
 				.leak()
 				.as_str();
 		}
@@ -1950,7 +1966,7 @@ impl Evaluator {
 			if self.scopes.tables.try_index(table).or_panic().names.contains(&name) {
 				let reason = self.unmet(self.tree.item(only, i), id);
 				if reason.len() != 0 {
-					return ": {reason}".leak().as_str();
+					return String::from(": {reason}").leak().as_str();
 				}
 				return if self.holds(self.types.root(id)) {
 					": it is a member only where the `&T` this holds is a `&mut`, and here it is not"
@@ -2254,7 +2270,7 @@ impl Evaluator {
 		let bounded = self.bounded(
 			bound.traits,
 			scope,
-			"where {condition}".leak().as_str(),
+			String::from("where {condition}").leak().as_str(),
 			info.scope,
 		);
 		let added = Vec<usize>::new();
@@ -2274,7 +2290,7 @@ impl Evaluator {
 		if !(value is Type) {
 			self.error(
 				at,
-				"a bound in a `where` is on a type, and `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`",
+				"a bound in a `where` is on a type, and `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`".into(),
 			);
 			return;
 		}
@@ -2285,7 +2301,7 @@ impl Evaluator {
 			{
 				self.error(
 					at,
-					"`{name}` has `where {self.bound_spelling(bound, scope)}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`{self.because(value as Type, wanted)}",
+					"`{name}` has `where {self.bound_spelling(bound, scope)}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`{self.because(value as Type, wanted)}".into(),
 				);
 				return;
 			}
@@ -2294,7 +2310,7 @@ impl Evaluator {
 	}
 
 	mut method& bound_spelling(bound: Bounded, scope: usize) -> String {
-		let spelled = "{self.path_spelling(bound.ty)}:";
+		let spelled: String = "{self.path_spelling(bound.ty)}:".into();
 		for i in 0..self.tree.count(bound.traits) {
 			spelled.push_str(if i == 0 { " " } else { " + " });
 			spelled.push_str(
@@ -2312,7 +2328,7 @@ impl Evaluator {
 		if found.kind != PATH {
 			return String::new();
 		}
-		"{self.path_spelling(Access::of(found).base)}::{Access::of(found).name}"
+		"{self.path_spelling(Access::of(found).base)}::{Access::of(found).name}".into()
 	}
 
 	/// Gives a parameter the trait an `impl`'s `where implements(T, Trait)` says it has, so the members know it.
@@ -2610,7 +2626,7 @@ impl Evaluator {
 		let name = self.tree.declarations
 			.try_index(self.functions.try_index(function).or_panic().declaration)
 			.or_panic().name;
-		info.name = if name.len == 0 { "fn" } else { "fn {name}".leak().as_str() };
+		info.name = if name.len == 0 { "fn" } else { String::from("fn {name}").leak().as_str() };
 		info.state = TypeInfo::SIZED;
 		let id = self.types.add(info);
 		self.named.insert(id, function);
@@ -2724,7 +2740,7 @@ impl Evaluator {
 			if !self.implements(of, wanted) {
 				self.fail(
 					self.tree.declarations.try_index(declaration).or_panic().at,
-					"`{(self.tree.declarations.try_index(declaration) as Some).name}` returns `impl {self.types.show(wanted)}`, and its body gives a `{self.types.show(of)}`, which does not implement it",
+					"`{(self.tree.declarations.try_index(declaration) as Some).name}` returns `impl {self.types.show(wanted)}`, and its body gives a `{self.types.show(of)}`, which does not implement it".into(),
 				);
 			}
 			self.seals.push(wanted);
@@ -2732,7 +2748,7 @@ impl Evaluator {
 		if self.closable(of) && !self.promises_close(bounds, scope) {
 			self.fail(
 				self.tree.declarations.try_index(declaration).or_panic().at,
-				"`{(self.tree.declarations.try_index(declaration) as Some).name}` returns a `{self.types.show(of)}`, which implements `Close`, so it has no implicit end: its caller must be able to close it, so say `+ Close` in the `impl` it returns",
+				"`{(self.tree.declarations.try_index(declaration) as Some).name}` returns a `{self.types.show(of)}`, which implements `Close`, so it has no implicit end: its caller must be able to close it, so say `+ Close` in the `impl` it returns".into(),
 			);
 		}
 		let name = self.sealed_name(id);
@@ -2760,14 +2776,16 @@ impl Evaluator {
 		for i in 0..self.tree.count(bounds) {
 			let wanted = self.type_at(self.tree.item(bounds, i), scope);
 			name = (if i == 0 {
-				"impl {self.types.show(wanted)}"
+				"impl {self.types.show(wanted)}".into()
 			} else {
-				"{name} + {self.types.show(wanted)}"
+				"{name} + {self.types.show(wanted)}".into()
 			})
 				.leak()
 				.as_str();
 		}
-		"{name} of {self.tree.declarations.try_index(declaration).or_panic().name}{self.applied_to(scope)}"
+		String::from(
+			"{name} of {self.tree.declarations.try_index(declaration).or_panic().name}{self.applied_to(scope)}"
+		)
 			.leak()
 			.as_str()
 	}
@@ -2800,12 +2818,12 @@ impl Evaluator {
 		if self.working.contains(&named.id()) {
 			self.fail(
 				at,
-				"`returnof({declaration.name})` asks what the body of `{declaration.name}` gives while that body is worked out; a result that names itself has no type",
+				"`returnof({declaration.name})` asks what the body of `{declaration.name}` gives while that body is worked out; a result that names itself has no type".into(),
 			);
 		}
 		self.fail(
 			at,
-			"`returnof` of a function that returns `infer`, named with this function's own type parameters, is not built yet; write `-> impl ...` on `{declaration.name}`",
+			"`returnof` of a function that returns `infer`, named with this function's own type parameters, is not built yet; write `-> impl ...` on `{declaration.name}`".into(),
 		)
 	}
 
@@ -2835,7 +2853,7 @@ impl Evaluator {
 		let id = *self.unfilled.get(&ty).or_panic();
 		self.error(
 			at,
-			"`{self.types.show(ty)}` is what the body of `{self.tree.declarations.try_index(self.functions.try_index(id).or_panic().declaration).or_panic().name}` gives, and it is asked for while that body is worked out; a result that names itself has no type",
+			"`{self.types.show(ty)}` is what the body of `{self.tree.declarations.try_index(self.functions.try_index(id).or_panic().declaration).or_panic().name}` gives, and it is asked for while that body is worked out; a result that names itself has no type".into(),
 		)
 	}
 
@@ -2850,10 +2868,10 @@ impl Evaluator {
 		while local != 0 {
 			let bound = *self.scopes.locals.try_index(local).or_panic();
 			if bound.value is Type {
-				shown = "{self.types.show(bound.value as Type)}{separator}{shown}";
+				shown = "{self.types.show(bound.value as Type)}{separator}{shown}".into();
 				separator = ", ";
 			} else if bound.value is Named {
-				shown = "{bound.name}: {self.spelled(bound.value)}{separator}{shown}";
+				shown = "{bound.name}: {self.spelled(bound.value)}{separator}{shown}".into();
 				separator = ", ";
 			}
 			local = bound.next;
@@ -2861,7 +2879,7 @@ impl Evaluator {
 		if shown.len() == 0 {
 			return shown;
 		}
-		"<{shown}"
+		"<{shown}".into()
 	}
 
 	method& unsealed(ty: usize) -> usize {
@@ -3079,7 +3097,7 @@ impl Evaluator {
 		};
 		self.fail(
 			place,
-			"`{self.types.show(ty)}` reaches itself through the fields it closes, so the `Fault` of its derived `close` would be defined in terms of itself: write `impl Close for {self.types.show(ty)}` and name the `Fault`",
+			"`{self.types.show(ty)}` reaches itself through the fields it closes, so the `Fault` of its derived `close` would be defined in terms of itself: write `impl Close for {self.types.show(ty)}` and name the `Fault`".into(),
 		)
 	}
 
@@ -3439,33 +3457,57 @@ impl Evaluator {
 		if declaration.generic { "" } else { declaration.name }
 	}
 
+	/// Why the hole of a format string cannot write a `ty`, which does not implement `Format`.
+	mut method& unformatted(ty: usize, format: usize) -> String {
+		let shown = self.types.show(ty);
+		let info = *self.types.all.try_index(ty).or_panic();
+		if info.kind == TypeInfo::REF {
+			return ", so `\"\{...\}\"` cannot write it: a hole writes a value and not a reference to one, so `\{*x\}` writes what `x` points at".into();
+		}
+		if self.unsealed(ty) != 0 || info.abstract {
+			return ", so `\"\{...\}\"` cannot write it: a generic writes a `{shown}` only when its bound says `{shown}: Format`".into();
+		}
+		let reason = self.uncovered(ty, format);
+		if reason.len() != 0 {
+			return ", so `\"\{...\}\"` cannot write it: {reason}".into();
+		}
+		", so `\"\{...\}\"` cannot write it: a type is written through `impl Format for {shown} \{ method& format(to: &mut String) \{ ... \} \}`".into()
+	}
+
 	mut method& satisfies(value: Value, bound: usize, scope: usize, at: usize) {
 		let wanted = self.type_at(bound, scope);
 		if self.types.all.try_index(wanted).or_panic().kind == TypeInfo::INTEGER {
 			if !value.is_integer() {
-				self.error(at, "expected an Integer, found `{self.shown(value)}`");
+				self.error(at, "expected an Integer, found `{self.shown(value)}`".into());
 			}
 		} else if (self.types.all.try_index(wanted) as Some).kind != TypeInfo::TRAIT {
-			self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait");
+			self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait".into());
 		} else if !(value is Type) || !self.implements((value as Type), wanted) {
 			let once = value is Type
 				&& self.types.all.try_index(value.id()).or_panic().scope != 0
 				&& self.named.get(&value.id()) is Some
 				&& !self.lends(*self.named.get(&value.id()).or_panic());
-			let why = if value is Type && self.uncovered(value as Type, wanted).len() != 0 {
-				": {self.uncovered(value as Type, wanted)}"
+			let format = self.member(self.prelude_scope(at), "Format", at);
+			let hole = self.tree.holes.contains(&at)
+				&& format is Some
+				&& (format as Some) is Type
+				&& (format as Some).id() == wanted;
+			let why = if value is Type && hole {
+				self.unformatted(value as Type, wanted)
+			} else if value is Type && self.uncovered(value as Type, wanted).len() != 0 {
+				": {self.uncovered(value as Type, wanted)}".into()
 			} else if once {
 				"; its body moves a local out of the closure, so it is called once".into()
 			} else if self.cloning(wanted) && self.made_by(value) != "" {
-				"; every `Copy` type is, and `impl Clone \{ ... \}` after the struct `{self.made_by(value)}` returns gives another its `clone`"
+				"; every `Copy` type is, and `impl Clone \{ ... \}` after the struct `{self.made_by(value)}` returns gives another its `clone`".into()
 			} else if self.cloning(wanted) {
-				"; every `Copy` type is, and `impl Clone for {self.shown(value)}` gives another its `clone`"
+				"; every `Copy` type is, and `impl Clone for {self.shown(value)}` gives another its `clone`".into()
 			} else {
 				String::new()
 			};
 			self.error(
 				at,
-				"`{self.shown(value)}` does not implement `{self.types.show(wanted)}`{why}",
+				"`{self.shown(value)}` does not implement `{self.types.show(wanted)}`{why}".into(),
 			);
 		} else if self.types.all.try_index(value.id()).or_panic().subs != 0 {
 			self.choose(scope, value.id(), wanted);
@@ -3559,7 +3601,7 @@ impl Evaluator {
 				if !self.implements((given as Some).id(), bound) {
 					self.error(
 						at,
-						"`{self.types.show(ty)}` implements `{self.types.show(wanted)}`, whose `type {name}` must implement `{self.types.show(bound)}`, and `{self.types.show((given as Some).id())}` does not",
+						"`{self.types.show(ty)}` implements `{self.types.show(wanted)}`, whose `type {name}` must implement `{self.types.show(bound)}`, and `{self.types.show((given as Some).id())}` does not".into(),
 					);
 					return;
 				}
@@ -3579,7 +3621,7 @@ impl Evaluator {
 		let root = self.root(name, 0).or_panic();
 		let found = self.step(root, name, 0);
 		if !(found is Module) {
-			self.fail(0, "`{name}::{name}` is not a module");
+			self.fail(0, "`{name}::{name}` is not a module".into());
 		}
 		found.id()
 	}
@@ -3600,7 +3642,7 @@ impl Evaluator {
 		while true {
 			let shelves = self.modules.roots.shelves(directory);
 			for i in 0..shelves.len {
-				let file = "{join(shelves[i], name)}.evg";
+				let file: String = "{join(shelves[i], name)}.evg".into();
 				let found = self.modules.by_path.get(&file.as_str());
 				if found is Some {
 					let scope = *(found as Some);
@@ -3624,7 +3666,7 @@ impl Evaluator {
 	mut method& target_function(scope: usize, name: str) -> usize {
 		let found = self.function_named(scope, name, 0);
 		if found is None {
-			self.fail(0, "the target does not define `{name}`");
+			self.fail(0, "the target does not define `{name}`".into());
 		}
 		found as Some
 	}
@@ -3718,7 +3760,7 @@ impl Evaluator {
 			if renamed is Some {
 				return self.error(
 					at,
-					"`{name}` is imported as `{renamed as Some}` in this file, and only that name is bound",
+					"`{name}` is imported as `{renamed as Some}` in this file, and only that name is bound".into(),
 				);
 			}
 			return self.error(at, self.missing(name));
@@ -3729,9 +3771,9 @@ impl Evaluator {
 	/// That nothing is called `name`: in a block a built function holds, that it is not there to see.
 	method& missing(name: str) -> String {
 		if self.hosting {
-			return "the block is spliced into a built function, which has no `{name}`: pass it through a hole";
+			return "the block is spliced into a built function, which has no `{name}`: pass it through a hole".into();
 		}
-		"there is no `{name}` in scope"
+		"there is no `{name}` in scope".into()
 	}
 
 	method& renamed_as(file: usize, name: str) -> Option<str> {
@@ -3790,7 +3832,7 @@ impl Evaluator {
 		if repeated is Some {
 			self.fail(
 				self.at(repeated as Some),
-				"`{item_name(&self.tree, repeated as Some)}` is declared again here; a module or a type has one member of each name",
+				"`{item_name(&self.tree, repeated as Some)}` is declared again here; a module or a type has one member of each name".into(),
 			);
 		}
 		table
@@ -3817,7 +3859,7 @@ impl Evaluator {
 				if self.binding(fields, j).name == declaration.name {
 					self.fail(
 						declaration.at,
-						"`{declaration.name}` is a field of this struct, so no method of it is named `{declaration.name}`: `x.{declaration.name}` reads the field, and `x.{declaration.name}(..)` would be something else",
+						"`{declaration.name}` is a field of this struct, so no method of it is named `{declaration.name}`: `x.{declaration.name}` reads the field, and `x.{declaration.name}(..)` would be something else".into(),
 					);
 				}
 			}
@@ -3846,7 +3888,7 @@ impl Evaluator {
 		}
 		let tuple = (self.types.all.try_index(id) as Some).is_tuple();
 		if ((self.types.all.try_index(id) as Some).body == 0 && !tuple) || state == TypeInfo::BUSY {
-			self.error(at, "`{self.types.show(id)}` has no fields, or contains itself");
+			self.error(at, "`{self.types.show(id)}` has no fields, or contains itself".into());
 			return Span { start: 0, count: 0 };
 		}
 		(self.types.all.try_index(id) as Some).state = TypeInfo::BUSY;
@@ -3924,18 +3966,18 @@ impl Evaluator {
 			let named = if fact.name.len == 0 {
 				"`where`"
 			} else {
-				"fact `{fact.name}`".leak().as_str()
+				String::from("fact `{fact.name}`").leak().as_str()
 			};
 			if self.flow == flow::RUNTIME {
 				self.fail(
 					at,
-					"the {named} of `{self.types.show(ty)}` is not known at compile time, so a constant cannot hold one",
+					"the {named} of `{self.types.show(ty)}` is not known at compile time, so a constant cannot hold one".into(),
 				);
 			}
 			if !held {
 				self.fail(
 					at,
-					"this constant breaks the {named} of `{self.types.show(ty)}`{self.breaking(value, textual)}",
+					"this constant breaks the {named} of `{self.types.show(ty)}`{self.breaking(value, textual)}".into(),
 				);
 			}
 		}
@@ -3948,9 +3990,9 @@ impl Evaluator {
 		let named = if self.fact_name.len == 0 {
 			"`where`"
 		} else {
-			"fact `{self.fact_name}`".leak().as_str()
+			String::from("fact `{self.fact_name}`").leak().as_str()
 		};
-		"this literal breaks the {named} of `{self.types.show(ty)}`{self.breaking(value, textual)}"
+		"this literal breaks the {named} of `{self.types.show(ty)}`{self.breaking(value, textual)}".into()
 	}
 
 	mut method& judge(value: Value, ty: usize, at: usize) -> Option<bool> {
@@ -3995,7 +4037,7 @@ impl Evaluator {
 
 	method& breaking(value: Value, textual: bool) -> String {
 		if self.broke is None && self.refused.len() != 0 {
-			return ": `{self.refused}` is false";
+			return ": `{self.refused}` is false".into();
 		}
 		if self.broke is None {
 			return "";
@@ -4014,21 +4056,21 @@ impl Evaluator {
 			Value::Unit()
 		};
 		if byte is Integer && !textual {
-			return ": at `{self.broke_name}` == {index.low} the item is {(byte as Integer).low}";
+			return ": at `{self.broke_name}` == {index.low} the item is {(byte as Integer).low}".into();
 		}
 		if byte is Integer {
 			let code = (byte as Integer).low;
 			if code == 32 {
-				return ": at `{self.broke_name}` == {index.low} the byte is a space";
+				return ": at `{self.broke_name}` == {index.low} the byte is a space".into();
 			}
 			if code > 32 && code < 127 {
 				let glyph = String::new();
 				glyph.push(code.into_u8());
-				return ": at `{self.broke_name}` == {index.low} the byte is `{glyph}`";
+				return ": at `{self.broke_name}` == {index.low} the byte is `{glyph}`".into();
 			}
-			return ": at `{self.broke_name}` == {index.low} the byte is {code}";
+			return ": at `{self.broke_name}` == {index.low} the byte is {code}".into();
 		}
-		": at `{self.broke_name}` == {index.low}"
+		": at `{self.broke_name}` == {index.low}".into()
 	}
 
 	mut method& sound(value: Value, ty: usize, at: usize) {
@@ -4068,7 +4110,7 @@ impl Evaluator {
 				if claim != 0 && claim != id {
 					self.error(
 						self.at(node),
-						"`{self.types.show(claim)}` already states a fact about what a `{self.types.show(pointer)}` points at",
+						"`{self.types.show(claim)}` already states a fact about what a `{self.types.show(pointer)}` points at".into(),
 					);
 				}
 				if claim == 0 {
@@ -4304,7 +4346,7 @@ impl Evaluator {
 			{
 				self.fail(
 					self.at(member.value),
-					"an `ideal` field is an `Integer`, or a `type` (or a trait its type implements), found `{self.types.show(ty)}`",
+					"an `ideal` field is an `Integer`, or a `type` (or a trait its type implements), found `{self.types.show(ty)}`".into(),
 				);
 			}
 			self.types.ideals += ideal.into_usize();
@@ -4367,7 +4409,7 @@ impl Evaluator {
 			let path = self.tree.add(Node {
 				kind: IDEAL,
 				at: at,
-				payload: Marker { name: "Self.{member.name}".leak().as_str() },
+				payload: Marker { name: String::from("Self.{member.name}").leak().as_str() },
 			});
 			let arguments = Vec<usize>::new();
 			arguments.push(self.tree.bound("Of", path, at));
@@ -4418,7 +4460,7 @@ impl Evaluator {
 		let info = *self.types.all.try_index(id).or_panic();
 		for i in 0..info.count {
 			self.types.fields.push(Field {
-				name: "{i}".leak().as_str(),
+				name: String::from("{i}").leak().as_str(),
 				ty: *self.types.members.try_index(info.of + i).or_panic(),
 				offset: 0,
 				ideal: false,
@@ -4487,7 +4529,7 @@ impl Evaluator {
 		if sized && size == 0 && erased != 0 {
 			self.fail(
 				self.at(self.binding((self.types.all.try_index(id) as Some).body, 0).value),
-				"`{self.types.show(id)}` has `ideal` fields and nothing stored, so no memory would tell one of them from another",
+				"`{self.types.show(id)}` has `ideal` fields and nothing stored, so no memory would tell one of them from another".into(),
 			);
 		}
 		if sized {
@@ -4567,7 +4609,7 @@ impl Evaluator {
 		let body = self.types.all.try_index(id).or_panic().body;
 		self.fail(
 			if body == 0 { at } else { self.at(self.binding(body, 0).value) },
-			"a `{self.types.show(id)}` takes 2 GiB or more",
+			"a `{self.types.show(id)}` takes 2 GiB or more".into(),
 		)
 	}
 
@@ -4576,7 +4618,7 @@ impl Evaluator {
 			self.later(id, at);
 		}
 		if !self.measure(id) {
-			self.error(at, "`{self.types.show(id)}` has no size");
+			self.error(at, "`{self.types.show(id)}` has no size".into());
 		}
 		let size = self.types.all.try_index(id).or_panic().size;
 		if size > TypeInfo::MOST {
@@ -4825,7 +4867,7 @@ impl Evaluator {
 		if hint is Some {
 			self.error(at, hint as Some);
 		} else if !(value is Unit) {
-			self.error(at, "expected a type, found `{self.shown(value)}`");
+			self.error(at, "expected a type, found `{self.shown(value)}`".into());
 		}
 		self.types.unit
 	}
@@ -4843,11 +4885,11 @@ impl Evaluator {
 		if node.kind == UNARY && Unary::of(&node).operator == NOT {
 			let asked = self.tree.nodes.try_index(Unary::of(&node).operand).or_panic();
 			if asked.kind == CALL {
-				return ": `{self.asked_call(Call::of(asked), scope)}` is true";
+				return ": `{self.asked_call(Call::of(asked), scope)}` is true".into();
 			}
 		}
 		if node.kind == CALL {
-			return ": `{self.asked_call(Call::of(&node), scope)}` is false";
+			return ": `{self.asked_call(Call::of(&node), scope)}` is false".into();
 		}
 		if node.kind != BINARY {
 			return "";
@@ -4858,9 +4900,9 @@ impl Evaluator {
 			return "";
 		}
 		if self.at(Binary::of(&node).left) > self.at(Binary::of(&node).right) {
-			return ": the first is `{self.types.show(right.id())}` and the second `{self.types.show(left.id())}`";
+			return ": the first is `{self.types.show(right.id())}` and the second `{self.types.show(left.id())}`".into();
 		}
-		": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`"
+		": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`".into()
 	}
 
 	/// A call a `where` makes, its arguments shown as they were given, text as text.
@@ -4884,7 +4926,7 @@ impl Evaluator {
 			let value = self.eval(self.binding(call.arguments, i).value, scope);
 			let text = String::new();
 			if self.bytes_into(value, &mut text.bytes) {
-				shown.push_str("\"{text}\"".as_str());
+				shown.push_str(String::from("\"{text}\"").as_str());
 			} else {
 				self.show(value, &mut shown);
 			}
@@ -4915,7 +4957,7 @@ impl Evaluator {
 		if value is Boolean {
 			return value as Boolean;
 		}
-		self.error(self.at(node), "expected a Boolean, found `{self.shown(value)}`");
+		self.error(self.at(node), "expected a Boolean, found `{self.shown(value)}`".into());
 		false
 	}
 
@@ -4930,9 +4972,9 @@ impl Evaluator {
 
 	method& not_counted(value: Value) -> String {
 		if value is Huge {
-			return "{self.shown(value)} is too far from 0 to count with";
+			return "{self.shown(value)} is too far from 0 to count with".into();
 		}
-		"expected an Integer, found `{self.shown(value)}`"
+		"expected an Integer, found `{self.shown(value)}`".into()
 	}
 
 	mut method& count(node: usize, scope: usize) -> usize {
@@ -4946,7 +4988,7 @@ impl Evaluator {
 		if value.is_integer() {
 			self.error(
 				self.at(node),
-				"expected a count between 0 and 2^31 - 1, found {self.shown(value)}",
+				"expected a count between 0 and 2^31 - 1, found {self.shown(value)}".into(),
 			);
 		} else {
 			self.error(self.at(node), self.not_counted(value));
@@ -5018,8 +5060,10 @@ impl Evaluator {
 		let found = *self.tree.nodes.try_index(node).or_panic();
 		let shape = *self.tree.nodes.try_index(wanted).or_panic();
 		if shape.kind == NAME && Named::of(&shape).name == "template" {
-			if found.kind == FORMAT || found.kind == TEXT {
-				return self.template(node);
+			let literal = self.tree.literal_of(node);
+			let kind = self.tree.nodes.try_index(literal).or_panic().kind;
+			if kind == FORMAT || kind == TEXT {
+				return self.template(literal);
 			}
 			return self.argument(node, scope);
 		}
@@ -5098,7 +5142,7 @@ impl Evaluator {
 			if self.flow == flow::NEXT && !(held is Code) {
 				return self.error(
 					self.at(node),
-					"expected a `codeblock`, found `{self.shown(held)}`",
+					"expected a `codeblock`, found `{self.shown(held)}`".into(),
 				);
 			}
 			return held;
@@ -5144,7 +5188,7 @@ impl Evaluator {
 
 	/// The name the type of the generated local `name` is bound to, once the local is made.
 	mut method& typed_name(name: str) -> str {
-		"{name}~type".leak().as_str()
+		String::from("{name}~type").leak().as_str()
 	}
 
 	/// What to say when a receiver lacks the method the field `callee` names, or nothing.
@@ -5207,7 +5251,7 @@ impl Evaluator {
 		if found.kind == TEXT {
 			return self.error(
 				self.at(node),
-				"a `name` is written without quotes: `{Text::of(&found).bytes}`, not \"{Text::of(&found).bytes}\"",
+				"a `name` is written without quotes: `{Text::of(&found).bytes}`, not \"{Text::of(&found).bytes}\"".into(),
 			);
 		}
 		self.error(
@@ -5287,7 +5331,9 @@ impl Evaluator {
 			let local = self.scopes.local(inner, first);
 			if local != 0 && self.scopes.locals.try_index(local).or_panic().value is Named {
 				return self.naming(
-					"{self.spelled((self.scopes.locals.try_index(local) as Some).value)}{rest}"
+					String::from(
+						"{self.spelled((self.scopes.locals.try_index(local) as Some).value)}{rest}"
+					)
 						.leak()
 						.as_str()
 				);
@@ -5295,12 +5341,12 @@ impl Evaluator {
 			inner = self.scopes.all.try_index(inner).or_panic().parent;
 		}
 		if first == "Self" {
-			return self.naming("Self~{self.fielding}{rest}".leak().as_str());
+			return self.naming(String::from("Self~{self.fielding}{rest}").leak().as_str());
 		}
 		if self.frame == 0 {
-			return self.naming("{self.anchored(first)}{rest}".leak().as_str());
+			return self.naming(String::from("{self.anchored(first)}{rest}").leak().as_str());
 		}
-		self.naming("{self.rooted(first)}{rest}".leak().as_str())
+		self.naming(String::from("{self.rooted(first)}{rest}").leak().as_str())
 	}
 
 	method& anchored(name: str) -> str {
@@ -5337,9 +5383,9 @@ impl Evaluator {
 
 	method& stamp(name: str, head: Head) -> String {
 		if head.event == 0 {
-			"{name}@{self.frame}"
+			"{name}@{self.frame}".into()
 		} else {
-			"{name}@{self.frame}#{head.event}#{head.turn}"
+			"{name}@{self.frame}#{head.event}#{head.turn}".into()
 		}
 	}
 
@@ -5382,7 +5428,7 @@ impl Evaluator {
 	/// A name for a place nothing is known of, given by the node being worked on, `spot`.
 	mut method& unknown() -> str {
 		let turn = self.names_given(self.spot);
-		"?{self.spot}#{turn}".leak().as_str()
+		String::from("?{self.spot}#{turn}").leak().as_str()
 	}
 
 	method& template_of(ty: usize) -> usize {
@@ -5938,7 +5984,7 @@ impl Evaluator {
 
 	method& call_name(declaration: usize, base: usize, end: usize) -> str {
 		let generic = self.tree.declarations.try_index(declaration).or_panic().generic;
-		let text = "{(self.tree.declarations.try_index(declaration) as Some).name}";
+		let text: String = "{(self.tree.declarations.try_index(declaration) as Some).name}".into();
 		if generic && base == end {
 			return text.leak().as_str();
 		}
@@ -5949,7 +5995,9 @@ impl Evaluator {
 			}
 			if generic && self.pending.try_index(i).or_panic() is Named {
 				text.push_str(
-					"{self.binding((self.tree.declarations.try_index(declaration) as Some).parameters, i - base).name}: {self.spelled(*(self.pending.try_index(i) as Some))}".as_str()
+					String::from(
+						"{self.binding((self.tree.declarations.try_index(declaration) as Some).parameters, i - base).name}: {self.spelled(*(self.pending.try_index(i) as Some))}"
+					).as_str()
 				);
 			} else {
 				self.show(*self.pending.try_index(i).or_panic(), &mut text);
@@ -6013,17 +6061,17 @@ impl Evaluator {
 		{
 			let held = self.contrast(info.of, against.of);
 			return if info.mutable {
-				"&mut {held}"
+				"&mut {held}".into()
 			} else if info.volatile {
-				"&volatile {held}"
+				"&volatile {held}".into()
 			} else if info.constant {
-				"&const {held}"
+				"&const {held}".into()
 			} else {
-				"&{held}"
+				"&{held}".into()
 			};
 		}
 		let home = self.home(ty);
-		if home.len() == 0 { shown } else { "{home}::{shown}" }
+		if home.len() == 0 { shown } else { "{home}::{shown}".into() }
 	}
 
 	method& contrast_arguments(mine: Spelling, theirs: Spelling) -> String {
@@ -6036,7 +6084,7 @@ impl Evaluator {
 			}
 		}
 		let declaration = self.tree.declarations.try_index(mine.declaration).or_panic();
-		let text = "{declaration.name}";
+		let text: String = "{declaration.name}".into();
 		if declaration.generic && end == 0 {
 			return text;
 		}
@@ -6051,7 +6099,9 @@ impl Evaluator {
 				text.push_str(self.contrast(one.id(), two.id()).as_str());
 			} else if declaration.generic && one is Named {
 				text.push_str(
-					"{self.binding(declaration.parameters, i).name}: {self.spelled(one)}".as_str()
+					String::from(
+						"{self.binding(declaration.parameters, i).name}: {self.spelled(one)}"
+					).as_str()
 				);
 			} else {
 				self.show(one, &mut text);
@@ -6107,7 +6157,7 @@ impl Evaluator {
 		if wanted != self.pending.len - base {
 			return self.error(
 				at,
-				"`{declaration.name}` takes {wanted} arguments, found {self.pending.len - base}",
+				"`{declaration.name}` takes {wanted} arguments, found {self.pending.len - base}".into(),
 			);
 		}
 		if declaration.is_op {
@@ -6171,7 +6221,7 @@ impl Evaluator {
 			let wrong = self.misfits(*self.pending.try_index(i).or_panic(), wanted.value, scope);
 			if wrong is Some {
 				let name = self.tree.declarations.try_index(declaration).or_panic().name;
-				self.fail(at, "`{wanted.name}` of `{name}` takes {wrong as Some}");
+				self.fail(at, "`{wanted.name}` of `{name}` takes {wrong as Some}".into());
 			}
 		}
 		let bounds = self.tree.declarations.try_index(declaration).or_panic().bounds;
@@ -6203,9 +6253,10 @@ impl Evaluator {
 					at,
 				);
 			} else if !self.met(self.tree.item(required, i), scope) {
+				let why = self.unequal(self.tree.item(required, i), scope);
 				self.fail(
 					at,
-					"this does not meet the `where` of `{self.tree.declarations.try_index(declaration).or_panic().name}`{self.unequal(self.tree.item(required, i), scope)}",
+					"this does not meet the `where` of `{self.tree.declarations.try_index(declaration).or_panic().name}`{why}".into(),
 				);
 			}
 		}
@@ -6241,7 +6292,7 @@ impl Evaluator {
 			};
 			if wrong is Some {
 				let name = self.tree.declarations.try_index(declaration).or_panic().name;
-				self.fail(at, "`{name}` gives {wrong as Some}");
+				self.fail(at, "`{name}` gives {wrong as Some}".into());
 			}
 			self.ensure(declaration, scope, value, at);
 		}
@@ -6310,17 +6361,17 @@ impl Evaluator {
 				&& self.types.all.try_index(given as Type).or_panic().kind == TypeInfo::TRAIT;
 			if named == "type" && trait {
 				return Option::Some(
-					"`{wanted.name}` of `{declared.name}` takes a type, and `{self.shown(given)}` is a trait: a trait is given to a `trait` parameter"
+					"`{wanted.name}` of `{declared.name}` takes a type, and `{self.shown(given)}` is a trait: a trait is given to a `trait` parameter".into()
 				);
 			}
 			if named == "type" && !given.is_type() {
 				return Option::Some(
-					"`{wanted.name}` of `{declared.name}` takes a type, found `{self.shown(given)}`"
+					"`{wanted.name}` of `{declared.name}` takes a type, found `{self.shown(given)}`".into()
 				);
 			}
 			if named == "trait" && !trait {
 				return Option::Some(
-					"`{wanted.name}` of `{declared.name}` takes a trait, found `{self.shown(given)}`"
+					"`{wanted.name}` of `{declared.name}` takes a trait, found `{self.shown(given)}`".into()
 				);
 			}
 		}
@@ -6347,9 +6398,9 @@ impl Evaluator {
 					self.fail(
 						at,
 						if self.is_ideal(wanted) {
-							"`{wanted.name}` is an ideal parameter: name the value, as in `{wanted.name}: self.nodes`"
+							"`{wanted.name}` is an ideal parameter: name the value, as in `{wanted.name}: self.nodes`".into()
 						} else {
-							"`{wanted.name}` is a type parameter, and this names a value"
+							"`{wanted.name}` is a type parameter, and this names a value".into()
 						},
 					);
 				}
@@ -6374,7 +6425,7 @@ impl Evaluator {
 			if !self.truth(self.tree.item(ensured, i), checked) {
 				self.fail(
 					at,
-					"`{self.tree.declarations.try_index(declaration).or_panic().name}` does not give its `ensures` for these arguments",
+					"`{self.tree.declarations.try_index(declaration).or_panic().name}` does not give its `ensures` for these arguments".into(),
 				);
 			}
 		}
@@ -6443,12 +6494,12 @@ impl Evaluator {
 				shown.push_str(", ");
 			}
 			if value is Integer {
-				shown.push_str("{(value as Integer).low}".as_str());
+				shown.push_str(String::from("{(value as Integer).low}").as_str());
 			} else {
 				shown.push_str("_");
 			}
 		}
-		"{name}({shown})"
+		"{name}({shown})".into()
 	}
 
 	mut method& every(all: Forall, scope: usize, at: usize) -> Value {
@@ -6568,7 +6619,7 @@ impl Evaluator {
 		let name = self.name_of(assign.target);
 		let value = self.eval(assign.value, scope);
 		if self.flow != flow::RUNTIME && !self.scopes.assign(scope, name, value) {
-			self.error(at, "there is no `{name}` to assign to");
+			self.error(at, "there is no `{name}` to assign to".into());
 		}
 	}
 
@@ -6655,6 +6706,9 @@ impl Evaluator {
 		if kind == FORMAT {
 			return self.interpolated(Items::of(&found).items, scope);
 		}
+		if kind == FORMATTED {
+			return self.eval(Formatted::of(&found).literal, scope);
+		}
 		if kind == STRUCT {
 			return self.structure(Body::of(&found), scope);
 		}
@@ -6691,6 +6745,9 @@ impl Evaluator {
 		}
 		if kind == KNOWN {
 			return Value::Type(Known::of(&found).ty);
+		}
+		if kind == ROOT {
+			return self.root(Marker::of(&found).name, self.at(node)).or_panic();
 		}
 		if kind == IDEAL {
 			return self.named_at(Marker::of(&found).name, scope);
@@ -6740,12 +6797,12 @@ impl Evaluator {
 		if self.placed.path == node && self.placed.ty != 0 {
 			return self.error(
 				at,
-				"`{name}::{member}` takes its type from where it goes, and that place wants a `{self.types.show(self.placed.ty)}`",
+				"`{name}::{member}` takes its type from where it goes, and that place wants a `{self.types.show(self.placed.ty)}`".into(),
 			);
 		}
 		self.error(
 			at,
-			"`{name}::{member}` takes its type from where it goes, and nothing there says it: write the type, as in `let x: {name}<...> = ...` or `{name}<...>::{member}`",
+			"`{name}::{member}` takes its type from where it goes, and nothing there says it: write the type, as in `let x: {name}<...> = ...` or `{name}<...>::{member}`".into(),
 		)
 	}
 
@@ -6905,7 +6962,7 @@ impl Evaluator {
 	/// A function's type as a message names it: `a fn(..)` or `an ideal fn(..)`.
 	method& articled(ty: usize) -> String {
 		let routine = self.types.all.try_index(ty).or_panic().is_routine();
-		"{if routine { "a" } else { "an" }} `{self.types.show(ty)}`"
+		"{if routine { "a" } else { "an" }} `{self.types.show(ty)}`".into()
 	}
 
 	/// Whether the function `given` is not what the `fn` type written at `annotation` says, and
@@ -6917,15 +6974,15 @@ impl Evaluator {
 		}
 		let wanted = self.type_at(annotation, scope);
 		if !(given is Function) {
-			return Option::Some("{self.articled(wanted)}, found `{self.shown(given)}`");
+			return Option::Some("{self.articled(wanted)}, found `{self.shown(given)}`".into());
 		}
 		let found = self.signature_type(given as Function);
 		if found is None || self.serves(found as Some, wanted) {
 			return Option::None();
 		}
 		let name = self.titled(given as Function);
-		let called = if name.len == 0 { "".into() } else { "`{name}`, " };
-		Option::Some("{self.articled(wanted)}, found {called}{self.articled(found as Some)}")
+		let called = if name.len == 0 { "".into() } else { "`{name}`, ".into() };
+		Option::Some("{self.articled(wanted)}, found {called}{self.articled(found as Some)}".into())
 	}
 
 	/// A type `struct_from` or `pattern_from` built, made again with the members after it: each `impl` after a
@@ -6938,7 +6995,7 @@ impl Evaluator {
 		if !(base is Type) || !self.types.all.try_index(base as Type).or_panic().built {
 			return self.error(
 				at,
-				"an `impl` after a call gives members to the type a `StructBuilder` or `PatternBuilder` built; `{self.shown(base)}` was not built, so its members go in an `impl` in its own file",
+				"an `impl` after a call gives members to the type a `StructBuilder` or `PatternBuilder` built; `{self.shown(base)}` was not built, so its members go in an `impl` in its own file".into(),
 			);
 		}
 		let made = *self.types.all.try_index(base as Type).or_panic();
@@ -7059,7 +7116,7 @@ impl Evaluator {
 	/// `uncovered` after a colon, or nothing.
 	mut method& because(ty: usize, wanted: usize) -> String {
 		let reason = self.uncovered(ty, wanted);
-		if reason.len() == 0 { reason } else { ": {reason}" }
+		if reason.len() == 0 { reason } else { ": {reason}".into() }
 	}
 
 	/// Why no `impl` of `wanted` covers `ty` when one names it: the bound or `where` it fails, or nothing.
@@ -7089,7 +7146,7 @@ impl Evaluator {
 		let header = if claim == 0 {
 			"its `impl`".into()
 		} else {
-			"its `impl {self.types.show(self.type_at(claim, scope))}`"
+			"its `impl {self.types.show(self.type_at(claim, scope))}`".into()
 		};
 		let reason = String::new();
 		let next: usize = 1;
@@ -7140,11 +7197,11 @@ impl Evaluator {
 			let path = lending(self, value, &mut seen);
 			let field = path.or(String::new());
 			let holds = if field.len() != 0 {
-				"whose field `{field}` is a `&mut`"
+				"whose field `{field}` is a `&mut`".into()
 			} else {
 				"which is a `&mut`".into()
 			};
-			return "{header} needs `!lends_mut({param})`, and here `{param}` is `{self.types.show(value)}`, {holds}: a copy made by this impl would leave two values that both reach that one `&mut`";
+			return "{header} needs `!lends_mut({param})`, and here `{param}` is `{self.types.show(value)}`, {holds}: a copy made by this impl would leave two values that both reach that one `&mut`".into();
 		}
 		let asks = node.kind == CALL
 			&& self.tree.count(Call::of(&node).arguments) == 2
@@ -7157,7 +7214,7 @@ impl Evaluator {
 		let param = self.path_spelling(named);
 		let value = self.eval(named, outer);
 		let trait = self.type_at(self.binding(Call::of(&node).arguments, 1).value, outer);
-		let reason = "{header} needs `{param}: {self.types.show(trait)}`, and here `{param}` is `{self.shown(value)}`, which does not implement `{self.types.show(trait)}`";
+		let reason: String = "{header} needs `{param}: {self.types.show(trait)}`, and here `{param}` is `{self.shown(value)}`, which does not implement `{self.types.show(trait)}`".into();
 		if value is Type {
 			let inner = self.uncovered(value as Type, trait);
 			if inner.len() != 0 {
@@ -7263,7 +7320,7 @@ impl Evaluator {
 			return value;
 		}
 		if !(callee is Function) {
-			return self.error(at, "`{self.shown(callee)}` cannot be called");
+			return self.error(at, "`{self.shown(callee)}` cannot be called".into());
 		}
 		let declared = *self.tree.declarations
 			.try_index(self.functions.try_index(callee as Function).or_panic().declaration)
@@ -7380,7 +7437,7 @@ impl Evaluator {
 			if told is None {
 				self.error(
 					at,
-					"`{name}` of `{declaration.name}` cannot be told from the arguments",
+					"`{name}` of `{declaration.name}` cannot be told from the arguments".into(),
 				);
 				return Option::None();
 			}
@@ -7884,7 +7941,7 @@ impl Evaluator {
 			if local == 0 {
 				self.fail(
 					at,
-					"`{name}` cannot be told from the arguments; write `{declaration.name}<...>(...)`",
+					"`{name}` cannot be told from the arguments; write `{declaration.name}<...>(...)`".into(),
 				);
 			}
 			self.pending.push(self.scopes.locals.try_index(local).or_panic().value);
@@ -7921,7 +7978,7 @@ impl Evaluator {
 			return self.actual(at);
 		}
 		if !(receiver is Struct) {
-			return self.error(at, "`{self.shown(receiver)}` has no method `{access.name}`");
+			return self.error(at, "`{self.shown(receiver)}` has no method `{access.name}`".into());
 		}
 		let of = (receiver as Struct).of;
 		let found = self.method_named(of, access.name, at);
@@ -7931,7 +7988,7 @@ impl Evaluator {
 		if found is None {
 			return self.error(
 				at,
-				"`{self.types.show(of)}` has no method `{access.name}`{self.elsewhere(of, access.name)}",
+				"`{self.types.show(of)}` has no method `{access.name}`{self.elsewhere(of, access.name)}".into(),
 			);
 		}
 		self.pending.push(receiver);
@@ -7953,12 +8010,12 @@ impl Evaluator {
 			return self.actual(at);
 		}
 		if !(base is Struct) {
-			return self.error(at, "`{self.shown(base)}` has no field `{access.name}`");
+			return self.error(at, "`{self.shown(base)}` has no field `{access.name}`".into());
 		}
 		let instance = base as Struct;
 		let index = self.field_index(instance.of, access.name);
 		if index is None {
-			return self.error(at, "there is no field `{access.name}`");
+			return self.error(at, "there is no field `{access.name}`".into());
 		}
 		self.store.field(instance, index as Some)
 	}
@@ -8009,7 +8066,7 @@ impl Evaluator {
 			}
 		}
 		let shown = if found.is_integer() { self.shown(found) } else { "0".into() };
-		self.error(at, "index {shown} is outside a list of {count}")
+		self.error(at, "index {shown} is outside a list of {count}".into())
 	}
 
 	mut method& unary(unary: Unary, scope: usize, at: usize) -> Value {
@@ -8059,7 +8116,7 @@ impl Evaluator {
 		if unary.operator == NOT && value is Boolean {
 			return Value::Boolean(!value.truth());
 		}
-		self.error(at, "this operator does not apply to `{self.shown(value)}`")
+		self.error(at, "this operator does not apply to `{self.shown(value)}`".into())
 	}
 
 	mut method& binary(binary: Binary, scope: usize, at: usize) -> Value {
@@ -8130,7 +8187,7 @@ impl Evaluator {
 		if make != 0 {
 			let active = variants::read(self, value, make, Declaration::ACTIVE, at);
 			if self.flow != flow::RUNTIME && !active.truth() {
-				return self.error(at, "this constant is not `{self.name_of(cast.target)}`");
+				return self.error(at, "this constant is not `{self.name_of(cast.target)}`".into());
 			}
 			return variants::read(self, value, make, Declaration::PAYLOAD, at);
 		}
@@ -8140,7 +8197,7 @@ impl Evaluator {
 		}
 		let kind = self.types.all.try_index(target).or_panic().kind;
 		if kind == TypeInfo::BYTE && value.is_integer() && !value.is_byte() {
-			return self.error(at, "{self.shown(value)} is not a Byte");
+			return self.error(at, "{self.shown(value)} is not a Byte".into());
 		}
 		if (self.types.all.try_index(target) as Some).is_ideal() {
 			return value;
@@ -8164,7 +8221,7 @@ impl Evaluator {
 		}
 		let ty = self.type_at(literal.ty, scope);
 		if self.types.all.try_index(ty).or_panic().body == 0 {
-			return self.error(at, "`{self.types.show(ty)}` is not a struct");
+			return self.error(at, "`{self.types.show(ty)}` is not a struct".into());
 		}
 		let chosen = self.initializers(ty, literal.fields, at);
 		if self.tree.count(literal.fields)
@@ -8199,13 +8256,13 @@ impl Evaluator {
 			if field is None {
 				self.fail(
 					self.at(initializer.value),
-					"`{self.types.show(ty)}` has no field `{initializer.name}`",
+					"`{self.types.show(ty)}` has no field `{initializer.name}`".into(),
 				);
 			}
 			if self.is_chosen(base, field as Some) {
 				self.fail(
 					self.at(initializer.value),
-					"the field `{initializer.name}` is given twice",
+					"the field `{initializer.name}` is given twice".into(),
 				);
 			}
 			self.chosen.push(field as Some);
@@ -8214,7 +8271,7 @@ impl Evaluator {
 		for field in 0..self.tree.count(body) {
 			let ty = self.types.field(self.fields(ty, at), field).ty;
 			if !self.is_chosen(base, field) && self.types.spare(ty) == 0 {
-				self.fail(at, "the field `{self.binding(body, field).name}` is missing");
+				self.fail(at, "the field `{self.binding(body, field).name}` is missing".into());
 			}
 		}
 		base

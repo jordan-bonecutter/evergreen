@@ -523,7 +523,7 @@ impl Borrows {
 				} else {
 					lowering.typing.evaluator.tree.declarations.try_index(function).or_panic().at
 				},
-				"the `drop` of `{lowering.typing.show(ty)}` cannot use the references its value holds",
+				"the `drop` of `{lowering.typing.show(ty)}` cannot use the references its value holds".into(),
 			);
 		}
 		self.record(index);
@@ -1086,7 +1086,7 @@ impl Borrows {
 			);
 			lowering.fail(
 				self.site,
-				"this writes `{shown}`, which the `modifies` of this function does not name",
+				"this writes `{shown}`, which the `modifies` of this function does not name".into(),
 			);
 		}
 		if guard != 0 {
@@ -1175,7 +1175,7 @@ impl Borrows {
 					);
 					lowering.fail(
 						self.site,
-						"this writes what a view kept in {holder} borrows, and a fact about borrowed bytes is held until they are written",
+						"this writes what a view kept in {holder} borrows, and a fact about borrowed bytes is held until they are written".into(),
 					);
 				}
 				next = loan.also;
@@ -2446,7 +2446,7 @@ impl Borrows {
 					} else if into == "a temporary" {
 						"this moves it"
 					} else {
-						"this moves it into {into}"
+						"this moves it into {into}".into()
 					},
 				);
 			}
@@ -2961,7 +2961,12 @@ impl Borrows {
 					} else {
 						"this operation"
 					};
-					self.immovable(lowering, (pin as Some), inst.at, "{taker} takes it by value");
+					self.immovable(
+						lowering,
+						(pin as Some),
+						inst.at,
+						"{taker} takes it by value".into(),
+					);
 				}
 				self.kill(
 					lowering,
@@ -3042,7 +3047,7 @@ impl Borrows {
 				lowering.unmoved(
 					self.current,
 					inst.at,
-					"two references passed to this call reach {target}, and one of them can write to it",
+					"two references passed to this call reach {target}, and one of them can write to it".into(),
 				);
 			}
 		}
@@ -3155,7 +3160,7 @@ impl Borrows {
 				.try_index(k)
 				.or_panic();
 			if self.whole(callee, k) {
-				return "{name} claims it: it may write all of what `{parameter.name}` reaches";
+				return "{name} claims it: it may write all of what `{parameter.name}` reaches".into();
 			}
 			let places = self.places(callee, k);
 			for i in 0..places.len {
@@ -3168,7 +3173,7 @@ impl Borrows {
 						parameter.name,
 						parameter.ty,
 					);
-					return "{name} claims that storage: it may write `{shown}`";
+					return "{name} claims that storage: it may write `{shown}`".into();
 				}
 			}
 			let frees = self.summaries.try_index(callee).or_panic().frees.clone();
@@ -3184,7 +3189,7 @@ impl Borrows {
 						parameter.name,
 						parameter.ty,
 					);
-					return "{name} claims that storage: it may free or reallocate `{shown}`";
+					return "{name} claims that storage: it may free or reallocate `{shown}`".into();
 				}
 			}
 		}
@@ -3243,7 +3248,7 @@ impl Borrows {
 			return "the closure called here";
 		}
 		let name = lowering.typing.name(*lowering.queue.try_index(callee).or_panic());
-		if name.len == 0 { "the closure called here" } else { "`{name}`" }
+		if name.len == 0 { "the closure called here" } else { "`{name}`".into() }
 	}
 
 	/// The first live borrow the value at `place` holds of its own storage, as the slot of that storage.
@@ -3279,7 +3284,7 @@ impl Borrows {
 
 	method& pinning(lowering: &mut Lowering, slot: usize, why: String) -> String {
 		let target = self.title(lowering, slot, false);
-		"something {target} holds borrows {target}'s own storage, so {target} cannot move, and {why}; it may still be lent as `&`, or as `&mut` to a callee whose `modifies` leaves that storage alone"
+		"something {target} holds borrows {target}'s own storage, so {target} cannot move, and {why}; it may still be lent as `&`, or as `&mut` to a callee whose `modifies` leaves that storage alone".into()
 	}
 
 	method& immovable(lowering: &mut Lowering, slot: usize, at: usize, why: String) {
@@ -4407,12 +4412,18 @@ impl Borrows {
 		} else {
 			""
 		};
-		if name.len != 0 { "`{name}`" } else if held { "this reference" } else { "a temporary" }
+		if name.len != 0 {
+			"`{name}`".into()
+		} else if held {
+			"this reference"
+		} else {
+			"a temporary"
+		}
 	}
 
 	method& why(lowering: &mut Lowering, slot: usize) -> String {
 		if slot < self.run.cast.len && self.run.cast[slot] != 0 {
-			return "; {self.title(lowering, slot, false)} was cast at {lowering.typing.evaluator.modules.sources.place(self.run.cast[slot])}, and `as` takes a value no reference points at";
+			return "; {self.title(lowering, slot, false)} was cast at {lowering.typing.evaluator.modules.sources.place(self.run.cast[slot])}, and `as` takes a value no reference points at".into();
 		}
 		let found = lowering.captures.reason(
 			*lowering.queue.try_index(self.current).or_panic(),
@@ -4424,9 +4435,9 @@ impl Borrows {
 		let name = self.title(lowering, slot, false);
 		let reason = found as Some;
 		if reason.why == Reason::LOOPED {
-			return "; {name} was made before the loop the closure at {lowering.typing.evaluator.modules.sources.place(reason.at)} is in, so the closure borrows it";
+			return "; {name} was made before the loop the closure at {lowering.typing.evaluator.modules.sources.place(reason.at)} is in, so the closure borrows it".into();
 		}
-		"; {name} is used again at {lowering.typing.evaluator.modules.sources.place(reason.at)}, so the closure borrows it"
+		"; {name} is used again at {lowering.typing.evaluator.modules.sources.place(reason.at)}, so the closure borrows it".into()
 	}
 
 	method& dangling(
@@ -4452,7 +4463,7 @@ impl Borrows {
 		let why = self.why(lowering, self.areas.all.try_index(origin).or_panic().slot);
 		lowering.fail(
 			here,
-			"{holder} refers to {target}, whose storage has been moved, dropped, reallocated or freed{why}",
+			"{holder} refers to {target}, whose storage has been moved, dropped, reallocated or freed{why}".into(),
 		);
 	}
 
@@ -4471,13 +4482,13 @@ impl Borrows {
 		if slot == usize::MAX {
 			lowering.fail(
 				at,
-				"this returns a reference to {target}, which does not outlive the call{why}",
+				"this returns a reference to {target}, which does not outlive the call{why}".into(),
 			);
 		}
 		let holder = self.title(lowering, slot, true);
 		lowering.fail(
 			at,
-			"a reference to {target} is stored through {holder}, but {target} does not outlive the call{why}",
+			"a reference to {target} is stored through {holder}, but {target} does not outlive the call{why}".into(),
 		);
 	}
 
@@ -4498,7 +4509,7 @@ impl Borrows {
 		let why = self.why(lowering, self.areas.all.try_index(loan.origin).or_panic().slot);
 		lowering.fail(
 			at,
-			"{holder} still holds a reference to {target}, whose storage has been moved, dropped, reallocated or freed{why}",
+			"{holder} still holds a reference to {target}, whose storage has been moved, dropped, reallocated or freed{why}".into(),
 		);
 	}
 }

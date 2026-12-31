@@ -250,7 +250,7 @@ impl Server {
 		if id is None {
 			return;
 		}
-		let wanted = "{id as Some}";
+		let wanted: String = "{*(id as Some)}".into();
 		let asking = self.asking.take();
 		while asking.len != 0 {
 			let message = asking.remove(0);
@@ -263,7 +263,7 @@ impl Server {
 		let answers = self.waits.answers.take();
 		while answers.futures.len != 0 {
 			let answering = answers.futures.remove(0);
-			if "{answering.id}" == wanted {
+			if "{answering.id}".into() == wanted {
 				answering.draining.stop();
 				refuse(id as Some);
 			} else {
@@ -292,14 +292,14 @@ impl Server {
 	mut method& synchronized(name: str, message: &Value) -> bool {
 		if name == "textDocument/didOpen" {
 			let path = document_path(message);
-			self.documents.put(path, "{text_at(message, "params.textDocument.text")}");
+			self.documents.put(path, "{text_at(message, "params.textDocument.text")}".into());
 			self.schedule(path, 0);
 		} else if name == "textDocument/didChange" {
 			let path = document_path(message);
 			let changes = at(message, "params.contentChanges");
 			let change = if changes is Some { (changes as Some).at(0) } else { changes };
 			let text = if change is Some { text_at((change as Some), "text") } else { "" };
-			self.documents.put(path, "{text}");
+			self.documents.put(path, "{text}".into());
 			self.schedule(path, DEBOUNCE);
 		} else if name == "textDocument/didClose" {
 			self.documents.close(document_path(message));
@@ -604,7 +604,7 @@ impl Server {
 	mut method& refresh() {
 		for i in 0..self.refreshes.len {
 			self.asked += 1;
-			let id = "refresh-{self.asked}";
+			let id: String = "refresh-{self.asked}".into();
 			send(
 				Ask {
 					jsonrpc: JSONRPC,
@@ -657,7 +657,7 @@ impl Server {
 		let ending = if distinct.len == 0 {
 			"verified"
 		} else {
-			"{distinct.len} errors".leak().as_str()
+			String::from("{distinct.len} errors").leak().as_str()
 		};
 		progressed(Stepped { kind: "end", message: ending }.serialize());
 	}
@@ -733,7 +733,7 @@ impl Server {
 				among.push_str(verdict.root.title().as_str());
 			}
 		}
-		if refuted { "\nonly in {among}" } else { "" }
+		if refuted { "\nonly in {among}".into() } else { "" }
 	}
 }
 
@@ -784,5 +784,5 @@ fn refuse(id: &Value) {
 /// The id of the request `message` as JSON writes it; empty when it has none.
 fn spelled_id(message: &Value) -> String {
 	let id = at(message, "id");
-	if id is None { "" } else { "{id as Some}" }
+	if id is None { "" } else { "{*(id as Some)}".into() }
 }

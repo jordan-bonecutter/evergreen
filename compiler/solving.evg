@@ -845,15 +845,11 @@ impl Solving {
 		if found.kind == LIST || found.kind == REPEAT {
 			return self.list(typing, found, expected);
 		}
-		if found.kind == FORMAT {
-			let pieces = Items::of(&found).items;
-			for i in 0..typing.evaluator.tree.count(pieces) {
-				let piece = typing.evaluator.tree.item(pieces, i);
-				if typing.evaluator.tree.nodes.try_index(piece).or_panic().kind != PIECE {
-					self.expr(typing, piece, Self::any());
-				}
+		if found.kind == FORMATTED {
+			if self.ideal(typing, Formatted::of(&found).literal) is Some {
+				return Self::solved(typing.known.text);
 			}
-			return Self::solved(typing.known.string);
+			return self.expr(typing, Formatted::of(&found).written, expected);
 		}
 		if found.kind == BORROW {
 			return self.borrow(typing, Borrow::of(&found), expected, typing.evaluator.at(node));
@@ -1015,6 +1011,12 @@ impl Solving {
 		at: usize,
 	) -> Option<Typed> {
 		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if target.kind == CALL
+			&& typing.evaluator.tree.nodes.try_index(Call::of(&target).callee).or_panic().kind
+				== FIELD
+		{
+			return Self::unsolved();
+		}
 		if target.kind != FIELD {
 			return if self.mentions(typing, call.callee) {
 				self.via_local(typing, call, expected, at)
@@ -1845,9 +1847,6 @@ impl Solving {
 		if want == 0 {
 			want = typing.listed_array(annotation, value, scope, generics);
 		}
-		if want == 0 && typing.evaluator.tree.nodes.try_index(value).or_panic().kind == FORMAT {
-			return Option::None();
-		}
 		*wants.try_index(index).or_panic() = want;
 		let found = self.expr(typing, value, type_named(want))?.ty.into_usize();
 		let given = if want == 0 || typing.lendable(found, want) { found } else { want };
@@ -2140,15 +2139,7 @@ impl Solving {
 		}
 		let condition = self.expr(typing, branch.condition, type_named(typing.known.boolean));
 		let before = self.held.clone();
-		let then = self.expr(
-			typing,
-			branch.then,
-			if expected is None && typing.formats(branch.otherwise) {
-				type_named(typing.known.string)
-			} else {
-				expected
-			},
-		);
+		let then = self.expr(typing, branch.then, expected);
 		let ours = replace(Vec<Option<Typed>>)(&mut self.held, before);
 		if branch.otherwise == 0 {
 			self.join(&ours);
@@ -2271,7 +2262,19 @@ impl Solving {
 		if binding.annotation != 0 {
 			annotation = type_named(typing.evaluator.value_type(binding.annotation, self.scope));
 		}
+		let opened = Self::raw(annotation);
+		let open = typing.evaluator.opened.get(&opened);
+		if open is Some {
+			annotation = if *(open as Some) == 0 {
+				Self::any()
+			} else {
+				type_named(*(open as Some))
+			};
+		}
 		let value = self.expr(typing, binding.value, annotation);
+		if open is Some && annotation is None && value is Some {
+			typing.evaluator.opened.insert(opened, (value as Some).ty.into_usize());
+		}
 		let ty = Self::raw(if annotation is None { Self::type_of(value) } else { annotation });
 		let fore = if typing.evaluator.heads.len != 0 && !self.holds(binding.name) {
 			typing.evaluator.peeked(binding.name)
@@ -2281,6 +2284,9 @@ impl Solving {
 		typing.renewed(binding.name, node);
 		if ty != 0 && !self.adrift {
 			ty = typing.bound_as(ty, binding.name, fore, typing.evaluator.at(node));
+		}
+		if binding.annotation != 0 && ty != 0 && !self.adrift {
+			typing.size(ty, typing.evaluator.at(binding.value));
 		}
 		self.give(binding.name, self.bound(typing, ty));
 		if Self::is_never(typing, value) {

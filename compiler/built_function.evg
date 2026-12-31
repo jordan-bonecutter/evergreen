@@ -36,7 +36,7 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 	let named = Vec<usize>::new();
 	let count = evaluator.types.all.try_index(shape).or_panic().count - 1;
 	for i in 0..count {
-		let name = "p{i}".leak().as_str();
+		let name = String::from("p{i}").leak().as_str();
 		let ty = evaluator.types.taken(shape, i);
 		named.push(evaluator.tree.bound(name, evaluator.tree.known(ty, at), at));
 	}
@@ -46,7 +46,17 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 	let total = evaluator.store.len(steps as List);
 	for k in 0..total {
 		let step = evaluator.store.item(steps as List, k);
-		let made = former(evaluator, step, "{k}", count, held, &mut locals, returned, site, at);
+		let made = former(
+			evaluator,
+			step,
+			"{k}".into(),
+			count,
+			held,
+			&mut locals,
+			returned,
+			site,
+			at,
+		);
 		if made is None {
 			return Value::Unit();
 		}
@@ -100,7 +110,7 @@ fn former(
 /// The name the local `name` of the code built in the scope `held` has in the tree, which no source
 /// can spell and no other built code has.
 fn local_name(name: str, held: usize) -> String {
-	"~local~{held}~{name}"
+	"~local~{held}~{name}".into()
 }
 
 /// What an argument that reads the local `name` stands for, when a step has bound it.
@@ -165,7 +175,17 @@ fn body(
 	let statements = Vec<usize>::new();
 	for i in 0..evaluator.store.len(steps) {
 		let step = evaluator.store.item(steps, i);
-		let made = former(evaluator, step, "{k}{i}", count, held, locals, returned, site, site)?;
+		let made = former(
+			evaluator,
+			step,
+			"{k}{i}".into(),
+			count,
+			held,
+			locals,
+			returned,
+			site,
+			site,
+		)?;
 		statements.push(made);
 	}
 	let tail: usize = NONE;
@@ -208,7 +228,7 @@ fn spliced(
 	if written && evaluator.tree.count(splice.names) != evaluator.tree.count(kind.holes) {
 		evaluator.error(
 			evaluator.at(splice.node),
-			"this block names {evaluator.tree.count(splice.names)} inputs, and it is given {evaluator.tree.count(kind.holes)}",
+			"this block names {evaluator.tree.count(splice.names)} inputs, and it is given {evaluator.tree.count(kind.holes)}".into(),
 		);
 		return Option::None();
 	}
@@ -221,7 +241,7 @@ fn spliced(
 	if wanted != values.len || evaluator.tree.count(kind.holes) != wanted {
 		evaluator.error(
 			site,
-			"a `codeblock` with {evaluator.tree.count(kind.holes)} holes is filled by {values.len} arguments",
+			"a `codeblock` with {evaluator.tree.count(kind.holes)} holes is filled by {values.len} arguments".into(),
 		);
 		return Option::None();
 	}
@@ -309,7 +329,7 @@ fn deferred_code(
 	if evaluator.tree.count(holes) != 1 || evaluator.tree.count(named) != 1 {
 		evaluator.error(
 			evaluator.at(written.node),
-			"this block names {evaluator.tree.count(named)} inputs, and it is given {evaluator.tree.count(holes)}",
+			"this block names {evaluator.tree.count(named)} inputs, and it is given {evaluator.tree.count(holes)}".into(),
 		);
 		return Option::None();
 	}
@@ -375,7 +395,7 @@ fn expression(
 	if !(step is Struct) {
 		evaluator.error(
 			site,
-			"a built function's step is a `Step`, found `{evaluator.shown(step)}`",
+			"a built function's step is a `Step`, found `{evaluator.shown(step)}`".into(),
 		);
 		return Option::None();
 	}
@@ -405,7 +425,7 @@ fn expression(
 			count,
 			held,
 			locals,
-			"~value{k}~{i}",
+			"~value{k}~{i}".into(),
 			returned,
 			site,
 			at,
@@ -459,7 +479,7 @@ fn expression(
 		if shape != values.len || !made.is_type() {
 			evaluator.error(
 				site,
-				"a `construct` step names {shape} fields and gives {values.len} values",
+				"a `construct` step names {shape} fields and gives {values.len} values".into(),
 			);
 			return Option::None();
 		}
@@ -488,11 +508,11 @@ fn expression(
 	if called is None {
 		evaluator.error(
 			site,
-			"a built function's call needs a function, found `{evaluator.shown(callee)}`",
+			"a built function's call needs a function, found `{evaluator.shown(callee)}`".into(),
 		);
 		return Option::None();
 	}
-	let name = "~call{k}".leak().as_str();
+	let name = String::from("~call{k}").leak().as_str();
 	evaluator.scopes.bind(held, name, called as Some);
 	let bindings = Vec<usize>::new();
 	for i in 0..values.len {
@@ -565,7 +585,7 @@ fn matched(
 			let made = former(
 				evaluator,
 				inner,
-				"{k}~{a}~{j}",
+				"{*k}~{a}~{j}".into(),
 				count,
 				held,
 				locals,
@@ -585,7 +605,7 @@ fn matched(
 		if returned == EXPANDED && returns is Boolean && returns.truth() {
 			evaluator.error(
 				site,
-				"the built `match` arm for `{name}` returns, and expanded code is no function of its own to return from",
+				"the built `match` arm for `{name}` returns, and expanded code is no function of its own to return from".into(),
 			);
 			return Option::None();
 		}
@@ -600,7 +620,7 @@ fn matched(
 			if last is None {
 				evaluator.error(
 					site,
-					"the built `match` arm for `{name}` returns, so it needs a step whose value it returns",
+					"the built `match` arm for `{name}` returns, so it needs a step whose value it returns".into(),
 				);
 				return Option::None();
 			}
@@ -656,7 +676,7 @@ fn returns_as(
 	}
 	evaluator.error(
 		site,
-		"the built `match` arm for `{variant}` returns what its last step gives, a `{evaluator.types.show(signature.result)}`, from a function that gives a `{evaluator.types.show(returned)}`",
+		"the built `match` arm for `{variant}` returns what its last step gives, a `{evaluator.types.show(signature.result)}`, from a function that gives a `{evaluator.types.show(returned)}`".into(),
 	);
 	false
 }
@@ -686,7 +706,7 @@ fn lent_once(evaluator: &mut Evaluator, arguments: usize, site: usize) -> bool {
 				{
 					evaluator.error(
 						site,
-						"a built call lends the field `{field}` of parameter {index.number().low} as `&mut` and passes it again: a field lent as `&mut` goes to one argument of a call",
+						"a built call lends the field `{field}` of parameter {index.number().low} as `&mut` and passes it again: a field lent as `&mut` goes to one argument of a call".into(),
 					);
 					return false;
 				}
@@ -726,7 +746,7 @@ fn argued(
 	if !(given is Struct) {
 		evaluator.error(
 			site,
-			"a built function's argument is an `Argument`, found `{evaluator.shown(given)}`",
+			"a built function's argument is an `Argument`, found `{evaluator.shown(given)}`".into(),
 		);
 		return Option::None();
 	}
@@ -798,7 +818,7 @@ fn argued(
 		if bound is None {
 			evaluator.error(
 				site,
-				"a built function's argument reads the local `{field}`, which no step before it binds: give that step `.bind(\"{field}\", ..)` first",
+				"a built function's argument reads the local `{field}`, which no step before it binds: give that step `.bind(\"{field}\", ..)` first".into(),
 			);
 			return Option::None();
 		}
@@ -818,11 +838,11 @@ fn argued(
 	if parameter >= count {
 		evaluator.error(
 			site,
-			"a built function of {count} parameters has no parameter {parameter}",
+			"a built function of {count} parameters has no parameter {parameter}".into(),
 		);
 		return Option::None();
 	}
-	let named = evaluator.tree.named("p{parameter}".leak().as_str(), at);
+	let named = evaluator.tree.named(String::from("p{parameter}").leak().as_str(), at);
 	if kind == 0 {
 		return Option::Some(named);
 	}

@@ -137,7 +137,7 @@ impl Completion {
 			return;
 		}
 		let documentation = String::new();
-		documentation.push_str("```evergreen\n{signature}\n```\n".as_str());
+		documentation.push_str(String::from("```evergreen\n{signature}\n```\n").as_str());
 		for i in 0..doc.len {
 			documentation.push(if doc[i] == 0x1f { '\n' } else { doc[i] });
 		}
@@ -149,7 +149,7 @@ impl Completion {
 		};
 		let kind: usize = if method { METHOD_ITEM } else { FIELD_ITEM };
 		let shown = completion_item(name, kind, signature)
-			.field("sortText", Data::Text("{index + 10000}"))
+			.field("sortText", Data::Text("{index + 10000}".into()))
 			.field("documentation", markdown(documentation.as_str()).serialize());
 		if method && self.snippets {
 			shown = with_snippet(shown, call.as_str());
@@ -214,7 +214,7 @@ impl Completion {
 						.or("");
 					self.items.push(
 						completion_item(name, FIELD_ITEM, detail)
-							.field("insertText", Data::Text("{name}: "))
+							.field("insertText", Data::Text("{name}: ".into()))
 							.field("sortText", Data::Text("0"))
 					);
 				}
@@ -265,7 +265,11 @@ impl Completion {
 				let wanted = word.len != 0
 					&& word.starts_with(self.prefix)
 					&& !self.seen.contains(&word);
-				let path = if wanted { "{module}::{word}".leak().as_str() } else { "" };
+				let path = if wanted {
+					String::from("{module}::{word}").leak().as_str()
+				} else {
+					""
+				};
 				if wanted && !offered.contains(&path) {
 					offered.insert(path, true);
 					self.add_import(word, module);
@@ -278,7 +282,7 @@ impl Completion {
 		if module.len == 0 {
 			return;
 		}
-		let line = "use {module}::{name};\n";
+		let line: String = "use {module}::{name};\n".into();
 		let at = import_offset(self.finder.live, line.as_str());
 		if at == 0 && !self.finder.live.starts_with("use ") {
 			line.push('\n');
@@ -290,11 +294,14 @@ impl Completion {
 		}
 		self.items.push(
 			Data::record()
-				.field("label", Data::Text("{name}"))
+				.field("label", Data::Text("{name}".into()))
 				.field("kind", number(STRUCT_ITEM))
-				.field("labelDetails", Data::record().field("description", Data::Text("{module}")))
-				.field("detail", Data::Text("use {module}::{name}"))
-				.field("sortText", Data::Text("1{segments}{name}"))
+				.field(
+					"labelDetails",
+					Data::record().field("description", Data::Text("{module}".into())),
+				)
+				.field("detail", Data::Text("use {module}::{name}".into()))
+				.field("sortText", Data::Text("1{segments}{name}".into()))
 				.field("additionalTextEdits", Data::Sequence(Vec<Data>::filled(inserted, 1)))
 		);
 	}
@@ -442,10 +449,10 @@ impl Completion {
 				String::new()
 			};
 			let shown = completion_item(name, kind, detail)
-				.field("sortText", Data::Text("0{name}"))
+				.field("sortText", Data::Text("0{name}".into()))
 				.field(
 					"documentation",
-					markdown("```evergreen\n{declared}\n```".as_str()).serialize(),
+					markdown(String::from("```evergreen\n{declared}\n```").as_str()).serialize(),
 				);
 			if insert.len() != 0 {
 				shown = with_snippet(shown, insert.as_str());
@@ -467,7 +474,7 @@ impl Completion {
 			if parameter != "self" {
 				number += 1;
 				shown.push_str(if number == 1 { "" } else { ", " });
-				shown.push_str("$\{{number}:{parameter}\}".as_str());
+				shown.push_str(String::from("$\{{number}:{parameter}\}").as_str());
 			}
 		}
 		shown.push_str(")$0");
@@ -494,7 +501,7 @@ impl Completion {
 
 	mut method& push(name: str, kind: usize, detail: str) {
 		self.items.push(
-			completion_item(name, kind, detail).field("sortText", Data::Text("0{name}"))
+			completion_item(name, kind, detail).field("sortText", Data::Text("0{name}".into()))
 		);
 	}
 }
@@ -505,14 +512,14 @@ impl Completion {
 /// `derive` cannot say.
 fn completion_item(name: str, kind: usize, detail: str) -> Data ensures result is Struct {
 	Data::record()
-		.field("label", Data::Text("{name}"))
+		.field("label", Data::Text("{name}".into()))
 		.field("kind", number(kind))
-		.field("detail", Data::Text("{detail}"))
+		.field("detail", Data::Text("{detail}".into()))
 }
 
 /// `item` inserting the snippet `call` in place of its bare name.
 fn with_snippet(item: Data, call: str) -> Data where item is Struct {
-	item.field("insertText", Data::Text("{call}")).field("insertTextFormat", number(2))
+	item.field("insertText", Data::Text("{call}".into())).field("insertTextFormat", number(2))
 }
 
 fn use_kind(name: str, segments: usize) -> usize {
@@ -560,7 +567,7 @@ fn snippet_of(name: str, signature: str) -> String {
 			number += 1;
 			let parameter = signature.try_slice(start, i).or_panic().trim();
 			shown.push_str(if number == 1 { "" } else { ", " });
-			shown.push_str("$\{{number}:{parameter}\}".as_str());
+			shown.push_str(String::from("$\{{number}:{parameter}\}").as_str());
 			naming = false;
 		} else if byte == ',' && depth == 0 {
 			start = i + 1;

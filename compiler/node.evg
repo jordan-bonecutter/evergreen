@@ -49,6 +49,11 @@ const ATTACH = 44;
 const FN_POINTER = 45;
 const CODEBLOCK = 46;
 const HOLED = 47;
+const FORMATTED = 48;
+
+/// One of the roots every program has, `std` or `core`, named by code the compiler wrote: it is
+/// that root whatever the program itself calls `std`.
+const ROOT = 49;
 
 /// What the parser spells the kind `name` of an ideal fn's parameter as, so the word stays free to
 /// name anything else.
@@ -88,6 +93,8 @@ impl Cast { const of = holder(Self, CAST); }
 type Literal = struct { ty: usize; fields: usize; };
 impl Literal { const of = holder(Self, LITERAL); }
 type Repeat = struct { value: usize; count: usize; };
+type Formatted = struct { literal: usize; written: usize; };
+impl Formatted { const of = holder(Self, FORMATTED); }
 impl Repeat { const of = holder(Self, REPEAT); }
 type If = struct { condition: usize; then: usize; otherwise: usize; };
 impl If { const of = holder(Self, IF); }
@@ -146,7 +153,9 @@ impl Text {
 }
 
 impl Marker {
-	fn of(node: &Node) -> Self where node.kind == MARKER || node.kind == IDEAL {
+	fn of(node: &Node) -> Self
+		where node.kind == MARKER || node.kind == IDEAL || node.kind == ROOT
+	{
 		node.payload as Self
 	}
 }
@@ -200,6 +209,7 @@ type Payload = Number
 	| Cast
 	| Literal
 	| Repeat
+	| Formatted
 	| If
 	| Block
 	| Body
@@ -246,6 +256,7 @@ type Node = struct {
 	fact cast = self.kind == CAST <=> typeof(self.payload) == Cast;
 	fact literal = self.kind == LITERAL <=> typeof(self.payload) == Literal;
 	fact repeat = self.kind == REPEAT <=> typeof(self.payload) == Repeat;
+	fact formatted = self.kind == FORMATTED <=> typeof(self.payload) == Formatted;
 	fact if = self.kind == IF <=> typeof(self.payload) == If;
 	fact block = self.kind == BLOCK <=> typeof(self.payload) == Block;
 	fact body = self.kind == STRUCT <=> typeof(self.payload) == Body;
@@ -269,7 +280,8 @@ type Node = struct {
 	fact unpack = self.kind == UNPACK <=> typeof(self.payload) == Unpack;
 	fact known = self.kind == KNOWN <=> typeof(self.payload) == Known;
 	fact bounded = self.kind == BOUND <=> typeof(self.payload) == Bounded;
-	fact marker = self.kind == MARKER || self.kind == IDEAL <=> typeof(self.payload) == Marker;
+	fact marker = self.kind == MARKER || self.kind == IDEAL || self.kind == ROOT
+		<=> typeof(self.payload) == Marker;
 	fact empty = self.kind == NONE
 		|| self.kind == UNIT
 		|| self.kind == BREAK

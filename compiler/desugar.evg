@@ -16,6 +16,15 @@ fn desugar(tree: &mut Tree, first: usize) {
 			let node = pending.pop().or_panic();
 			tree.parts(node, &mut pending);
 			let found = *tree.nodes.try_index(node).or_panic();
+			if found.kind == FORMAT {
+				let literal = tree.add(found);
+				let written = spelled_out(tree, Items::of(&found).items, found.at);
+				*tree.nodes.try_index(node).or_panic() = Node {
+					kind: FORMATTED,
+					at: found.at,
+					payload: Formatted { literal: literal, written: written },
+				};
+			}
 			if found.kind == UNARY && Unary::of(&found).operator == TRY {
 				tree.tried.push(found.at);
 				let written = tried(tree, Unary::of(&found).operand, found.at);
@@ -38,11 +47,12 @@ fn tried(tree: &mut Tree, operand: usize, at: usize) -> Node {
 	let hold = tree.holding("?", operand, at);
 	let failure = Vec<usize>::new();
 	failure.push(tree.bound("", tree.cast(tree.named("?", at), tree.named("Err", at), at), at));
-	let fail = tree.named("std", at);
-	let path: array(str, 4) = ["ops", "try", "Try", "fail"];
-	for i in 0..4 {
-		fail = tree.add(Node { kind: PATH, at: at, payload: Access { base: fail, name: path[i] } });
-	}
+	let path = Vec<str>::new();
+	path.push("ops");
+	path.push("try");
+	path.push("Try");
+	path.push("fail");
+	let fail = tree.library(&path, at);
 	let leave = Vec<usize>::new();
 	let made = tree.add(Node {
 		kind: CALL,
@@ -70,4 +80,55 @@ fn tried(tree: &mut Tree, operand: usize, at: usize) -> Node {
 			tail: tree.cast(tree.named("?", at), tree.named("Ok", at), at),
 		},
 	}
+}
+
+/// `"at {x}, {y}"` written out: nothing, and then each piece in turn, a text by `said` and a
+/// hole by `hole`, which borrows what is in it.
+///
+///     said(hole(said(hole(said(Blank {}, "at "), &x), ", "), &y), "")
+fn spelled_out(tree: &mut Tree, pieces: usize, at: usize) -> usize {
+	let none = tree.list(&Vec<usize>::new());
+	let made = tree.add(Node {
+		kind: LITERAL,
+		at: at,
+		payload: Literal { ty: builder_item(tree, "Blank", at), fields: none },
+	});
+	for i in 0..tree.count(pieces) {
+		let piece = tree.item(pieces, i);
+		let found = *tree.nodes.try_index(piece).or_panic();
+		if found.kind == PIECE && Text::of(&found).bytes.len == 0 {
+			continue;
+		}
+		let arguments = Vec<usize>::new();
+		arguments.push(tree.bound("", made, found.at));
+		let callee = if found.kind == PIECE {
+			let text = tree.add(Node {
+				kind: TEXT,
+				at: found.at,
+				payload: Text { bytes: Text::of(&found).bytes },
+			});
+			arguments.push(tree.bound("", text, found.at));
+			builder_item(tree, "said", found.at)
+		} else {
+			tree.holes.push(found.at);
+			arguments.push(tree.bound("", tree.lent(piece, false, found.at), found.at));
+			builder_item(tree, "hole", found.at)
+		};
+		let list = tree.list(&arguments);
+		made = tree.add(Node {
+			kind: CALL,
+			at: found.at,
+			payload: Call { callee: callee, arguments: list },
+		});
+	}
+	made
+}
+
+/// `std::fmt::string_builder::name`.
+fn builder_item(tree: &mut Tree, name: str, at: usize) -> usize {
+	let path = Vec<str>::new();
+	path.push("fmt");
+	path.push("string_builder");
+	path.push(name);
+	tree.library(&path, at)
 }

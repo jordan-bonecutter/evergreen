@@ -1,13 +1,73 @@
 use std::ops::into::Into;
 
-type StringBuilder<F: CallOnce<&mut String, ()>> = struct {
-	write: F;
+/// Text in pieces that are yet to be written: what `"at {x}, {y}"` is. It writes itself into a
+/// `String` it is given, and is made a `String` of its own only by `into()`.
+trait StringBuilder {
+	/// Appends every piece, in order, to `to`.
+	method& write(to: &mut String);
+}
+
+/// No pieces: where every format string starts.
+type Blank = struct {};
+
+/// The pieces of `before` and then `text`.
+type Said<P: StringBuilder> = struct {
+	before: P;
+	text: str;
 };
 
-impl<F> Into<String> for StringBuilder<F> {
+/// The pieces of `before` and then the value `value` points at, written by its `impl Format`.
+type Held<P: StringBuilder, T: Format> = struct {
+	before: P;
+	value: &const T;
+};
+
+impl StringBuilder for Blank {
+	method& write(to: &mut String) {}
+}
+
+impl<P> StringBuilder for Said<P> {
+	method& write(to: &mut String) {
+		self.before.write(to);
+		to.push_str(self.text);
+	}
+}
+
+impl<P, T> StringBuilder for Held<P, T> {
+	method& write(to: &mut String) {
+		self.before.write(to);
+		self.value.format(to);
+	}
+}
+
+impl Into<String> for Blank {
+	method into() -> String {
+		String::new()
+	}
+}
+
+impl<P> Into<String> for Said<P> {
 	method into() -> String {
 		let text = String::new();
-		self.write.call(&mut text);
+		self.write(&mut text);
 		text
 	}
+}
+
+impl<P, T> Into<String> for Held<P, T> {
+	method into() -> String {
+		let text = String::new();
+		self.write(&mut text);
+		text
+	}
+}
+
+/// `before` and then the text `text`.
+fn said<P: StringBuilder>(before: P, text: str) -> Said<P> {
+	Said<P> { before: before, text: text }
+}
+
+/// `before` and then what `value` is written as.
+fn hole<P: StringBuilder, T: Format>(before: P, value: &const T) -> Held<P, T> {
+	Held<P, T> { before: before, value: value }
 }

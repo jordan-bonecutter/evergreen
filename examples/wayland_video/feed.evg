@@ -49,9 +49,9 @@ type Feed = struct {
 fn ranged(link: str, from: usize, to: Option<usize>, roots: Rc<Roots>) -> Fetch {
 	let headers = Headers::new();
 	if to is Some {
-		headers.add("Range", "bytes={from}-{(to as Some) - 1}".as_str());
+		headers.add("Range", String::from("bytes={from}-{(to as Some) - 1}").as_str());
 	} else {
-		headers.add("Range", "bytes={from}-".as_str());
+		headers.add("Range", String::from("bytes={from}-").as_str());
 	}
 	fetch(link, headers, roots).limits(Limits { head: 1 << 20, body: 1 << 31 })
 }
@@ -95,9 +95,9 @@ impl Feed {
 	fn start(link: str, roots: Rc<Roots>, path: String) -> Result<Feed, String> {
 		let made = Epoll::new();
 		if made is Err {
-			return Result::Err("epoll: {made as Err}");
+			return Result::Err("epoll: {made as Err}".into());
 		}
-		let part = read_file("{path}.part".as_str()).or(String::new());
+		let part = read_file(String::from("{path}.part").as_str()).or(String::new());
 		let feed = Feed {
 			link: link.into(),
 			roots: roots,
@@ -124,7 +124,7 @@ impl Feed {
 	fn whole(movie: String) -> Result<Feed, String> {
 		let made = Epoll::new();
 		if made is Err {
-			return Result::Err("epoll: {made as Err}");
+			return Result::Err("epoll: {made as Err}".into());
 		}
 		let size = movie.len();
 		Result::Ok(Feed {
@@ -225,7 +225,7 @@ impl Feed {
 		let kept = bytes.slice(0, bytes.len.min(room));
 		self.movie.push_str(kept);
 		if self.path.len() > 0 {
-			append_file("{self.path}.part".as_str(), kept);
+			append_file(String::from("{self.path}.part").as_str(), kept);
 		}
 	}
 
@@ -236,12 +236,14 @@ impl Feed {
 
 	mut method& answered(answer: Result<Response, TransferError>) {
 		if answer is Err {
-			self.fail("{self.link}: {answer as Err}");
+			self.fail("{self.link}: {answer as Err}".into());
 			return;
 		}
 		let response = answer as Ok;
 		if response.status != 206 {
-			self.fail("{self.link}: the server answered {response.status} to a range request");
+			self.fail(
+				"{self.link}: the server answered {response.status} to a range request".into()
+			);
 			return;
 		}
 		match self.step {
@@ -270,7 +272,7 @@ impl Feed {
 		if self.zipped {
 			let found = entry(response.body.as_str());
 			if found is Err {
-				self.fail("{self.link}: {found as Err}");
+				self.fail("{self.link}: {found as Err}".into());
 				return;
 			}
 			let (start, size) = found as Ok;
@@ -283,7 +285,7 @@ impl Feed {
 		self.head = body.slice(self.entry.min(body.len), body.len).into();
 		if self.movie.len() > self.size {
 			self.movie = String::new();
-			remove("{self.path}.part".as_str());
+			remove(String::from("{self.path}.part").as_str());
 		}
 		let wanted = index(self.head.as_str(), self.size);
 		if wanted is Err {
@@ -320,7 +322,7 @@ impl Feed {
 			return;
 		}
 		if self.path.len() > 0 && !is_file(self.path.as_str()) {
-			rename("{self.path}.part".as_str(), self.path.as_str());
+			rename(String::from("{self.path}.part").as_str(), self.path.as_str());
 		}
 	}
 }
