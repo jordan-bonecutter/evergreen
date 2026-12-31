@@ -44,6 +44,7 @@ type Typing = struct {
 	meta: usize;
 	raw: usize;
 	relays: HashMap(usize, usize);
+	closures: HashMap(u64, usize);
 	dependent: Notes;
 	inferred: HashMap(FunctionId, Option<TypeId>);
 	solving: Vec<FunctionId>;
@@ -57,6 +58,7 @@ impl Typing {
 			ownership: Ownership::new(),
 			aliased: HashMap(u64, bool)::new(),
 			relays: HashMap(usize, usize)::new(),
+			closures: HashMap(u64, usize)::new(),
 			dependent: Notes::new(),
 			inferred: HashMap(FunctionId, Option<TypeId>)::new(),
 			solving: Vec<FunctionId>::new(),
@@ -2463,6 +2465,67 @@ impl Typing {
 	method& is_run(ty: usize) -> bool {
 		self.kind(ty) == TypeInfo::ARRAY_HEAD
 			|| (self.pointee(ty) != 0 && self.kind(self.pointee(ty)) == TypeInfo::ARRAY_HEAD)
+	}
+
+	/// The type of the closure the anonymous function at `node` makes in `scope`, whose
+	/// declaration is `written`, holding what it `caught` of the locals around it: a struct of a
+	/// field for each, by its name, and one member `call`, the function with the closure before
+	/// its own parameters. `call` takes the closure itself when it moves something caught out,
+	/// and a reference to it otherwise. Made once for a function in a scope, by whoever asks
+	/// first.
+	mut method& closure(
+		node: usize,
+		written: usize,
+		caught: &Vec<Capture>,
+		scope: usize,
+		at: usize,
+	) -> usize {
+		let key = (node.into_u64() << 32) | scope.into_u64();
+		let known = self.closures.get(&key);
+		if known is Some {
+			return *(known as Some);
+		}
+		let declaration = *self.evaluator.tree.declarations.try_index(written).or_panic();
+		let fields = Vec<usize>::new();
+		let once = false;
+		for i in 0..caught.len {
+			let capture = *(caught.try_index(i) as Some);
+			once = once || capture.need == Capture::MOVES;
+			let held = self.evaluator.tree.known(self.holding(capture), at);
+			fields.push(self.evaluator.tree.bound(capture.name, held, at));
+		}
+		let own = self.evaluator.tree.named("Self", at);
+		let parameters = Vec<usize>::new();
+		parameters.push(
+			self.evaluator.tree.bound(
+				"closure",
+				if once { own } else { self.evaluator.tree.lent(own, true, at) },
+				at,
+			)
+		);
+		for i in 0..self.evaluator.tree.count(declaration.parameters) {
+			parameters.push(self.evaluator.tree.item(declaration.parameters, i));
+		}
+		declaration.name = "call";
+		declaration.captures = false;
+		declaration.parameters = self.evaluator.tree.list(&parameters);
+		let items = Vec<usize>::new();
+		let made = self.evaluator.tree.declare(declaration);
+		items.push(
+			self.evaluator.tree.add(Node {
+				kind: FUNCTION,
+				at: at,
+				payload: Function { declaration: made },
+			})
+		);
+		let body = self.evaluator.tree.list(&fields);
+		let members = self.evaluator.tree.list(&items);
+		let ty = self.evaluator.nominal(TypeInfo::STRUCT, body, members, scope);
+		self.evaluator.types.all.try_index(ty).or_panic().name = "fn";
+		let call = self.evaluator.method_named(ty, "call", at).or_panic();
+		self.evaluator.named.insert(ty, call);
+		self.closures.insert(key, ty);
+		ty
 	}
 
 	mut method& holding(capture: Capture) -> usize {

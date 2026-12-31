@@ -9174,61 +9174,31 @@ impl Lowering {
 		if !self.catches(function.declaration) {
 			self.fail(at, "this exists only at compile time");
 		}
-		let declaration = *self.typing.evaluator.tree.declarations
-			.try_index(function.declaration)
-			.or_panic();
 		let start = self.captures.held.len;
-		let fields = Vec<usize>::new();
 		let given = Vec<usize>::new();
-		let once = false;
 		for i in 0..self.captures.caught.len {
 			let capture = *(self.captures.caught.try_index(i) as Some);
 			let plain = !self.typing.owning(capture.ty) && !self.typing.writes(capture.ty);
 			capture.borrowed = capture.need != Capture::MOVES
 				&& (!plain || capture.need == Capture::WRITES)
 				&& self.reused(capture, node, at);
-			once = once || capture.need == Capture::MOVES;
-			let held = self.typing.holding(capture);
+			*(self.captures.caught.try_index(i) as Some) = capture;
 			let name = self.typing.evaluator.tree.named(capture.name, at);
 			let value = name;
 			if capture.borrowed {
 				value = self.typing.evaluator.tree.lent(name, capture.need == Capture::WRITES, at);
 			}
-			let known = self.typing.evaluator.tree.known(held, at);
-			fields.push(self.typing.evaluator.tree.bound(capture.name, known, at));
 			given.push(self.typing.evaluator.tree.bound(capture.name, value, at));
 			self.captures.held.push(capture);
 		}
-		let own = self.typing.evaluator.tree.named("Self", at);
-		let parameters = Vec<usize>::new();
-		parameters.push(
-			self.typing.evaluator.tree.bound(
-				"closure",
-				if once { own } else { self.typing.evaluator.tree.lent(own, true, at) },
-				at,
-			)
+		let ty = self.typing.closure(
+			node,
+			function.declaration,
+			&self.captures.caught,
+			self.draft.scope,
+			at,
 		);
-		for i in 0..self.typing.evaluator.tree.count(declaration.parameters) {
-			parameters.push(self.typing.evaluator.tree.item(declaration.parameters, i));
-		}
-		declaration.name = "call";
-		declaration.captures = false;
-		declaration.parameters = self.typing.evaluator.tree.list(&parameters);
-		let items = Vec<usize>::new();
-		let made = self.typing.evaluator.tree.declare(declaration);
-		items.push(
-			self.typing.evaluator.tree.add(Node {
-				kind: FUNCTION,
-				at: at,
-				payload: Function { declaration: made },
-			})
-		);
-		let body = self.typing.evaluator.tree.list(&fields);
-		let members = self.typing.evaluator.tree.list(&items);
-		let ty = self.typing.evaluator.nominal(TypeInfo::STRUCT, body, members, self.draft.scope);
-		self.typing.evaluator.types.all.try_index(ty).or_panic().name = "fn";
 		let call = self.typing.evaluator.method_named(ty, "call", at).or_panic();
-		self.typing.evaluator.named.insert(ty, call);
 		self.captures.closures.insert(
 			call,
 			Span { start: start, count: self.captures.held.len - start },
