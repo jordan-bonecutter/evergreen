@@ -525,6 +525,12 @@ module.exports = grammar({
       'trait',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
+      // `trait Greets: Named + Aged`: the traits whatever implements this one implements too.
+      optional(seq(
+        ':',
+        field('bound', $._type_postfix),
+        repeat(seq('+', field('bound', $._type_postfix))),
+      )),
       field('body', alias($._trait_member_list, $.member_list)),
     ),
 
