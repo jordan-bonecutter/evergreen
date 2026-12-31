@@ -1478,8 +1478,9 @@ impl Typing {
 
 	/// What `value as target` gives where the cast is one that is allowed: the `target`, in the
 	/// place of the value when the cast only reads it differently and in a place of its own when
-	/// it makes a new value. Nothing when the type of the value has a `cast` of its own, when the
-	/// cast makes or unmakes a type declared with `where`, or when it rehouses the value.
+	/// it makes a new value, as rehousing what an `owned` points at does. Nothing when the type
+	/// of the value has a `cast` of its own, or when the cast makes or unmakes a type declared
+	/// with `where`.
 	mut method& recast_found(value: Typed, target: usize, at: usize) -> Option<Typed> {
 		let from = value.ty.into_usize();
 		let given = value;
@@ -1490,9 +1491,11 @@ impl Typing {
 		if self.evaluator.refined(target) == from
 			|| self.evaluator.refined(from) == target
 			|| (self.member_fn(from, "cast", at) != 0 && self.pointee(target) == 0)
-			|| self.rehouses(from, target)
 		{
 			return Option::None();
+		}
+		if self.rehouses(from, target) {
+			return Option::Some(Typed::owned(given.ty));
 		}
 		if self.kind(from) == TypeInfo::OWNED && self.kind(target) == TypeInfo::REF {
 			given.indirect = false;
