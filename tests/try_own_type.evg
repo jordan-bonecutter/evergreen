@@ -1,0 +1,69 @@
+type Reading = pattern { Measured(usize), Faulty(str) };
+
+impl Result<usize, str> for Reading {
+	impl Ok {
+		fact active = self is Measured;
+
+		fn make(held: usize) -> Self {
+			Reading::Measured(held)
+		}
+
+		method& is() -> bool {
+			self is Measured
+		}
+
+		method take() -> usize ensures result == (old(self) as Measured) {
+			self as Measured
+		}
+	}
+
+	impl Err {
+		fact active = self is Faulty;
+
+		fn make(why: str) -> Self {
+			Reading::Faulty(why)
+		}
+
+		method& is() -> bool {
+			self is Faulty
+		}
+
+		method take() -> str {
+			self as Faulty
+		}
+	}
+}
+
+impl Try for Reading {
+	type Failure = str;
+
+	fn fail(failure: str) -> Self {
+		Reading::Faulty(failure)
+	}
+}
+
+fn sensed(raw: usize) -> Reading {
+	if raw > 100 { Reading::Faulty("off the scale") } else { Reading::Measured(raw) }
+}
+
+fn doubled(raw: usize) -> Reading {
+	Reading::Measured(sensed(raw)? * 2)
+}
+
+fn checked(raw: usize) -> Result<usize, str> {
+	Result::Ok(sensed(raw)? + 1)
+}
+
+fn shown(reading: Reading) -> str {
+	match reading {
+		Measured(value) => if value == 14 { "fourteen" } else { "other" },
+		Faulty(why) => why,
+	}
+}
+
+fn main() {
+	let made: Option<u8> = Try::fail(());
+	print(
+		"{shown(doubled(7))} {shown(doubled(101))} {checked(4).or_panic()} {checked(200) is Err} {made is None}\n"
+	);
+}

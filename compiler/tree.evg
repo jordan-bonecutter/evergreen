@@ -4,12 +4,12 @@ use node::*;
 use operator::*;
 use symbol::Symbol;
 use token::Token;
-use tried::Tried;
 
 type Tree = struct {
 	nodes: Vec<Node>;
 	lists: Vec<usize>;
 	declarations: Vec<Declaration>;
+	tried: Vec<usize>;
 };
 
 impl Tree {
@@ -20,6 +20,7 @@ impl Tree {
 			nodes: Vec<Node>::new(),
 			lists: Vec<usize>::new(),
 			declarations: Vec<Declaration>::new(),
+			tried: Vec<usize>::new(),
 		};
 		tree.add(Node { kind: NONE, at: 0, payload: () });
 		tree.lists.push(0);
@@ -217,43 +218,6 @@ impl Tree {
 	mut method& block(statements: &Vec<usize>, tail: usize, at: usize) -> usize {
 		let list = self.list(statements);
 		self.add(Node { kind: BLOCK, at: at, payload: Block { statements: list, tail: tail } })
-	}
-
-	/// Writes `x?` out, where `hold` is the `let` that puts `x` in the local `?`, `failing` the
-	/// variant it returns early on, `Err` or `None`, and `result` the type the function returns.
-	mut method& tried(hold: usize, failing: str, result: usize, at: usize) -> Tried {
-		let given = Vec<usize>::new();
-		if failing == "Err" {
-			let payload = self.cast(self.named("?", at), self.named(failing, at), at);
-			given.push(self.bound("", payload, at));
-		}
-		let maker = self.add(Node {
-			kind: PATH,
-			at: at,
-			payload: Access { base: self.known(result, at), name: failing },
-		});
-		let made = self.add(Node {
-			kind: CALL,
-			at: at,
-			payload: Call { callee: maker, arguments: self.list(&given) },
-		});
-		let leave = Vec<usize>::new();
-		leave.push(self.add(Node { kind: RETURN, at: at, payload: Return { value: made } }));
-		let test = self.add(Node {
-			kind: IF,
-			at: at,
-			payload: If {
-				condition: self.joined(IS, self.named("?", at), self.named(failing, at), at),
-				then: self.block(&leave, NONE, at),
-				otherwise: NONE,
-			},
-		});
-		let keeping = if failing == "Err" { "Ok" } else { "Some" };
-		Tried {
-			hold: hold,
-			test: test,
-			kept: self.cast(self.named("?", at), self.named(keeping, at), at),
-		}
 	}
 
 	mut method& stated(name: str, value: usize, at: usize) -> usize {

@@ -1,0 +1,73 @@
+use node::*;
+use operator::*;
+use tree::Tree;
+
+/// Writes out, before any type is solved, what is only a shorter way to write something else.
+/// Every function declared from `first` on is read, and what is rewritten stands where it
+/// stood, so the type solver and lowering meet only the longer form.
+fn desugar(tree: &mut Tree, first: usize) {
+	let pending = Vec<usize>::new();
+	for index in first..tree.declarations.len {
+		let body = tree.declarations.try_index(index).or_panic().body;
+		if body != NONE {
+			pending.push(body);
+		}
+		while pending.len != 0 {
+			let node = pending.pop().or_panic();
+			tree.parts(node, &mut pending);
+			let found = *tree.nodes.try_index(node).or_panic();
+			if found.kind == UNARY && Unary::of(&found).operator == TRY {
+				tree.tried.push(found.at);
+				let written = tried(tree, Unary::of(&found).operand, found.at);
+				*tree.nodes.try_index(node).or_panic() = written;
+			}
+		}
+	}
+}
+
+/// `x?` written out: `x` kept in a local and read as a `Result`, an early return of the value
+/// that holds only what went wrong, and then the value that was wanted. Which type fails is
+/// told by where the `return` goes, and what `is` and `as` read by what `x` is.
+///
+///     let ? = x;
+///     if ? is Err {
+///         return std::ops::try::Try::fail(? as Err);
+///     }
+///     ? as Ok
+fn tried(tree: &mut Tree, operand: usize, at: usize) -> Node {
+	let hold = tree.holding("?", operand, at);
+	let failure = Vec<usize>::new();
+	failure.push(tree.bound("", tree.cast(tree.named("?", at), tree.named("Err", at), at), at));
+	let fail = tree.named("std", at);
+	let path: array(str, 4) = ["ops", "try", "Try", "fail"];
+	for i in 0..4 {
+		fail = tree.add(Node { kind: PATH, at: at, payload: Access { base: fail, name: path[i] } });
+	}
+	let leave = Vec<usize>::new();
+	let made = tree.add(Node {
+		kind: CALL,
+		at: at,
+		payload: Call { callee: fail, arguments: tree.list(&failure) },
+	});
+	leave.push(tree.add(Node { kind: RETURN, at: at, payload: Return { value: made } }));
+	let test = tree.add(Node {
+		kind: IF,
+		at: at,
+		payload: If {
+			condition: tree.joined(IS, tree.named("?", at), tree.named("Err", at), at),
+			then: tree.block(&leave, NONE, at),
+			otherwise: NONE,
+		},
+	});
+	let statements = Vec<usize>::new();
+	statements.push(hold);
+	statements.push(test);
+	Node {
+		kind: BLOCK,
+		at: at,
+		payload: Block {
+			statements: tree.list(&statements),
+			tail: tree.cast(tree.named("?", at), tree.named("Ok", at), at),
+		},
+	}
+}

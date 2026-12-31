@@ -11,7 +11,6 @@ use placed::Placed;
 use signature::Signature;
 use std::collections::map::HashMap;
 use std::mem::replace;
-use tried::Tried;
 use type_id::TypeId;
 use type_id::type_named;
 use type_info::TypeInfo;
@@ -28,8 +27,8 @@ use value::Value;
 /// declared type changes it back. `seen` holds the nodes the walk has been over, read or not,
 /// and `pending` those it has yet to pass over. `result` is what the function gives; where that
 /// is written `infer` it is `open`, found from what the body returns, and `lost` once something
-/// the body returns is not solved. `tries` holds what each `x?` the walk solved is written as,
-/// and `codes` the code each call of an ideal fn that gives code stands for, by the call's callee.
+/// the body returns is not solved. `codes` holds the code each call of an ideal fn that gives
+/// code stands for, by the call's callee.
 type Solving = struct {
 	found: HashMap(usize, Typed);
 	names: Vec<str>;
@@ -37,7 +36,6 @@ type Solving = struct {
 	declared: Vec<Option<TypeId>>;
 	seen: HashMap(usize, bool);
 	pending: Vec<usize>;
-	tries: HashMap(usize, Tried);
 	codes: HashMap(usize, usize);
 	scope: usize;
 	result: Option<TypeId>;
@@ -62,7 +60,6 @@ impl Solving {
 			declared: Vec<Option<TypeId>>::new(),
 			seen: HashMap(usize, bool)::new(),
 			pending: Vec<usize>::new(),
-			tries: HashMap(usize, Tried)::new(),
 			codes: HashMap(usize, usize)::new(),
 			scope: 0,
 			result: Option::None(),
@@ -837,9 +834,6 @@ impl Solving {
 			return self.call(typing, Call::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == UNARY {
-			if Unary::of(&found).operator == TRY {
-				return self.tried(typing, node, Unary::of(&found).operand, expected);
-			}
 			return self.unary(typing, Unary::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == INDEX {
@@ -1209,40 +1203,6 @@ impl Solving {
 		Self::solved(typing.returned(method.into_usize(), signature, &given))
 	}
 
-	/// `x?` at `node`, where `x` is a `Result` or an `Option` and the function returns one that
-	/// has the variant `x` fails with: it is written out as a local that holds `x`, an early
-	/// return of that variant, and a read of the other's payload, which is what it gives.
-	/// Lowering lowers what is written here.
-	mut method& tried(
-		typing: &mut Typing,
-		node: usize,
-		operand: usize,
-		expected: Option<TypeId>,
-	) -> Option<Typed> {
-		let at = typing.evaluator.at(node);
-		let held = self.expr(typing, operand, Self::any())?.ty;
-		let result = self.result?.into_usize();
-		let failing = typing.passed_on(held.into_usize(), at);
-		if failing == "" || typing.passed_on(result, at) != failing {
-			return Self::unsolved();
-		}
-		let tried = typing.evaluator.tree.tried(
-			typing.evaluator.tree.holding("?", operand, at),
-			failing,
-			result,
-			at,
-		);
-		self.tries.insert(node, tried);
-		self.seen.insert(tried.hold, true);
-		self.give("?", self.bound(typing, held.into_usize()));
-		self.statement(typing, tried.test);
-		let value = self.expr(typing, tried.kept, expected);
-		self.names.pop();
-		self.held.pop();
-		self.declared.pop();
-		value
-	}
-
 	/// What a local bound to a value of the type `ty` is: that type in a place of its own. Not
 	/// solved for no type, and for one opened or tied to a place.
 	method& bound(typing: &mut Typing, ty: usize) -> Option<Typed> {
@@ -1596,7 +1556,11 @@ impl Solving {
 		if hollow != 0 {
 			return Self::solved(hollow);
 		}
-		let callee = typing.evaluator.eval(call.callee, self.scope);
+		let callee = typing.callee(
+			call.callee,
+			self.scope,
+			if expected is Some { (expected as Some).into_usize() } else { 0 },
+		);
 		let later = typing.answered_later(callee, call.arguments, self.scope);
 		if later != 0 {
 			return Self::solved(later);

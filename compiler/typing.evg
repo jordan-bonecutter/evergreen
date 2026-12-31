@@ -69,12 +69,15 @@ impl Typing {
 		}
 	}
 
+	/// The variants a `match` on a `ty` covers: the ones the type declares as a pattern, or,
+	/// for a type that declares none, the ones of the pattern it presents.
 	mut method& variants(ty: usize) -> Vec<usize> {
 		let scope = self.evaluator.types.all.try_index(ty).or_panic().scope;
 		let list = self.evaluator.scopes.tables
 			.try_index(self.evaluator.scopes.all.try_index(scope).or_panic().table)
 			.or_panic().list;
 		let made = Vec<usize>::new();
+		let own = false;
 		for index in 0..self.evaluator.tree.count(list) {
 			let node = *self.evaluator.tree.nodes
 				.try_index(self.evaluator.tree.item(list, index))
@@ -91,7 +94,16 @@ impl Typing {
 				)
 					> Declaration::GET
 			{
-				made.push(self.evaluator.function(Function::of(&node).declaration, scope));
+				let claimed = self.evaluator.tree.declarations
+					.try_index(Function::of(&node).declaration)
+					.or_panic().claimed;
+				if !claimed && !own {
+					made.clear();
+					own = true;
+				}
+				if claimed != own {
+					made.push(self.evaluator.function(Function::of(&node).declaration, scope));
+				}
 			}
 		}
 		made
@@ -601,6 +613,65 @@ impl Typing {
 	/// The type a call of `callee` with `arguments` gives when it asks something of a type that
 	/// is answered once the whole program is known: a word for a size, an alignment or a type's
 	/// number, a boolean for a test. 0 for any other call.
+	/// Whether the trait `home` declares a function `name` and leaves its body to the types that
+	/// implement it.
+	method& left_open(home: usize, name: str) -> bool {
+		let scope = self.evaluator.types.all.try_index(home).or_panic().scope;
+		let list = self.evaluator.scopes.tables
+			.try_index(self.evaluator.scopes.all.try_index(scope).or_panic().table)
+			.or_panic().list;
+		for index in 0..self.evaluator.tree.count(list) {
+			let node = *self.evaluator.tree.nodes
+				.try_index(self.evaluator.tree.item(list, index))
+				.or_panic();
+			if node.kind == FUNCTION {
+				let declared = *self.evaluator.tree.declarations
+					.try_index(Function::of(&node).declaration)
+					.or_panic();
+				if declared.name == name && declared.body == NONE {
+					return true;
+				}
+			}
+		}
+		false
+	}
+
+	/// What the callee at `node` names, for a call whose value is wanted as an `expected`. A
+	/// function named through a trait alone, `Trait::function`, is the one of the type the call
+	/// is to give: the trait says there is one, and where the value goes says whose.
+	mut method& callee(node: usize, scope: usize, expected: usize) -> Value {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != PATH {
+			return self.evaluator.eval(node, scope);
+		}
+		let base = Access::of(&found).base;
+		let home = self.evaluator.eval(base, scope);
+		if !(home is Type)
+			|| self.evaluator.types.all.try_index(home as Type).or_panic().kind != TypeInfo::TRAIT
+		{
+			return self.evaluator.eval(node, scope);
+		}
+		let name = Access::of(&found).name;
+		if !self.left_open(home as Type, name) {
+			return self.evaluator.eval(node, scope);
+		}
+		let trait = self.show(home as Type);
+		if expected == 0 {
+			self.evaluator.fail(
+				found.at,
+				"`{trait}::{name}` is the `{name}` of whichever type is wanted here, and nothing here says which: a function that returns `infer` writes its result type to return this way",
+			);
+		}
+		if !self.evaluator.implements(expected, home as Type) {
+			self.evaluator.fail(
+				found.at,
+				"`{trait}::{name}` is the `{name}` of the type wanted here, which is `{self.show(expected)}`, and that does not implement `{trait}`",
+			);
+		}
+		let member = self.evaluator.type_member(expected, name, found.at);
+		if member is Some { member as Some } else { self.evaluator.eval(node, scope) }
+	}
+
 	mut method& answered_later(callee: Value, arguments: usize, scope: usize) -> usize {
 		if !(callee is Builtin) {
 			return 0;
@@ -2420,20 +2491,6 @@ impl Typing {
 			self.evaluator.types.pointer(TypeInfo::REF, self.evaluator.types.unit, true)
 		} else {
 			result
-		}
-	}
-
-	mut method& passed_on(ty: usize, at: usize) -> str {
-		if self.pointee(ty) != 0 {
-			return "";
-		}
-		if self.variant(ty, "Ok", at) != 0 && self.variant(ty, "Err", at) != 0 {
-			return "Err";
-		}
-		if self.variant(ty, "Some", at) != 0 && self.variant(ty, "None", at) != 0 {
-			"None"
-		} else {
-			""
 		}
 	}
 

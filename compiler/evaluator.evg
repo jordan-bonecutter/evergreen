@@ -1,4 +1,5 @@
 use anchor::anchor;
+use desugar::desugar;
 use applied::Applied;
 use arithmetic::operate;
 use arithmetic::same;
@@ -304,7 +305,14 @@ impl Evaluator {
 	}
 
 	method& fail(at: usize, message: String) -> never {
-		self.modules.sources.fail(if self.blame == 0 { at } else { self.blame }, message)
+		let place = if self.blame == 0 { at } else { self.blame };
+		if self.tree.tried.contains(&place) {
+			self.modules.sources.fail(
+				place,
+				"{message}; this is in what `x?` stands for, `if x is Err \{ return Try::fail(x as Err); \} x as Ok`: `x` is read as a `Result`, and its `Err` is what the function fails with",
+			);
+		}
+		self.modules.sources.fail(place, message)
 	}
 
 	mut method& error(at: usize, message: String) -> Value {
@@ -602,7 +610,9 @@ impl Evaluator {
 			cfg: Option<Cfg>::Some(Cfg::of(&self.modules.roots)),
 		};
 		let first = self.tree.nodes.len;
+		let declared = self.tree.declarations.len;
 		let items = parser.file();
+		desugar(&mut self.tree, declared);
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
 		let scope = self.scopes.open(0, table);
 		self.modules.packages.ideal.insert(scope, parser.ideal);
@@ -1324,12 +1334,15 @@ impl Evaluator {
 			return self.associated(scope, name, Let::of(&constant).annotation, self.at(item));
 		}
 		let annotation = Let::of(&constant).annotation;
+		let fresh = self.types.all.len;
 		let value = self.wanted(
 			Let::of(&constant).value,
 			scope,
 			if annotation == NONE { 0 } else { self.type_at(annotation, scope) },
 		);
-		self.name_type(value, name);
+		if value is Type && (value as Type) >= fresh {
+			self.name_type(value, name);
+		}
 		value
 	}
 
@@ -1460,7 +1473,7 @@ impl Evaluator {
 	}
 
 	mut method& name_type(value: Value, name: str) {
-		if !(value is Type) {
+		if !(value is Type) || (value as Type) == self.types.unit {
 			return;
 		}
 		let old = self.types.all.try_index(value as Type).or_panic().name;

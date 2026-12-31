@@ -123,6 +123,20 @@ impl Parser {
         if let ExprKind::Call(callee, _) = named.kind {
             named = *callee;
         }
+        if claimed && self.is("{") && matches!(self.ahead(1), Tok::Ident(word) if word == "impl") && matches!(self.ahead(3), Tok::Punct("{")) {
+            let mut depth = 0usize;
+            loop {
+                if self.is("{") {
+                    depth += 1;
+                } else if self.is("}") {
+                    depth -= 1;
+                }
+                self.at += 1;
+                if depth == 0 {
+                    return Ok(());
+                }
+            }
+        }
         let ExprKind::Name(name) = named.kind else { return fail(span, "`impl` names a type declared above it in this file") };
         let members = self.members()?;
         for item in items {

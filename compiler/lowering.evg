@@ -41,7 +41,6 @@ use shared_write::SharedWrite;
 use signature::Signature;
 use sized::Sized;
 use solving::Solving;
-use tried::Tried;
 use function_id::function_named;
 use span::Span;
 use statement::Statement;
@@ -591,7 +590,12 @@ impl Lowering {
 		let declared = self.typing.variants(wanted);
 		let made = self.typing.variants(ty);
 		for i in 0..made.len {
-			if self.typing.variant(wanted, self.typing.name(made[i]), at) == 0 {
+			let own = !self.typing.evaluator.tree.declarations
+				.try_index(
+					self.typing.evaluator.functions.try_index(made[i]).or_panic().declaration
+				)
+				.or_panic().claimed;
+			if !own && self.typing.variant(wanted, self.typing.name(made[i]), at) == 0 {
 				self.fail(
 					self.typing.evaluator.tree.declarations
 						.try_index(
@@ -8186,7 +8190,7 @@ impl Lowering {
 			let pointer = self.expr(call.callee, 0);
 			return self.indirect(pointer, call.arguments, at);
 		}
-		let callee = self.typing.evaluator.eval(call.callee, self.draft.scope);
+		let callee = self.typing.callee(call.callee, self.draft.scope, expected);
 		if callee is Builtin && (callee as Builtin) == builtin::ADDRESS {
 			return self.located(call, at);
 		}
@@ -9139,9 +9143,6 @@ impl Lowering {
 		}
 		if kind == UNARY {
 			let unary = Unary::of(&found);
-			if unary.operator == TRY {
-				return self.tried(node, unary.operand, expected, at);
-			}
 			if unary.operator == DEREF {
 				let pointer = self.expr(unary.operand, 0);
 				return self.deref(pointer, at);
@@ -9946,33 +9947,6 @@ impl Lowering {
 		value
 	}
 
-	/// `x?`, as the solver wrote it out, or written out here when the solver did not.
-	mut method& tried(node: usize, operand: usize, expected: usize, at: usize) -> Operand {
-		if self.draft.ghost {
-			self.fail(at, "a `?` returns early, which a proposition cannot");
-		}
-		let mark = self.draft.locals.len;
-		let first = self.draft.slots.len;
-		let solved = self.solving.tries.get(&node);
-		let tried = if solved is Some {
-			*(solved as Some)
-		} else {
-			Tried {
-				hold: self.typing.evaluator.tree.holding("?", operand, at),
-				test: NONE,
-				kept: NONE,
-			}
-		};
-		self.lower_statement(tried.hold);
-		let failing = self.failing(self.local("?").or_panic().ty, at);
-		if tried.test == NONE {
-			tried = self.typing.evaluator.tree.tried(tried.hold, failing, self.draft.result, at);
-		}
-		self.lower_statement(tried.test);
-		let value = self.expr(tried.kept, expected);
-		self.closed(mark, first, value, node, at)
-	}
-
 	mut method& blames(routine: usize) {
 		let id = *self.queue.try_index(routine).or_panic();
 		let declaration = *self.typing.evaluator.tree.declarations
@@ -9983,60 +9957,6 @@ impl Lowering {
 		} else {
 			0
 		};
-	}
-
-	mut method& failing(ty: usize, at: usize) -> str {
-		let result = self.draft.result;
-		if result == 0 {
-			self.fail(
-				at,
-				"this `?` may return before the function's `infer` result type is known; a `return` above it gives the type, or write it",
-			);
-		}
-		let given = self.typing.passed_on(ty, at);
-		let wanted = self.typing.passed_on(result, at);
-		if given == "" {
-			self.fail(
-				at,
-				"`?` takes a `Result` or an `Option` by value, and this is a `{self.typing.show(ty)}`",
-			);
-		}
-		if wanted == "" {
-			self.fail(
-				at,
-				"`?` returns early, and this function returns `{self.typing.show(result)}`, which is neither a `Result` nor an `Option`",
-			);
-		}
-		if given == "None" && wanted == "Err" {
-			self.fail(
-				at,
-				"`?` on an `{self.typing.show(ty)}` returns `None` early, and this function returns `{self.typing.show(result)}`, which has no `None`; make it a `Result` first, as in `.ok_or(error)?`",
-			);
-		}
-		if given == "Err" && wanted == "None" {
-			self.fail(
-				at,
-				"`?` on a `{self.typing.show(ty)}` returns its `Err` early, and this function returns `{self.typing.show(result)}`, which has no `Err`; make it an `Option` first, as in `.to_option()?`",
-			);
-		}
-		if given == "None" {
-			return given;
-		}
-		let have = self.typing.evaluator.parameter(
-			self.typing.evaluator.signature(self.typing.variant(ty, "Err", at)),
-			0,
-		);
-		let want = self.typing.evaluator.parameter(
-			self.typing.evaluator.signature(self.typing.variant(result, "Err", at)),
-			0,
-		);
-		if have != want {
-			self.fail(
-				at,
-				"`?` hands the error on as it is: this is a `{self.typing.show(ty)}`, whose error is a `{self.typing.show(have)}`, and the function returns `{self.typing.show(result)}`, whose error is a `{self.typing.show(want)}`; nothing changes an error's type on its own, so map it first, as in `.map_error(fn(error: {self.typing.show(have)}) -> {self.typing.show(want)} \{ ... \})?`",
-			);
-		}
-		given
 	}
 
 	mut method& enter_loop() -> usize {
