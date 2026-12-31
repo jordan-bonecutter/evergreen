@@ -1022,7 +1022,7 @@ impl Solving {
 		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if target.kind != FIELD {
 			return if self.mentions(typing, call.callee) {
-				self.via_local(typing, call, at)
+				self.via_local(typing, call, expected, at)
 			} else {
 				self.direct(typing, call, expected, at)
 			};
@@ -1672,8 +1672,13 @@ impl Solving {
 	/// called: a call of that function. One that takes its one argument apart, a tuple for
 	/// several parameters, is not solved yet. A local that holds a pointer to a function is
 	/// called with each argument asked to be what the pointer's type takes, and gives what that
-	/// type gives.
-	mut method& via_local(typing: &mut Typing, call: Call, at: usize) -> Option<Typed> {
+	/// type gives. A local that cannot be called leaves the name to the function of that name.
+	mut method& via_local(
+		typing: &mut Typing,
+		call: Call,
+		expected: Option<TypeId>,
+		at: usize,
+	) -> Option<Typed> {
 		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if callee.kind != NAME {
 			return Self::unsolved();
@@ -1696,7 +1701,11 @@ impl Solving {
 			}
 			return Self::solved(typing.evaluator.types.returned(pointer));
 		}
-		let function = function_named(typing.item(holder.ty.into_usize())?)?;
+		let item = typing.item(pointer);
+		if item is None && typing.find(pointer, "call", self.scope, at) == 0 {
+			return self.direct(typing, call, expected, at);
+		}
+		let function = function_named(item?)?;
 		let id = function.into_usize();
 		if typing.evaluator.templated(id) is Some
 			|| (typing.evaluator.tree.count(call.arguments) == 1
