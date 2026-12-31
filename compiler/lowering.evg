@@ -7161,35 +7161,57 @@ impl Lowering {
 		self.typing.evaluator.types.routine(&parameters, signature.result)
 	}
 
+	/// `forge(T, value)`: a `T` made of the bytes of `value`, which nothing checks. The two are
+	/// the same size and alignment, and `value` owns nothing, so its bytes are only copied. An
+	/// address forged into a reference is the cast of that number.
 	mut method& forged(call: Call, at: usize) -> Operand {
 		if self.typing.evaluator.tree.count(call.arguments) != 2 {
-			self.fail(at, "`forge` takes the reference type and the address, `forge(&T, n)`");
+			self.fail(
+				at,
+				"`forge` takes the type to make and the value to make it of, `forge(T, value)`",
+			);
 		}
 		if !self.draft.trusted {
 			self.fail(
 				at,
-				"`forge` makes a reference from a number, and only a `by \{trustme\}` function may do that",
+				"`forge` reads the bytes of one type as another and nothing checks it, so only a `by \{trustme\}` function may do that",
 			);
 		}
 		let written = self.typing.evaluator.binding(call.arguments, 0).value;
 		let target = self.typing.evaluator.type_at(written, self.draft.scope);
-		if !self.typing.pointer_like(target) {
-			self.fail(
-				at,
-				"`forge` makes a reference, and `{self.typing.written_type(written, target)}` is not one",
-			);
-		}
+		let pointing = self.typing.pointer_like(target);
 		let value = self.expr(
 			self.typing.evaluator.binding(call.arguments, 1).value,
-			self.typing.known.word,
+			if pointing { self.typing.known.word } else { 0 },
 		);
-		if !self.typing.numeric(value.ty, at) {
+		if pointing && self.typing.numeric(value.ty, at) {
+			return self.recast(value, target, written, false, at);
+		}
+		let made = self.typing.written_type(written, target);
+		if self.typing.owning(value.ty) {
 			self.fail(
 				at,
-				"`forge` takes the address as a number, and this is a `{self.typing.show(value.ty)}`",
+				"`forge` copies the bytes of its value, and a `{self.typing.show(value.ty)}` owns what a copy would own twice",
 			);
 		}
-		self.recast(value, target, written, false, at)
+		let size = self.typing.size(value.ty, at);
+		if self.typing.size(target, at) != size {
+			self.fail(
+				at,
+				"`forge` reads the same bytes as another type: `{made}` is {self.typing.size(target, at)} bytes, and a `{self.typing.show(value.ty)}` is {size}",
+			);
+		}
+		let alignment = self.typing.evaluator.types.all.try_index(value.ty).or_panic().alignment;
+		let wanted = self.typing.evaluator.types.all.try_index(target).or_panic().alignment;
+		if wanted != alignment {
+			self.fail(
+				at,
+				"`forge` reads the same bytes as another type: `{made}` is aligned to {wanted} bytes, and a `{self.typing.show(value.ty)}` to {alignment}",
+			);
+		}
+		let copy = self.temp(value.ty, at);
+		self.store(copy, value, at);
+		copy.retyped(target)
 	}
 
 	mut method& recast(

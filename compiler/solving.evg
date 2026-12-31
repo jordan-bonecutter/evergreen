@@ -1584,8 +1584,8 @@ impl Solving {
 	}
 
 	/// A call of a function by its name: what it gives, each argument asked to be what it takes.
-	/// A call of an ideal fn that gives code is that code. `forge(&T, n)` is the address `n`
-	/// cast to the reference type written.
+	/// A call of an ideal fn that gives code is that code. `forge(T, value)` is a `T`: the cast
+	/// of an address to a reference, else the bytes of the value read as a `T`.
 	mut method& direct(
 		typing: &mut Typing,
 		call: Call,
@@ -1603,19 +1603,20 @@ impl Solving {
 		}
 		let count = typing.evaluator.tree.count(call.arguments);
 		if callee is Builtin && (callee as Builtin) == builtin::FORGE && count == 2 {
+			let target = typing.evaluator.type_at(
+				typing.evaluator.binding(call.arguments, 0).value,
+				self.scope,
+			);
+			let pointing = typing.pointer_like(target);
 			let value = self.expr(
 				typing,
 				typing.evaluator.binding(call.arguments, 1).value,
-				type_named(typing.known.word),
+				if pointing { type_named(typing.known.word) } else { Self::any() },
 			)?;
-			return typing.recast_found(
-				value,
-				typing.evaluator.type_at(
-					typing.evaluator.binding(call.arguments, 0).value,
-					self.scope,
-				),
-				at,
-			);
+			if pointing && typing.numeric(value.ty.into_usize(), at) {
+				return typing.recast_found(value, target, at);
+			}
+			return Self::solved(target);
 		}
 		if callee is Type && typing.evaluator.refined(callee.id()) != 0 && count == 1 {
 			self.expr(
