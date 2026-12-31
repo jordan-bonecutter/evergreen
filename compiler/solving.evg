@@ -1979,10 +1979,24 @@ impl Solving {
 				let method = function_named(
 					typing.part(make, if lent { Declaration::GET } else { Declaration::TAKE })
 				)?;
-				if typing.depends(method.into_usize()) {
-					return Self::unsolved();
+				let id = method.into_usize();
+				let signature = Self::signed(typing, method);
+				if typing.depends(id) {
+					if self.adrift {
+						return Self::unsolved();
+					}
+					let texts = Vec<str>::new();
+					texts.push(
+						if typing.names(id, 0) { self.spelled(typing, cast.value) } else { "" }
+					);
+					signature = typing.tied_to(id, signature, &texts, at);
 				}
-				return self.plain(typing, method);
+				if !lent {
+					return self.granted(typing, method, signature);
+				}
+				let passed = Vec<usize>::new();
+				passed.push(Self::aimed(typing, value as Some, method)?.into_usize());
+				return Self::solved(typing.returned(id, signature, &passed));
 			}
 		}
 		let wanted = typing.evaluator.value_type(cast.target, self.scope);
@@ -2032,6 +2046,16 @@ impl Solving {
 	/// What a call of `method` gives when that does not depend on the grant of what it is given.
 	mut method& plain(typing: &mut Typing, method: FunctionId) -> Option<Typed> {
 		let signature = Self::signed(typing, method);
+		self.granted(typing, method, signature)
+	}
+
+	/// What a call of `method` gives by `signature`, the one it has at this call, when that does
+	/// not depend on the grant of what it is given.
+	mut method& granted(
+		typing: &mut Typing,
+		method: FunctionId,
+		signature: Signature,
+	) -> Option<Typed> {
 		let mutable = if signature.mutable == 0 {
 			typing.evaluator.mutable_result(method.into_usize())
 		} else {
