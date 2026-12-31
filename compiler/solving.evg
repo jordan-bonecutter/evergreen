@@ -1,5 +1,6 @@
 use builtin;
 use called::Called;
+use capture::Capture;
 use declaration::Declaration;
 use evaluator::Evaluator;
 use flow;
@@ -15,6 +16,8 @@ use type_id::TypeId;
 use type_id::type_named;
 use type_info::TypeInfo;
 use head::Head;
+use lambda::Lambda;
+use reason::Reason;
 use typed::Typed;
 use typing::Typing;
 use value::Value;
@@ -28,7 +31,13 @@ use value::Value;
 /// and `pending` those it has yet to pass over. `result` is what the function gives; where that
 /// is written `infer` it is `open`, found from what the body returns, and `lost` once something
 /// the body returns is not solved. `codes` holds the code each call of an ideal fn that gives
-/// code stands for, by the call's callee.
+/// code stands for, by the call's callee, and `expanding` is the call whose code the walk is in.
+/// `loops` holds how many locals were in scope where each loop around the walk began. Of the
+/// locals, `caught` from `enclosed` are what the function caught, where it is the `call` of a
+/// closure. `limit` is the body of the function walked. The walk is `probing` while it reads
+/// the body of an anonymous function only to learn what each expression in it gives. `unnamed`
+/// says a local that ideal code made has no type yet, so code that names its type cannot be
+/// read.
 type Solving = struct {
 	found: HashMap(usize, Typed);
 	names: Vec<str>;
@@ -49,6 +58,13 @@ type Solving = struct {
 	calls: HashMap(usize, Called);
 	passed: Vec<usize>;
 	argued: usize;
+	expanding: usize;
+	loops: Vec<usize>;
+	enclosed: usize;
+	caught: usize;
+	limit: usize;
+	probing: bool;
+	unnamed: bool;
 };
 
 impl Solving {
@@ -73,60 +89,536 @@ impl Solving {
 			calls: HashMap(usize, Called)::new(),
 			passed: Vec<usize>::new(),
 			argued: 0,
+			expanding: 0,
+			loops: Vec<usize>::new(),
+			enclosed: 0,
+			caught: 0,
+			limit: 0,
+			probing: false,
+			unnamed: false,
 		}
 	}
 
 	/// Solves the function `id` from its signature and its body alone. Where its result is
-	/// written `infer`, `result` is what the body gives, or none when that is not solved. The
-	/// `call` of a closure has what the closure caught in scope after its parameters, each as
-	/// the body sees it: the local itself where it is borrowed, and what the closure holds
-	/// otherwise.
+	/// written `infer`, `result` is what the body gives, or none when that is not solved.
 	fn function(typing: &mut Typing, id: FunctionId) -> Self {
+		let solving = Self::new();
+		solving.walked = true;
+		solving.walk(typing, id);
+		solving
+	}
+
+	/// A walk standing where lowering does, in `scope` in the function whose body is `limit`,
+	/// while the code the call at `expanding` stands for is lowered: lowering gives it the
+	/// locals in scope and the loop it is in, and has it settle an anonymous function the walk
+	/// of the function did not.
+	fn standing(scope: usize, limit: usize, expanding: usize) -> Self {
+		let solving = Self::new();
+		solving.walked = true;
+		solving.scope = scope;
+		solving.limit = limit;
+		solving.expanding = expanding;
+		solving
+	}
+
+	/// Walks the function `id` with its parameters in scope. The `call` of a closure has what
+	/// the closure caught in scope after them, each as the body sees it: the local itself where
+	/// it is borrowed, and what the closure holds otherwise.
+	mut method& walk(typing: &mut Typing, id: FunctionId) {
 		let declaration = *typing.evaluator.tree.declarations
 			.try_index(typing.evaluator.functions.try_index(id.into_usize()).or_panic().declaration)
 			.or_panic();
 		let signature = typing.evaluator.signature(id.into_usize());
-		let solving = Self::new();
-		solving.walked = true;
-		solving.scope = typing.evaluator.functions.try_index(id.into_usize()).or_panic().scope;
+		self.scope = typing.evaluator.functions.try_index(id.into_usize()).or_panic().scope;
+		self.limit = declaration.body;
 		let framing = typing.evaluator.ideals != 0 && typing.depends(id.into_usize());
 		let result = if framing {
 			typing.framed(signature.result, id.into_usize(), declaration.at)
 		} else {
 			signature.result
 		};
-		solving.result = Self::type_of(solving.bound(typing, result));
-		solving.open = signature.result == 0;
+		self.result = Self::type_of(self.bound(typing, result));
+		self.open = signature.result == 0;
+		self.lost = false;
 		for i in 0..signature.parameters.count {
 			let parameter = typing.evaluator.parameter(signature, i);
 			if framing {
 				parameter = typing.framed(parameter, id.into_usize(), declaration.at);
 			}
-			solving.give(
+			self.give(
 				typing.evaluator.binding(declaration.parameters, i).name,
-				solving.bound(typing, parameter),
+				self.bound(typing, parameter),
 			);
 		}
 		let caught = typing.captured.get(&id.into_usize());
 		if caught is Some {
 			let span = *(caught as Some);
+			self.enclosed = self.names.len;
+			self.caught = span.count;
 			for i in 0..span.count {
 				let capture = *typing.held.try_index(span.start + i).or_panic();
 				let seen = if capture.borrowed { capture.ty } else { typing.holding(capture) };
-				solving.give(capture.name, solving.bound(typing, seen));
+				self.give(capture.name, self.bound(typing, seen));
 			}
 		}
-		let body = solving.expr(typing, declaration.body, solving.result);
+		let body = self.expr(typing, declaration.body, self.result);
 		if !Self::is_never(typing, body) {
-			solving.returned(typing, Self::type_of(body));
+			self.returned(typing, Self::type_of(body));
 		}
-		if solving.open && solving.result is None && !solving.lost {
-			solving.result = Self::type_of(body);
+		if self.open && self.result is None && !self.lost {
+			self.result = Self::type_of(body);
 		}
-		if solving.lost {
-			solving.result = Option::None();
+		if self.lost {
+			self.result = Option::None();
 		}
-		solving
+	}
+
+	/// Reads the body of the anonymous function `written` declares where the walk stands, with
+	/// the locals around it in sight, only to learn what each expression in it gives. It is
+	/// read as the plain function it would be if it used none of them, and nothing it does to a
+	/// local is kept.
+	mut method& probe(typing: &mut Typing, written: usize) {
+		let before = self.held.clone();
+		let adrift = self.adrift;
+		self.probing = true;
+		self.nested(typing, written);
+		self.probing = false;
+		self.adrift = adrift;
+		self.held = before;
+	}
+
+	/// Reads the anonymous function `written` declares in place: its parameters are in scope
+	/// over its body, and what it returns is its own.
+	mut method& nested(typing: &mut Typing, written: usize) {
+		let plain = function_named(typing.evaluator.function(written, self.scope)).or_panic();
+		let mark = self.names.len;
+		let result = self.result;
+		let open = self.open;
+		let lost = self.lost;
+		let limit = self.limit;
+		self.walk(typing, plain);
+		self.names.truncate(mark);
+		self.held.truncate(mark);
+		self.declared.truncate(mark);
+		self.result = result;
+		self.open = open;
+		self.lost = lost;
+		self.limit = limit;
+	}
+
+	/// What the anonymous function at `node` is where the walk stands, settled here when no one
+	/// has yet. Where it names a local around it, its body is read once to learn how it uses
+	/// each. None where one of them has no type yet, where its own parameters may name a type
+	/// that has no name yet, where what it gives is an open type that lowering has yet to
+	/// settle, and while probing, which settles nothing.
+	mut method& closes(typing: &mut Typing, node: usize) -> Option<Lambda> {
+		let known = typing.lambda(node, self.scope);
+		if known is Some || self.probing || self.unnamed {
+			return known;
+		}
+		let written = Function::of(&typing.evaluator.tree.expect(node, FUNCTION)).declaration;
+		let at = typing.evaluator.at(node);
+		if typing.open_at(typing.evaluator.tree.declarations.try_index(written).or_panic().result)
+			!= 0
+		{
+			return Option::None();
+		}
+		if self.catches(typing, self.names.len, written) {
+			self.probe(typing, written);
+			self.catches(typing, self.names.len, written);
+		}
+		if typing.captures.lost {
+			return Option::None();
+		}
+		for i in 0..typing.captures.caught.len {
+			let need = typing.captures.caught.try_index(i).or_panic().need;
+			let ty = typing.captures.caught.try_index(i).or_panic().ty;
+			let plain = !typing.owning(ty) && !typing.writes(ty);
+			if need != Capture::MOVES && (!plain || need == Capture::WRITES) {
+				self.reused(typing, i, node, at);
+			}
+		}
+		Option::Some(typing.closure(node, written, self.scope, at))
+	}
+
+	/// Settles whether the closure at `node` borrows what it caught at `index`, which it does
+	/// where the local must still be there afterwards: it is a reference that only reads, or
+	/// itself caught by the function walked, or declared outside a loop the closure is made in,
+	/// or named again later in the function. The last two are told as the reason, for whoever
+	/// is refused over the borrow.
+	method& reused(typing: &mut Typing, index: usize, node: usize, at: usize) {
+		let capture = *typing.captures.caught.try_index(index).or_panic();
+		let rank = self.rank(capture.name).or_panic();
+		let why: usize = Reason::NONE;
+		let seen = at;
+		let borrowed = (typing.kind(capture.ty) == TypeInfo::REF
+			&& !typing.evaluator.types.all.try_index(capture.ty).or_panic().mutable)
+			|| (rank >= self.enclosed && rank < self.enclosed + self.caught);
+		if !borrowed && self.loops.len != 0 && rank < *self.loops.last() {
+			borrowed = true;
+			why = Reason::LOOPED;
+		}
+		if !borrowed {
+			let limit = self.limit;
+			let code = if node < limit { node } else { Self::written_in(typing, node) };
+			let own = typing.evaluator.arm_after(code);
+			let first = if node < limit { node + 1 } else { self.expanding };
+			for i in first..limit {
+				let found = typing.evaluator.tree.nodes.try_index(i).or_panic();
+				if !borrowed
+					&& (i <= own || i > code)
+					&& found.kind == NAME
+					&& Named::of(found).name == capture.name
+				{
+					borrowed = true;
+					why = Reason::USED;
+					seen = found.at;
+				}
+			}
+		}
+		let held = typing.captures.caught.try_index(index).or_panic();
+		held.borrowed = borrowed;
+		held.why = why;
+		held.seen = seen;
+	}
+
+	/// The node the program wrote that the function at `node`, which ideal code made, runs: what
+	/// comes after it in the program comes after the function.
+	fn written_in(typing: &Typing, node: usize) -> usize {
+		let tree = &typing.evaluator.tree;
+		let found = tree.nodes.try_index(node).or_panic();
+		if found.kind != FUNCTION {
+			return node;
+		}
+		let body = tree.declarations.try_index(Function::of(found).declaration).or_panic().body;
+		let block = tree.nodes.try_index(body).or_panic();
+		if block.kind == BLOCK { Block::of(block).tail } else { node }
+	}
+
+	/// Walks the anonymous function `declaration` declares to find what it uses of the locals
+	/// around it, the first `around` in scope, and how far each use goes: read, written, or
+	/// moved out. It reads what this walk gave the expressions of the body, and where it gave
+	/// nothing takes the use to go as far as it may. Whether it caught any.
+	method& catches(typing: &mut Typing, around: usize, declaration: usize) -> bool {
+		typing.captures.caught.clear();
+		typing.captures.release(0);
+		typing.captures.lost = false;
+		if around != 0 {
+			self.lambda(typing, declaration);
+		}
+		while typing.captures.visits.len != 0 {
+			let visit = typing.captures.visits.try_pop() as Some;
+			self.visit(typing, around, visit.node, visit.how);
+		}
+		typing.captures.caught.len != 0
+	}
+
+	method& visit(typing: &mut Typing, around: usize, node: usize, how: usize) {
+		if how == Capture::RELEASE {
+			typing.captures.release(node);
+		} else if how == Capture::SEEN {
+			typing.captures.visible = node;
+		} else if how == Capture::SCOPE {
+			self.binds(typing, node);
+		} else if node != NONE {
+			self.mark_used(typing, around, node, how);
+		}
+	}
+
+	method& binds(typing: &mut Typing, node: usize) {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == LET || found.kind == CONST {
+			typing.captures.scoped(Let::of(&found).name, Let::of(&found).value);
+		} else if found.kind == FOR {
+			typing.captures.scoped(For::of(&found).name, NONE);
+		} else if found.kind == EACH {
+			typing.captures.scoped(Each::of(&found).name, NONE);
+		} else if found.kind == FORALL {
+			typing.captures.scoped(Forall::of(&found).name, NONE);
+		} else {
+			typing.captures.visible = typing.captures.bound.len;
+		}
+	}
+
+	method& lambda(typing: &mut Typing, index: usize) {
+		let declaration = *typing.evaluator.tree.declarations.try_index(index).or_panic();
+		if declaration.name != ""
+			|| declaration.ideal
+			|| declaration.is_op
+			|| declaration.body == NONE
+		{
+			return;
+		}
+		let mark = typing.captures.bound.len;
+		typing.captures.later(mark, Capture::RELEASE);
+		for i in 0..typing.evaluator.tree.count(declaration.parameters) {
+			typing.captures.scoped(typing.evaluator.binding(declaration.parameters, i).name, NONE);
+		}
+		self.later_all(typing, declaration.ensures, Capture::READ);
+		typing.captures.later(NONE, Capture::SCOPE);
+		typing.captures.later(declaration.body, Capture::VALUE);
+		self.later_all(typing, declaration.requires, Capture::READ);
+	}
+
+	method& later_all(typing: &mut Typing, list: usize, how: usize) {
+		let i = typing.evaluator.tree.count(list);
+		while i != 0 {
+			i -= 1;
+			let item = typing.evaluator.tree.item(list, i);
+			let found = typing.evaluator.tree.nodes.try_index(item).or_panic();
+			if found.kind == BINDING {
+				typing.captures.later(Binding::of(found).value, how);
+			} else if found.kind != PIECE {
+				typing.captures.later(item, how);
+			}
+		}
+	}
+
+	method& origin(typing: &Typing, binder: usize) -> usize {
+		self.shape(*typing.captures.origins.try_index(binder).or_panic())
+	}
+
+	method& catch(typing: &mut Typing, around: usize, name: str, how: usize) {
+		let binder = typing.captures.binder(name);
+		if binder is Some {
+			if how == Capture::WRITE
+				|| (how == Capture::VALUE && typing.loose(self.origin(typing, binder as Some)))
+			{
+				let seen = typing.captures.visible;
+				typing.captures.later(seen, Capture::SEEN);
+				typing.captures.visible = binder as Some;
+				let origin = *typing.captures.origins.try_index(binder as Some).or_panic();
+				typing.captures.later(origin, Capture::WRITE);
+			}
+			return;
+		}
+		let rank = self.outer(name, around);
+		if rank is None {
+			return;
+		}
+		let ty = self.local(rank as Some);
+		if ty == 0 {
+			typing.captures.lost = true;
+			return;
+		}
+		let writes = how == Capture::WRITE || (how == Capture::VALUE && typing.writes(ty));
+		typing.captures.hold(
+			name,
+			ty,
+			if how == Capture::VALUE && typing.owning(ty) {
+				Capture::MOVES
+			} else if writes {
+				Capture::WRITES
+			} else {
+				Capture::READS
+			},
+		);
+	}
+
+	method& mark_used(typing: &mut Typing, around: usize, node: usize, how: usize) {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		let kind = found.kind;
+		let place = usize::max(how, Capture::READ);
+		if kind == NAME {
+			self.catch(typing, around, Named::of(&found).name, how);
+		} else if kind == FIELD {
+			let base = Access::of(&found).base;
+			typing.captures.later(
+				base,
+				if how == Capture::VALUE { self.partly(typing, node) } else { how },
+			);
+		} else if kind == INDEX {
+			typing.captures.later(Index::of(&found).index, Capture::VALUE);
+			typing.captures.later(Index::of(&found).base, place);
+		} else if kind == UNARY {
+			typing.captures.later(
+				Unary::of(&found).operand,
+				if Unary::of(&found).operator == DEREF {
+					place
+				} else if Unary::of(&found).operator == TRY {
+					Capture::VALUE
+				} else {
+					Capture::READ
+				},
+			);
+		} else if kind == BORROW {
+			typing.captures.later(
+				Borrow::of(&found).operand,
+				if Borrow::of(&found).mutable { Capture::WRITE } else { Capture::READ },
+			);
+		} else if kind == BINARY {
+			typing.captures.later(Binary::of(&found).right, Capture::READ);
+			typing.captures.later(Binary::of(&found).left, Capture::READ);
+		} else if kind == CAST {
+			typing.captures.later(
+				Cast::of(&found).value,
+				if how == Capture::WRITE { Capture::WRITE } else { Capture::VALUE },
+			);
+		} else if kind == CALL {
+			self.invoked(typing, around, Call::of(&found), how);
+		} else {
+			self.built(typing, node, how);
+		}
+	}
+
+	method& built(typing: &mut Typing, node: usize, how: usize) {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		let kind = found.kind;
+		if kind == LITERAL {
+			self.later_all(typing, Literal::of(&found).fields, Capture::VALUE);
+		} else if kind == LIST {
+			self.later_all(typing, Items::of(&found).items, Capture::VALUE);
+		} else if kind == FORMATTED {
+			typing.captures.later(Formatted::of(&found).written, Capture::READ);
+		} else if kind == REPEAT {
+			typing.captures.later(Repeat::of(&found).count, Capture::VALUE);
+			typing.captures.later(Repeat::of(&found).value, Capture::VALUE);
+		} else if kind == IF {
+			typing.captures.later(If::of(&found).otherwise, how);
+			typing.captures.later(If::of(&found).then, how);
+			typing.captures.later(If::of(&found).condition, Capture::VALUE);
+		} else if kind == BLOCK {
+			let block = Block::of(&found);
+			let mark = typing.captures.bound.len;
+			typing.captures.later(mark, Capture::RELEASE);
+			typing.captures.later(block.tail, how);
+			self.later_all(typing, block.statements, Capture::VALUE);
+		} else if kind == FUNCTION {
+			self.lambda(typing, Function::of(&found).declaration);
+		} else {
+			self.runs(typing, node);
+		}
+	}
+
+	method& runs(typing: &mut Typing, node: usize) {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		let kind = found.kind;
+		if kind == LET || kind == CONST {
+			typing.captures.later(node, Capture::SCOPE);
+			typing.captures.later(Let::of(&found).value, Capture::VALUE);
+		} else if kind == UNPACK {
+			let unpack = Unpack::of(&found);
+			self.later_all(typing, unpack.parts, Capture::VALUE);
+			typing.captures.later(unpack.whole, Capture::VALUE);
+		} else if kind == ASSIGN {
+			typing.captures.later(Assign::of(&found).value, Capture::VALUE);
+			typing.captures.later(Assign::of(&found).target, Capture::WRITE);
+		} else if kind == WHILE {
+			typing.captures.later(While::of(&found).body, Capture::VALUE);
+			typing.captures.later(While::of(&found).condition, Capture::VALUE);
+		} else if kind == FOR {
+			let mark = typing.captures.bound.len;
+			typing.captures.later(mark, Capture::RELEASE);
+			typing.captures.later(For::of(&found).body, Capture::VALUE);
+			typing.captures.later(node, Capture::SCOPE);
+			typing.captures.later(For::of(&found).to, Capture::VALUE);
+			typing.captures.later(For::of(&found).from, Capture::VALUE);
+		} else if kind == EACH {
+			let mark = typing.captures.bound.len;
+			typing.captures.later(mark, Capture::RELEASE);
+			typing.captures.later(Each::of(&found).body, Capture::VALUE);
+			typing.captures.later(node, Capture::SCOPE);
+			typing.captures.later(Each::of(&found).iterable, Capture::VALUE);
+		} else if kind == RETURN {
+			typing.captures.later(Return::of(&found).value, Capture::VALUE);
+		} else if kind == FACT {
+			typing.captures.later(Fact::of(&found).value, Capture::READ);
+		} else if kind == FORALL {
+			let mark = typing.captures.bound.len;
+			typing.captures.later(mark, Capture::RELEASE);
+			typing.captures.later(Forall::of(&found).body, Capture::READ);
+			typing.captures.later(Forall::of(&found).guard, Capture::READ);
+			typing.captures.later(node, Capture::SCOPE);
+		} else if kind == UPDATE {
+			let update = Update::of(&found);
+			typing.captures.later(update.body, Capture::VALUE);
+			self.later_all(typing, update.lines, Capture::READ);
+			typing.captures.later(update.target, Capture::WRITE);
+		}
+	}
+
+	method& invoked(typing: &mut Typing, around: usize, call: Call, how: usize) {
+		let i = typing.evaluator.tree.count(call.arguments);
+		while i != 0 {
+			i -= 1;
+			let value = typing.evaluator.binding(call.arguments, i).value;
+			typing.captures.later(
+				value,
+				if typing.loose(self.shape(value)) { Capture::WRITE } else { Capture::VALUE },
+			);
+		}
+		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if callee.kind == FIELD {
+			typing.captures.later(Access::of(&callee).base, self.receives(typing, call, how));
+		} else if callee.kind == NAME {
+			let name = Named::of(&callee).name;
+			let rank = self.outer(name, around);
+			let held: usize = if rank is Some { self.local(rank as Some) } else { 0 };
+			if rank is Some && held == 0 && typing.captures.binder(name) is None {
+				typing.captures.lost = true;
+			} else if held != 0 && typing.item(held) is Some {
+				self.catch(typing, around, name, Capture::READ);
+			} else if held != 0 && typing.find(held, "call", self.scope, callee.at) != 0 {
+				let taken = typing.received(
+					typing.find(held, "call", self.scope, callee.at),
+					Capture::VALUE,
+				);
+				self.catch(
+					typing,
+					around,
+					name,
+					if taken == Capture::VALUE { Capture::VALUE } else { Capture::WRITE },
+				);
+			}
+		} else {
+			typing.captures.later(call.callee, Capture::VALUE);
+		}
+	}
+
+	method& receives(typing: &mut Typing, call: Call, how: usize) -> usize {
+		let access = Access::of(&typing.evaluator.tree.expect(call.callee, FIELD));
+		let base = self.shape(access.base);
+		let method: usize = if base == 0 {
+			0
+		} else {
+			typing.find(base, access.name, self.scope, typing.evaluator.at(call.callee))
+		};
+		let reads = method == 0 && typing.unwraps(base, access.name);
+		if reads { Capture::READ } else { typing.received(method, how) }
+	}
+
+	method& partly(typing: &mut Typing, node: usize) -> usize {
+		let ty = self.shape(node);
+		if ty != 0 && typing.owning(ty) {
+			Capture::VALUE
+		} else if ty != 0 && !typing.writes(ty) {
+			Capture::READ
+		} else {
+			Capture::WRITE
+		}
+	}
+
+	/// What the solved expression at `node` gives, or 0.
+	method& shape(node: usize) -> usize {
+		let found = self.found.get(&node);
+		if found is Some { (found as Some).ty.into_usize() } else { 0 }
+	}
+
+	/// Where the local `name` is among the first `count` in scope.
+	method& outer(name: str, count: usize) -> Option<usize> {
+		let i = usize::min(count, self.names.len);
+		while i != 0 {
+			i -= 1;
+			if *self.names.try_index(i).or_panic() == name {
+				return Option::Some(i);
+			}
+		}
+		Option::None()
+	}
+
+	/// What the local at `rank` is where the walk stands, or 0.
+	method& local(rank: usize) -> usize {
+		Self::raw(Self::type_of(*self.held.try_index(rank).or_panic()))
 	}
 
 	/// Solves what the function `id` states of itself: its `where`, read with its parameters in
@@ -705,8 +1197,9 @@ impl Solving {
 	}
 
 	/// Whether the expression at `node` reads a local, which makes it code for when the program
-	/// runs. A block, an `if` and a nested function always are.
-	mut method& mentions(typing: &Typing, node: usize) -> bool {
+	/// runs. A block and an `if` always are, and an anonymous function is when it uses a local,
+	/// or when what it uses cannot be told.
+	mut method& mentions(typing: &mut Typing, node: usize) -> bool {
 		let mark = self.pending.len;
 		self.pending.push(node);
 		let local = false;
@@ -715,12 +1208,11 @@ impl Solving {
 			let found = *typing.evaluator.tree.nodes.try_index(at).or_panic();
 			if found.kind == NAME {
 				local = self.rank(Named::of(&found).name) is Some;
-			} else if found.kind == IF
-				|| found.kind == BLOCK
-				|| found.kind == FORALL
-				|| found.kind == FUNCTION
-			{
+			} else if found.kind == IF || found.kind == BLOCK || found.kind == FORALL {
 				local = true;
+			} else if found.kind == FUNCTION {
+				let lambda = self.closes(typing, at);
+				local = lambda is None || (lambda as Some).made != 0;
 			} else {
 				typing.evaluator.tree.parts(at, &mut self.pending);
 			}
@@ -790,11 +1282,11 @@ impl Solving {
 			return Option::Some(self.expanded(typing, from, value.id(), expected));
 		}
 		let own = typing.evaluator.settled(node, self.scope)?;
-		Option::Some(
-			Self::solved(
-				typing.materialized(value, if own == 0 { Self::raw(expected) } else { own })
-			)
-		)
+		let ty = typing.materialized(value, if own == 0 { Self::raw(expected) } else { own });
+		if value is Function && ty != 0 && !Self::told(typing, function_named(value.id())?) {
+			return Option::Some(Self::unsolved());
+		}
+		Option::Some(Self::solved(ty))
 	}
 
 	/// The code the ideal fn called at `from` gave, when the walk read it.
@@ -813,14 +1305,15 @@ impl Solving {
 	) -> Option<Typed> {
 		self.codes.insert(from, code);
 		let splice = *typing.evaluator.splices.try_index(code).or_panic();
-		if !splice.built {
-			return self.expr(typing, splice.node, expected);
-		}
+		let around = replace(usize)(&mut self.expanding, from);
 		let outer = self.scope;
-		typing.evaluator.scopes.all.try_index(splice.scope).or_panic().parent = outer;
-		self.scope = splice.scope;
+		if splice.built {
+			typing.evaluator.scopes.all.try_index(splice.scope).or_panic().parent = outer;
+			self.scope = splice.scope;
+		}
 		let value = self.expr(typing, splice.node, expected);
 		self.scope = outer;
+		self.expanding = around;
 		value
 	}
 
@@ -882,7 +1375,9 @@ impl Solving {
 			let repeat = While::of(&found);
 			self.expr(typing, repeat.condition, type_named(typing.known.boolean));
 			let before = self.held.clone();
+			self.loops.push(self.names.len);
 			self.expr(typing, repeat.body, Self::any());
+			self.loops.try_pop();
 			self.join(&before);
 			return if typing.endless(repeat.condition) {
 				Self::unsolved()
@@ -938,7 +1433,53 @@ impl Solving {
 		if found.kind == UPDATE {
 			return self.update(typing, Update::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == FUNCTION {
+			return self.anonymous(typing, node, expected);
+		}
 		Self::unsolved()
+	}
+
+	/// An anonymous function that uses a local is a closure: what the literal that builds one
+	/// gives, which names or borrows each local it holds. It is left unsolved where what its
+	/// `call` gives is not. A probing walk reads its body in place and leaves it unsolved too.
+	mut method& anonymous(
+		typing: &mut Typing,
+		node: usize,
+		expected: Option<TypeId>,
+	) -> Option<Typed> {
+		if self.probing {
+			self.nested(
+				typing,
+				Function::of(&typing.evaluator.tree.expect(node, FUNCTION)).declaration,
+			);
+			return Self::unsolved();
+		}
+		let lambda = self.closes(typing, node)?;
+		if lambda.made == 0 {
+			return Self::unsolved();
+		}
+		let call = typing.evaluator.method_named(lambda.ty, "call", typing.evaluator.at(node));
+		if !Self::told(typing, function_named(call.or_panic()).or_panic()) {
+			return Self::unsolved();
+		}
+		self.expr(typing, lambda.made, expected)
+	}
+
+	/// Whether what `function` gives is known. A result written `infer` is known once the body
+	/// is solved, and the evaluator is told then: what a function implements as a value
+	/// follows from what it gives.
+	fn told(typing: &mut Typing, function: FunctionId) -> bool {
+		if typing.evaluator.signature(function.into_usize()).result != 0 {
+			return true;
+		}
+		let known = Self::signed(typing, function);
+		if known.result == 0 {
+			return false;
+		}
+		typing.evaluator.functions
+			.try_index(function.into_usize())
+			.or_panic().signature = Option<Signature>::Some(known);
+		true
 	}
 
 	/// `update x.fact with { .. } by { .. }` gives what its `by` gives. One of a place other
@@ -2209,8 +2750,10 @@ impl Solving {
 	) {
 		let before = self.held.clone();
 		typing.renewed(name, node);
+		self.loops.push(self.names.len);
 		self.give(name, counted);
 		self.expr(typing, body, Self::any());
+		self.loops.try_pop();
 		typing.renewed(name, body);
 		self.names.try_pop();
 		self.held.try_pop();
@@ -2392,6 +2935,14 @@ impl Solving {
 			typing.size(ty, typing.evaluator.at(binding.value));
 		}
 		self.give(binding.name, self.bound(typing, ty));
+		if binding.name.len != 0 && binding.name[0] == '~' {
+			if ty == 0 {
+				self.unnamed = true;
+			} else {
+				let kind = typing.evaluator.typed_name(binding.name);
+				typing.evaluator.scopes.bind(self.scope, kind, Value::Type(ty));
+			}
+		}
 		if Self::is_never(typing, value) {
 			value
 		} else {

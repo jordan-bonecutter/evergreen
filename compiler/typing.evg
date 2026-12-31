@@ -1,12 +1,14 @@
 use anchor::anchor;
 use builtin;
 use capture::Capture;
+use captures::Captures;
 use clause::spoken_at;
 use declaration::Declaration;
 use field_found::FieldFound;
 use evaluator::Evaluator;
 use inst::Inst;
 use integer::Integer128;
+use lambda::Lambda;
 use local::Local;
 use function_id::FunctionId;
 use type_id::TypeId;
@@ -44,9 +46,10 @@ type Typing = struct {
 	meta: usize;
 	raw: usize;
 	relays: HashMap(usize, usize);
-	closures: HashMap(u64, usize);
+	lambdas: HashMap(u64, Lambda);
 	captured: HashMap(usize, Span);
 	held: Vec<Capture>;
+	captures: Captures;
 	dependent: Notes;
 	inferred: HashMap(FunctionId, Option<TypeId>);
 	solving: Vec<FunctionId>;
@@ -60,9 +63,10 @@ impl Typing {
 			ownership: Ownership::new(),
 			aliased: HashMap(u64, bool)::new(),
 			relays: HashMap(usize, usize)::new(),
-			closures: HashMap(u64, usize)::new(),
+			lambdas: HashMap(u64, Lambda)::new(),
 			captured: HashMap(usize, Span)::new(),
 			held: Vec<Capture>::new(),
+			captures: Captures::new(),
 			dependent: Notes::new(),
 			inferred: HashMap(FunctionId, Option<TypeId>)::new(),
 			solving: Vec<FunctionId>::new(),
@@ -1986,10 +1990,25 @@ impl Typing {
 	}
 
 	/// The type a compile-time `value` has as a machine value where a `expected` is wanted, 0
-	/// for nothing wanted. 0 when it has none there, or is a function or a type.
-	method& materialized(value: Value, expected: usize) -> usize {
+	/// for nothing wanted. A function is a pointer to it where one is wanted, and otherwise a
+	/// value of its own type. 0 when it has none there, or is a type.
+	mut method& materialized(value: Value, expected: usize) -> usize {
 		if value is Unit {
 			return self.evaluator.types.unit;
+		}
+		if value is Function
+			&& expected != 0
+			&& self.evaluator.types.all.try_index(expected).or_panic().is_routine()
+		{
+			return expected;
+		}
+		if value is Function
+			&& !self.is_ideal(value.id())
+			&& self.evaluator.op_of(value.id()) == 0
+			&& !self.depends(value.id())
+			&& !self.is_prop(value.id())
+		{
+			return self.evaluator.item_type(value.id());
 		}
 		if value is Function || value is Type {
 			return 0;
@@ -2471,32 +2490,58 @@ impl Typing {
 			|| (self.pointee(ty) != 0 && self.kind(self.pointee(ty)) == TypeInfo::ARRAY_HEAD)
 	}
 
-	/// The type of the closure the anonymous function at `node` makes in `scope`, whose
-	/// declaration is `written`, holding what it `caught` of the locals around it: a struct of a
-	/// field for each, by its name, and one member `call`, the function with the closure before
-	/// its own parameters. `call` takes the closure itself when it moves something caught out,
-	/// and a reference to it otherwise. Made once for a function in a scope, by whoever asks
-	/// first; `captured` then tells what its `call` holds, a span of `held`.
-	mut method& closure(
-		node: usize,
-		written: usize,
-		caught: &Vec<Capture>,
-		scope: usize,
-		at: usize,
-	) -> usize {
+	/// The open type the node `stated` names, one a type parameter told by a block stands for,
+	/// or 0.
+	method& open_at(stated: usize) -> usize {
+		if stated == NONE {
+			return 0;
+		}
+		let found = self.evaluator.tree.nodes.try_index(stated).or_panic();
+		if found.kind != KNOWN || self.evaluator.opened.get(&Known::of(found).ty) is None {
+			return 0;
+		}
+		Known::of(found).ty
+	}
+
+	/// What the anonymous function at `node` was found to be in `scope`, when it was.
+	method& lambda(node: usize, scope: usize) -> Option<Lambda> {
+		Option::Some(*self.lambdas.get(&((node.into_u64() << 32) | scope.into_u64()))?)
+	}
+
+	/// Settles what the anonymous function at `node` is in `scope`, whose declaration is
+	/// `written`, from what `captures` caught of the locals around it. Having caught none it is a
+	/// plain function. Otherwise it is a closure, whose type is a struct of a field for each
+	/// capture, by its name, and one member `call`, the function with the closure before its own
+	/// parameters. `call` takes the closure itself when it moves something caught out, and a
+	/// reference to it otherwise. The literal that builds the closure names each local, or
+	/// borrows it. Settled once for a function in a scope, by whoever asks first.
+	mut method& closure(node: usize, written: usize, scope: usize, at: usize) -> Lambda {
 		let key = (node.into_u64() << 32) | scope.into_u64();
-		let known = self.closures.get(&key);
+		let known = self.lambdas.get(&key);
 		if known is Some {
 			return *(known as Some);
 		}
+		let caught = self.captures.caught.len;
+		if caught == 0 {
+			let plain = Lambda { ty: 0, made: 0, first: 0, count: 0 };
+			self.lambdas.insert(key, plain);
+			return plain;
+		}
+		self.evaluator.tree.declarations.try_index(written).or_panic().captures = true;
 		let declaration = *self.evaluator.tree.declarations.try_index(written).or_panic();
 		let fields = Vec<usize>::new();
+		let given = Vec<usize>::new();
 		let once = false;
-		for i in 0..caught.len {
-			let capture = *(caught.try_index(i) as Some);
+		for i in 0..caught {
+			let capture = *(self.captures.caught.try_index(i) as Some);
 			once = once || capture.need == Capture::MOVES;
 			let held = self.evaluator.tree.known(self.holding(capture), at);
 			fields.push(self.evaluator.tree.bound(capture.name, held, at));
+			let value = self.evaluator.tree.named(capture.name, at);
+			if capture.borrowed {
+				value = self.evaluator.tree.lent(value, capture.need == Capture::WRITES, at);
+			}
+			given.push(self.evaluator.tree.bound(capture.name, value, at));
 		}
 		let own = self.evaluator.tree.named("Self", at);
 		let parameters = Vec<usize>::new();
@@ -2528,12 +2573,22 @@ impl Typing {
 		self.evaluator.types.all.try_index(ty).or_panic().name = "fn";
 		let call = self.evaluator.method_named(ty, "call", at).or_panic();
 		self.evaluator.named.insert(ty, call);
-		self.closures.insert(key, ty);
-		self.captured.insert(call, Span { start: self.held.len, count: caught.len });
-		for i in 0..caught.len {
-			self.held.push(*(caught.try_index(i) as Some));
+		let literal = Literal {
+			ty: self.evaluator.tree.known(ty, at),
+			fields: self.evaluator.tree.list(&given),
+		};
+		let lambda = Lambda {
+			ty: ty,
+			made: self.evaluator.tree.add(Node { kind: LITERAL, at: at, payload: literal }),
+			first: self.held.len,
+			count: caught,
+		};
+		self.lambdas.insert(key, lambda);
+		self.captured.insert(call, Span { start: self.held.len, count: caught });
+		for i in 0..caught {
+			self.held.push(*(self.captures.caught.try_index(i) as Some));
 		}
-		ty
+		lambda
 	}
 
 	mut method& holding(capture: Capture) -> usize {

@@ -2,13 +2,17 @@ use capture::Capture;
 use reason::Reason;
 use visit::Visit;
 
+/// Where the walk stands that finds what an anonymous function uses of the locals around it:
+/// `bound` holds the names the function itself binds there, `origins` the value each was bound
+/// to, `visits` what is yet to be walked, and `caught` what was found. `lost` says a local it
+/// uses has no type yet.
 type Captures = struct {
 	bound: Vec<str>;
 	origins: Vec<usize>;
 	visible: usize;
 	caught: Vec<Capture>;
 	visits: Vec<Visit>;
-	reasons: Vec<Reason>;
+	lost: bool;
 };
 
 impl Captures {
@@ -19,17 +23,8 @@ impl Captures {
 			visible: 0,
 			caught: Vec<Capture>::new(),
 			visits: Vec<Visit>::new(),
-			reasons: Vec<Reason>::new(),
+			lost: false,
 		}
-	}
-
-	method& reason(function: usize, slot: usize) -> Option<Reason> {
-		for i in 0..self.reasons.len {
-			if self.reasons[i].function == function && self.reasons[i].slot == slot {
-				return Option::Some(self.reasons[i]);
-			}
-		}
-		Option::None()
 	}
 
 	mut method& later(node: usize, how: usize) {
@@ -61,7 +56,7 @@ impl Captures {
 		Option::None()
 	}
 
-	mut method& catch(name: str, ty: usize, need: usize) {
+	mut method& hold(name: str, ty: usize, need: usize) {
 		for i in 0..self.caught.len {
 			if self.caught[i].name == name {
 				let most = usize::max(self.caught[i].need, need);
@@ -69,6 +64,13 @@ impl Captures {
 				return;
 			}
 		}
-		self.caught.push(Capture { name: name, ty: ty, need: need, borrowed: false });
+		self.caught.push(Capture {
+			name: name,
+			ty: ty,
+			need: need,
+			borrowed: false,
+			why: Reason::NONE,
+			seen: 0,
+		});
 	}
 }

@@ -4,7 +4,6 @@ use builtins::pointer_free;
 use called::Called;
 use called_at::CalledAt;
 use capture::Capture;
-use captures::Captures;
 use clause::cast_named;
 use declaration::Declaration;
 use draft::Draft;
@@ -155,7 +154,7 @@ type Lowering = struct {
 	reads: Vec<usize>;
 	shields: Vec<Operand>;
 	depths: Vec<Integer128>;
-	captures: Captures;
+	reasons: Vec<Reason>;
 	early: Vec<Routine>;
 	earlier: HashMap(usize, usize);
 	kin: HashMap(str, usize);
@@ -259,7 +258,7 @@ impl Lowering {
 			reads: Vec<usize>::new(),
 			shields: Vec<Operand>::new(),
 			depths: Vec<Integer128>::new(),
-			captures: Captures::new(),
+			reasons: Vec<Reason>::new(),
 			early: Vec<Routine>::new(),
 			earlier: HashMap(usize, usize)::new(),
 			kin: HashMap(str, usize)::new(),
@@ -5181,7 +5180,7 @@ impl Lowering {
 			return self.any_local(Items::of(found).items);
 		}
 		if kind == FUNCTION {
-			return self.catches(Function::of(found).declaration);
+			return self.lambda(node, self.typing.evaluator.at(node)).made != 0;
 		}
 		kind == IF || kind == BLOCK || kind == FORALL
 	}
@@ -9123,7 +9122,7 @@ impl Lowering {
 			return self.block(node, expected);
 		}
 		if kind == FUNCTION {
-			return self.closure(Function::of(&found), node, at);
+			return self.closure(node, at);
 		}
 		self.fail(at, "this exists only at compile time")
 	}
@@ -9166,36 +9165,63 @@ impl Lowering {
 		}
 	}
 
-	mut method& closure(function: Function, node: usize, at: usize) -> Operand {
-		if !self.catches(function.declaration) {
+	/// What the anonymous function at `node` is. The solver settles it on its walk of the
+	/// function; where it passed the function over, or did not know a local it uses, the same
+	/// rule settles it here, with the locals as lowering knows them.
+	mut method& lambda(node: usize, at: usize) -> Lambda {
+		let known = self.typing.lambda(node, self.draft.scope);
+		if known is Some {
+			return known as Some;
+		}
+		let standing = Solving::standing(
+			self.draft.scope,
+			self.typing.evaluator.tree.declarations
+				.try_index(
+					self.typing.evaluator.functions
+						.try_index(self.draft.routine)
+						.or_panic().declaration
+				)
+				.or_panic().body,
+			self.expanding,
+		);
+		if self.draft.loops.len != 0 {
+			standing.loops.push(self.draft.loops.last().locals);
+		}
+		standing.enclosed = self.draft.enclosed;
+		standing.caught = self.draft.captured.count;
+		for i in 0..self.draft.locals.len {
+			let held = *self.draft.locals.try_index(i).or_panic();
+			let ty = held.operand.ty;
+			if i >= self.draft.enclosed && i < self.draft.enclosed + self.draft.captured.count {
+				let capture = *self.typing.held
+					.try_index(self.draft.captured.start + i - self.draft.enclosed)
+					.or_panic();
+				if !capture.borrowed {
+					ty = self.typing.holding(capture);
+				}
+			}
+			standing.give(held.name, Solving::solved(ty));
+		}
+		let settled = standing.closes(&mut self.typing, node);
+		if settled is None {
 			self.fail(at, "this exists only at compile time");
 		}
-		let given = Vec<usize>::new();
-		for i in 0..self.captures.caught.len {
-			let capture = *(self.captures.caught.try_index(i) as Some);
-			let plain = !self.typing.owning(capture.ty) && !self.typing.writes(capture.ty);
-			capture.borrowed = capture.need != Capture::MOVES
-				&& (!plain || capture.need == Capture::WRITES)
-				&& self.reused(capture, node, at);
-			*(self.captures.caught.try_index(i) as Some) = capture;
-			let name = self.typing.evaluator.tree.named(capture.name, at);
-			let value = name;
-			if capture.borrowed {
-				value = self.typing.evaluator.tree.lent(name, capture.need == Capture::WRITES, at);
-			}
-			given.push(self.typing.evaluator.tree.bound(capture.name, value, at));
+		settled as Some
+	}
+
+	mut method& closure(node: usize, at: usize) -> Operand {
+		let lambda = self.lambda(node, at);
+		if lambda.made == 0 {
+			self.fail(at, "this exists only at compile time");
 		}
-		let ty = self.typing.closure(
-			node,
-			function.declaration,
-			&self.captures.caught,
-			self.draft.scope,
-			at,
-		);
-		let call = self.typing.evaluator.method_named(ty, "call", at).or_panic();
-		let known = self.typing.evaluator.tree.known(ty, at);
-		let initializers = self.typing.evaluator.tree.list(&given);
-		let made = self.literal(Literal { ty: known, fields: initializers }, at);
+		for i in 0..lambda.count {
+			let capture = *self.typing.held.try_index(lambda.first + i).or_panic();
+			if capture.why != Reason::NONE {
+				self.because(capture.name, capture.why, capture.seen);
+			}
+		}
+		let made = self.expr(lambda.made, 0);
+		let call = self.typing.evaluator.method_named(lambda.ty, "call", at).or_panic();
 		let result = self.signed(call, at).result;
 		if self.settling != 0 {
 			self.typing.evaluator.opened.insert(self.settling, result);
@@ -9210,7 +9236,7 @@ impl Lowering {
 	mut method& opens(node: usize) -> usize {
 		let found = self.typing.evaluator.tree.expect(node, FUNCTION);
 		let declaration = Function::of(&found).declaration;
-		let open = self.open_at(
+		let open = self.typing.open_at(
 			self.typing.evaluator.tree.declarations.try_index(declaration).or_panic().result
 		);
 		if open == 0 {
@@ -9231,18 +9257,6 @@ impl Lowering {
 		open
 	}
 
-	/// The open type the node `stated` names, one a type parameter told by a block stands for, or 0.
-	method& open_at(stated: usize) -> usize {
-		if stated == NONE {
-			return 0;
-		}
-		let found = self.typing.evaluator.tree.nodes.try_index(stated).or_panic();
-		if found.kind != KNOWN || self.typing.evaluator.opened.get(&Known::of(found).ty) is None {
-			return 0;
-		}
-		Known::of(found).ty
-	}
-
 	/// What the open type `open` was settled as by the first block that gave it, or 0.
 	method& settled_open(open: usize) -> usize {
 		let known = self.typing.evaluator.opened.get(&open);
@@ -9255,357 +9269,25 @@ impl Lowering {
 			&& *self.typing.evaluator.working.last() == self.draft.routine
 	}
 
-	mut method& reused(capture: Capture, node: usize, at: usize) -> bool {
-		let rank = self.draft.rank(capture.name);
-		if (self.typing.kind(capture.ty) == TypeInfo::REF
-			&& !self.typing.evaluator.types.all.try_index(capture.ty).or_panic().mutable)
-			|| (rank >= self.draft.enclosed
-				&& rank < self.draft.enclosed + self.draft.captured.count)
-		{
-			return true;
-		}
-		if self.draft.loops.len != 0 && rank < self.draft.loops.last().locals {
-			self.because(capture.name, Reason::LOOPED, at);
-			return true;
-		}
-		let limit = self.typing.evaluator.tree.declarations
-			.try_index(
-				self.typing.evaluator.functions.try_index(self.draft.routine).or_panic().declaration
-			)
-			.or_panic().body;
-		let code = if node < limit { node } else { self.written_in(node) };
-		let own = self.typing.evaluator.arm_after(code);
-		let first = if node < limit { node + 1 } else { self.expanding };
-		for i in first..limit {
-			if own < i && i <= code {
-				continue;
-			}
-			let found = self.typing.evaluator.tree.nodes.try_index(i).or_panic();
-			if found.kind == NAME && Named::of(found).name == capture.name {
-				let later = found.at;
-				self.because(capture.name, Reason::USED, later);
-				return true;
+	/// Why the closure made in `function` borrows the local in `slot`, where a reason was noted.
+	method& borrowed_for(function: usize, slot: usize) -> Option<Reason> {
+		for i in 0..self.reasons.len {
+			if self.reasons[i].function == function && self.reasons[i].slot == slot {
+				return Option::Some(self.reasons[i]);
 			}
 		}
-		false
+		Option::None()
 	}
 
 	mut method& because(name: str, why: usize, at: usize) {
 		let held = self.local(name).or_panic();
 		if !held.indirect {
-			self.captures.reasons.push(Reason {
+			self.reasons.push(Reason {
 				function: self.draft.routine,
 				slot: held.place.slot,
 				why: why,
 				at: at,
 			});
-		}
-	}
-
-	/// The node the program wrote that the function at `node`, which ideal code made, runs: what
-	/// comes after it in the program comes after the function.
-	method& written_in(node: usize) -> usize {
-		let tree = &self.typing.evaluator.tree;
-		let found = tree.nodes.try_index(node).or_panic();
-		if found.kind != FUNCTION {
-			return node;
-		}
-		let body = tree.declarations.try_index(Function::of(found).declaration).or_panic().body;
-		let block = tree.nodes.try_index(body).or_panic();
-		if block.kind == BLOCK { Block::of(block).tail } else { node }
-	}
-
-	mut method& catches(declaration: usize) -> bool {
-		self.captures.caught.clear();
-		self.captures.release(0);
-		if self.draft.locals.len != 0 {
-			self.lambda(declaration);
-		}
-		while self.captures.visits.len != 0 {
-			let visit = self.captures.visits.try_pop() as Some;
-			self.visit(visit.node, visit.how);
-		}
-		if self.captures.caught.len != 0 {
-			self.typing.evaluator.tree.declarations
-				.try_index(declaration)
-				.or_panic().captures = true;
-		}
-		self.captures.caught.len != 0
-	}
-
-	mut method& visit(node: usize, how: usize) {
-		if how == Capture::RELEASE {
-			self.captures.release(node);
-		} else if how == Capture::SEEN {
-			self.captures.visible = node;
-		} else if how == Capture::SCOPE {
-			self.scope(node);
-		} else if node != NONE {
-			self.mark_used(node, how);
-		}
-	}
-
-	mut method& scope(node: usize) {
-		let found = self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		if found.kind == LET || found.kind == CONST {
-			self.captures.scoped(Let::of(found).name, Let::of(found).value);
-		} else if found.kind == FOR {
-			self.captures.scoped(For::of(found).name, NONE);
-		} else if found.kind == EACH {
-			self.captures.scoped(Each::of(found).name, NONE);
-		} else if found.kind == FORALL {
-			self.captures.scoped(Forall::of(found).name, NONE);
-		} else {
-			self.captures.scoped("result", NONE);
-		}
-	}
-
-	mut method& lambda(index: usize) {
-		let declaration = *self.typing.evaluator.tree.declarations.try_index(index).or_panic();
-		if declaration.name != ""
-			|| declaration.ideal
-			|| declaration.is_op
-			|| declaration.body == NONE
-		{
-			return;
-		}
-		let mark = self.captures.bound.len;
-		self.captures.later(mark, Capture::RELEASE);
-		for i in 0..self.typing.evaluator.tree.count(declaration.parameters) {
-			self.captures.scoped(
-				self.typing.evaluator.binding(declaration.parameters, i).name,
-				NONE,
-			);
-		}
-		self.later_all(declaration.ensures, Capture::READ);
-		self.captures.later(NONE, Capture::SCOPE);
-		self.captures.later(declaration.body, Capture::VALUE);
-		self.later_all(declaration.requires, Capture::READ);
-	}
-
-	mut method& later_all(list: usize, how: usize) {
-		let i = self.typing.evaluator.tree.count(list);
-		while i != 0 {
-			i -= 1;
-			let item = self.typing.evaluator.tree.item(list, i);
-			let found = self.typing.evaluator.tree.nodes.try_index(item).or_panic();
-			if found.kind == BINDING {
-				self.captures.later(Binding::of(found).value, how);
-			} else if found.kind != PIECE {
-				self.captures.later(item, how);
-			}
-		}
-	}
-
-	mut method& origin(binder: usize) -> usize {
-		let seen = self.captures.visible;
-		self.captures.visible = binder;
-		let ty = self.shape(*self.captures.origins.try_index(binder).or_panic());
-		self.captures.visible = seen;
-		ty
-	}
-
-	mut method& catch(name: str, how: usize, at: usize) {
-		let binder = self.captures.binder(name);
-		if binder is Some {
-			if how == Capture::WRITE
-				|| (how == Capture::VALUE && self.typing.loose(self.origin(binder as Some)))
-			{
-				let seen = self.captures.visible;
-				self.captures.later(seen, Capture::SEEN);
-				self.captures.visible = binder as Some;
-				let origin = *self.captures.origins.try_index(binder as Some).or_panic();
-				self.captures.later(origin, Capture::WRITE);
-			}
-			return;
-		}
-		let held = self.local(name);
-		if held is None {
-			return;
-		}
-		let ty = (held as Some).ty;
-		let writes = how == Capture::WRITE || (how == Capture::VALUE && self.typing.writes(ty));
-		self.captures.catch(
-			name,
-			ty,
-			if how == Capture::VALUE && self.typing.owning(ty) {
-				Capture::MOVES
-			} else if writes {
-				Capture::WRITES
-			} else {
-				Capture::READS
-			},
-		);
-	}
-
-	mut method& mark_used(node: usize, how: usize) {
-		let found = self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		let kind = found.kind;
-		let place = usize::max(how, Capture::READ);
-		if kind == NAME {
-			self.catch(Named::of(found).name, how, found.at);
-		} else if kind == FIELD {
-			let base = Access::of(found).base;
-			self.captures.later(base, if how == Capture::VALUE { self.partly(node) } else { how });
-		} else if kind == INDEX {
-			self.captures.later(Index::of(found).index, Capture::VALUE);
-			self.captures.later(Index::of(found).base, place);
-		} else if kind == UNARY {
-			self.captures.later(
-				Unary::of(found).operand,
-				if Unary::of(found).operator == DEREF {
-					place
-				} else if Unary::of(found).operator == TRY {
-					Capture::VALUE
-				} else {
-					Capture::READ
-				},
-			);
-		} else if kind == BORROW {
-			self.captures.later(
-				Borrow::of(found).operand,
-				if Borrow::of(found).mutable { Capture::WRITE } else { Capture::READ },
-			);
-		} else if kind == BINARY {
-			self.captures.later(Binary::of(found).right, Capture::READ);
-			self.captures.later(Binary::of(found).left, Capture::READ);
-		} else if kind == CAST {
-			self.captures.later(
-				Cast::of(found).value,
-				if how == Capture::WRITE { Capture::WRITE } else { Capture::VALUE },
-			);
-		} else if kind == CALL {
-			self.called(Call::of(found), how);
-		} else {
-			self.built(node, how);
-		}
-	}
-
-	mut method& built(node: usize, how: usize) {
-		let found = self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		let kind = found.kind;
-		if kind == LITERAL {
-			self.later_all(Literal::of(found).fields, Capture::VALUE);
-		} else if kind == LIST {
-			self.later_all(Items::of(found).items, Capture::VALUE);
-		} else if kind == FORMATTED {
-			self.captures.later(Formatted::of(found).written, Capture::READ);
-		} else if kind == REPEAT {
-			self.captures.later(Repeat::of(found).count, Capture::VALUE);
-			self.captures.later(Repeat::of(found).value, Capture::VALUE);
-		} else if kind == IF {
-			self.captures.later(If::of(found).otherwise, how);
-			self.captures.later(If::of(found).then, how);
-			self.captures.later(If::of(found).condition, Capture::VALUE);
-		} else if kind == BLOCK {
-			let block = Block::of(found);
-			let mark = self.captures.bound.len;
-			self.captures.later(mark, Capture::RELEASE);
-			self.captures.later(block.tail, how);
-			self.later_all(block.statements, Capture::VALUE);
-		} else if kind == FUNCTION {
-			self.lambda(Function::of(found).declaration);
-		} else {
-			self.runs(node);
-		}
-	}
-
-	mut method& runs(node: usize) {
-		let found = self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		let kind = found.kind;
-		if kind == LET || kind == CONST {
-			self.captures.later(node, Capture::SCOPE);
-			self.captures.later(Let::of(found).value, Capture::VALUE);
-		} else if kind == UNPACK {
-			let unpack = Unpack::of(found);
-			self.later_all(unpack.parts, Capture::VALUE);
-			self.captures.later(unpack.whole, Capture::VALUE);
-		} else if kind == ASSIGN {
-			self.captures.later(Assign::of(found).value, Capture::VALUE);
-			self.captures.later(Assign::of(found).target, Capture::WRITE);
-		} else if kind == WHILE {
-			self.captures.later(While::of(found).body, Capture::VALUE);
-			self.captures.later(While::of(found).condition, Capture::VALUE);
-		} else if kind == FOR {
-			let mark = self.captures.bound.len;
-			self.captures.later(mark, Capture::RELEASE);
-			self.captures.later(For::of(found).body, Capture::VALUE);
-			self.captures.later(node, Capture::SCOPE);
-			self.captures.later(For::of(found).to, Capture::VALUE);
-			self.captures.later(For::of(found).from, Capture::VALUE);
-		} else if kind == EACH {
-			let mark = self.captures.bound.len;
-			self.captures.later(mark, Capture::RELEASE);
-			self.captures.later(Each::of(found).body, Capture::VALUE);
-			self.captures.later(node, Capture::SCOPE);
-			self.captures.later(Each::of(found).iterable, Capture::VALUE);
-		} else if kind == RETURN {
-			self.captures.later(Return::of(found).value, Capture::VALUE);
-		} else if kind == FACT {
-			self.captures.later(Fact::of(found).value, Capture::READ);
-		} else if kind == FORALL {
-			let mark = self.captures.bound.len;
-			self.captures.later(mark, Capture::RELEASE);
-			self.captures.later(Forall::of(found).body, Capture::READ);
-			self.captures.later(Forall::of(found).guard, Capture::READ);
-			self.captures.later(node, Capture::SCOPE);
-		} else if kind == UPDATE {
-			let update = Update::of(found);
-			self.captures.later(update.body, Capture::VALUE);
-			self.later_all(update.lines, Capture::READ);
-			self.captures.later(update.target, Capture::WRITE);
-		}
-	}
-
-	mut method& called(call: Call, how: usize) {
-		let i = self.typing.evaluator.tree.count(call.arguments);
-		while i != 0 {
-			i -= 1;
-			let value = self.typing.evaluator.binding(call.arguments, i).value;
-			self.captures.later(
-				value,
-				if self.typing.loose(self.shape(value)) { Capture::WRITE } else { Capture::VALUE },
-			);
-		}
-		let callee = *self.typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
-		if callee.kind == FIELD {
-			self.captures.later(Access::of(&callee).base, self.receives(call, how));
-		} else if callee.kind == NAME {
-			let name = Named::of(&callee).name;
-			let held = self.local(name);
-			if held is Some && self.typing.item((held as Some).ty) is Some {
-				self.catch(name, Capture::READ, callee.at);
-			} else if held is Some && self.find((held as Some).ty, "call", callee.at) != 0 {
-				let taken = self.typing.received(
-					self.find((held as Some).ty, "call", callee.at),
-					Capture::VALUE,
-				);
-				self.catch(
-					name,
-					if taken == Capture::VALUE { Capture::VALUE } else { Capture::WRITE },
-					callee.at,
-				);
-			}
-		} else {
-			self.captures.later(call.callee, Capture::VALUE);
-		}
-	}
-
-	mut method& receives(call: Call, how: usize) -> usize {
-		let access = Access::of(&self.typing.evaluator.tree.expect(call.callee, FIELD));
-		let method = self.target_of(call);
-		let reads = method == 0 && self.typing.unwraps(self.shape(access.base), access.name);
-		if reads { Capture::READ } else { self.typing.received(method, how) }
-	}
-
-	mut method& partly(node: usize) -> usize {
-		let ty = self.shape(node);
-		if ty != 0 && self.typing.owning(ty) {
-			Capture::VALUE
-		} else if ty != 0 && !self.typing.writes(ty) {
-			Capture::READ
-		} else {
-			Capture::WRITE
 		}
 	}
 
@@ -9637,12 +9319,7 @@ impl Lowering {
 		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
 		let at = self.typing.evaluator.at(node);
 		if found.kind == NAME {
-			let name = Named::of(&found).name;
-			let binder = self.captures.binder(name);
-			if binder is Some {
-				return self.origin(binder as Some);
-			}
-			let held = self.local(name);
+			let held = self.local(Named::of(&found).name);
 			return if held is None { 0 } else { (held as Some).ty };
 		}
 		if found.kind == UNARY && Unary::of(&found).operator == DEREF {
