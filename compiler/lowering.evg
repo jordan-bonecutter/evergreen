@@ -5863,24 +5863,6 @@ impl Lowering {
 	}
 
 	/// Whether the struct behind `ty` has a field `name` holding a `fn(..)`.
-	mut method& holds_pointer(ty: usize, name: str, at: usize) -> bool {
-		let inner = ty;
-		while self.typing.pointee(inner) != 0 {
-			inner = self.typing.pointee(inner);
-		}
-		if self.typing.kind(inner) != TypeInfo::STRUCT {
-			return false;
-		}
-		let fields = self.typing.evaluator.fields(inner, at);
-		for i in 0..fields.count {
-			let field = self.typing.evaluator.types.field(fields, i);
-			if field.name == name {
-				return self.typing.evaluator.types.all.try_index(field.ty).or_panic().is_routine();
-			}
-		}
-		false
-	}
-
 	mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
 		let count = self.typing.evaluator.tree.count(arguments);
 		let signature = self.signature(function, count, at);
@@ -8114,10 +8096,7 @@ impl Lowering {
 					at,
 				);
 			}
-			if self.typing.evaluator.types.routines != 0
-				&& self.holds_pointer(receiver.ty, access.name, at)
-				&& self.find(receiver.ty, access.name, at) == 0
-			{
+			if self.typing.calls_field(receiver.ty, access.name, self.draft.scope, at) {
 				self.holder = access.base;
 				let pointer = self.field(receiver, access.name, false, at);
 				return self.indirect(pointer, call.arguments, at);

@@ -2021,6 +2021,30 @@ impl Typing {
 		false
 	}
 
+	/// Whether `x.name(..)`, of an `x` that is a `ty`, calls the function a field of `x` holds:
+	/// the field `name` holds one, and `ty` has no method of that name.
+	mut method& calls_field(ty: usize, name: str, scope: usize, at: usize) -> bool {
+		if self.evaluator.types.routines == 0 {
+			return false;
+		}
+		let inner = ty;
+		while self.pointee(inner) != 0 {
+			inner = self.pointee(inner);
+		}
+		if self.kind(inner) != TypeInfo::STRUCT {
+			return false;
+		}
+		let fields = self.evaluator.fields(inner, at);
+		for i in 0..fields.count {
+			let field = self.evaluator.types.field(fields, i);
+			if field.name == name {
+				return self.evaluator.types.all.try_index(field.ty).or_panic().is_routine()
+					&& self.find(ty, name, scope, at) == 0;
+			}
+		}
+		false
+	}
+
 	/// The two values a clause `plane(a) == plane(b)` names, as the sides of the `==`. None for
 	/// any other clause.
 	method& planes(node: usize) -> Option<Binary> {
