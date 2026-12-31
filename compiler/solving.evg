@@ -90,15 +90,13 @@ impl Solving {
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == BINARY {
+			return self.binary(typing, Binary::of(&found), expected, typing.evaluator.at(node));
+		}
 		if found.kind == FIELD {
 			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
 		}
-		if found.kind == CAST
-			|| found.kind == IF
-			|| found.kind == FUNCTION
-			|| found.kind >= LET
-			|| (found.kind == BINARY && Binary::of(&found).operator == IS)
-		{
+		if found.kind == CAST || found.kind == IF || found.kind == FUNCTION || found.kind >= LET {
 			self.forget();
 		}
 		Self::unsolved()
@@ -146,6 +144,47 @@ impl Solving {
 			|| mutable != signature.result
 			|| signature.constant != signature.result
 		{
+			return Self::unsolved();
+		}
+		Self::owned(signature.result)
+	}
+
+	/// An operator between two values: what the method that carries it out gives. The right side
+	/// is asked to be what that method takes.
+	mut method& binary(typing: &mut Typing, binary: Binary, expected: usize, at: usize) -> Typed {
+		if binary.operator == IS
+			|| binary.operator == AND
+			|| binary.operator == OR
+			|| member_name(binary.operator).len == 0
+		{
+			if binary.operator == IS {
+				self.forget();
+			}
+			return Self::unsolved();
+		}
+		let left = self.expr(typing, binary.left, if binary.operator <= REM { expected } else { 0 });
+		if left.ty == 0 {
+			return Self::unsolved();
+		}
+		let right = self.expr(
+			typing,
+			binary.right,
+			typing.partner_wanted(left.ty, binary.operator, typing.evaluator.at(binary.right)),
+		);
+		if right.ty == 0 {
+			return Self::unsolved();
+		}
+		let found = typing.operator_found(binary.operator, left.ty, right.ty, at);
+		if found.method == 0 || typing.depends(found.method) {
+			return Self::unsolved();
+		}
+		let signature = typing.evaluator.signature(found.method);
+		let mutable = if signature.mutable == 0 {
+			typing.evaluator.mutable_result(found.method)
+		} else {
+			signature.mutable
+		};
+		if signature.result == 0 || mutable != signature.result || signature.constant != signature.result {
 			return Self::unsolved();
 		}
 		Self::owned(signature.result)
