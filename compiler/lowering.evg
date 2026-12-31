@@ -10,6 +10,7 @@ use draft::Draft;
 use encode::encode;
 use evaluator::Evaluator;
 use export::Export;
+use field_found::FieldFound;
 use form::Form;
 use freezes::Freezes;
 use frozen::Frozen;
@@ -6656,8 +6657,17 @@ impl Lowering {
 	}
 
 	mut method& instance(base: Operand, name: str, at: usize) -> Operand {
+		self.through_to(base, self.typing.field_found(base.ty, name, at), name, at)
+	}
+
+	/// The struct `found` says the field `name` of `base` is in: `base` read through the pointers
+	/// to it, held while its facts are relied on.
+	mut method& through_to(base: Operand, found: FieldFound, name: str, at: usize) -> Operand {
 		let current = base;
-		while self.typing.kind(current.ty) != TypeInfo::STRUCT {
+		for i in 0..found.derefs {
+			current = self.deref(current, at);
+		}
+		if found.of == 0 {
 			if self.typing.pointee(current.ty) == 0 {
 				self.fail(at, "`{self.typing.show(base.ty)}` has no field `{name}`");
 			}
@@ -6698,41 +6708,40 @@ impl Lowering {
 	}
 
 	mut method& field(base: Operand, name: str, aimed: bool, at: usize) -> Operand {
-		let current = self.instance(base, name, at);
-		let fields = self.typing.evaluator.fields(current.ty, at);
-		for i in 0..fields.count {
-			let field = self.typing.evaluator.types.field(fields, i);
-			if field.name == name && self.typing.evaluator.holds_type_field(field) {
-				self.fail(
-					at,
-					if aimed {
-						"`{name}` is the type the fields beside it are read as, so it changes only when the whole `{self.typing.show(current.ty)}` does: assign the whole value"
-					} else {
-						"`{name}` is a proof-only type, named only through the types of the fields beside it"
-					},
-				);
-			}
-			if field.name == name && field.ideal {
-				if !aimed && !self.draft.ghost {
-					self.fail(
-						at,
-						"`{name}` is an `ideal` field, so it is read only in a proposition",
-					);
-				}
-				return self.supposed(current, self.typing.rooted(current.ty, i), aimed, at);
-			}
-			if field.name == name {
-				let part = current.part(field.ty, field.offset);
-				part.fenced = current.fenced || self.has_facts(current.ty);
-				part.lent = current.lent && self.typing.writes(field.ty);
-				if self.typing.evaluator.ideals != 0 {
-					part.ty = self.housed(field.ty, current.ty, at);
-				}
-				self.holder = 0;
-				return part;
-			}
+		let found = self.typing.field_found(base.ty, name, at);
+		let current = self.through_to(base, found, name, at);
+		if found.index is None {
+			self.fail(at, "`{self.typing.show(current.ty)}` has no field `{name}`");
 		}
-		self.fail(at, "`{self.typing.show(current.ty)}` has no field `{name}`")
+		let i = found.index as Some;
+		let field = self.typing.evaluator.types.field(
+			self.typing.evaluator.fields(current.ty, at),
+			i,
+		);
+		if self.typing.evaluator.holds_type_field(field) {
+			self.fail(
+				at,
+				if aimed {
+					"`{name}` is the type the fields beside it are read as, so it changes only when the whole `{self.typing.show(current.ty)}` does: assign the whole value"
+				} else {
+					"`{name}` is a proof-only type, named only through the types of the fields beside it"
+				},
+			);
+		}
+		if field.ideal {
+			if !aimed && !self.draft.ghost {
+				self.fail(at, "`{name}` is an `ideal` field, so it is read only in a proposition");
+			}
+			return self.supposed(current, self.typing.rooted(current.ty, i), aimed, at);
+		}
+		let part = current.part(field.ty, field.offset);
+		part.fenced = current.fenced || self.has_facts(current.ty);
+		part.lent = current.lent && self.typing.writes(field.ty);
+		if self.typing.evaluator.ideals != 0 {
+			part.ty = self.housed(field.ty, current.ty, at);
+		}
+		self.holder = 0;
+		part
 	}
 
 	mut method& supposed(whole: Operand, field: usize, aimed: bool, at: usize) -> Operand {

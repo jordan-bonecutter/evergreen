@@ -2,6 +2,7 @@ use anchor::anchor;
 use capture::Capture;
 use clause::spoken_at;
 use declaration::Declaration;
+use field_found::FieldFound;
 use evaluator::Evaluator;
 use inst::Inst;
 use integer::Integer128;
@@ -608,6 +609,30 @@ impl Typing {
 
 	method& is_never(ty: usize) -> bool {
 		self.kind(ty) == TypeInfo::NEVER
+	}
+
+	/// Where the field `name` is from a `base`, looking through the pointers to a struct. This is
+	/// the whole of what a field access asks of the types, so it reads no code.
+	mut method& field_found(base: usize, name: str, at: usize) -> FieldFound {
+		let of = base;
+		let derefs: usize = 0;
+		while self.kind(of) != TypeInfo::STRUCT {
+			if self.pointee(of) == 0 || self.evaluator.unsealed(of) != 0 {
+				return FieldFound { of: 0, derefs: derefs, index: Option::None() };
+			}
+			of = self.pointee(of);
+			derefs += 1;
+		}
+		if self.evaluator.unsealed(of) != 0 {
+			return FieldFound { of: of, derefs: derefs, index: Option::None() };
+		}
+		let fields = self.evaluator.fields(of, at);
+		for i in 0..fields.count {
+			if self.evaluator.types.field(fields, i).name == name {
+				return FieldFound { of: of, derefs: derefs, index: Option::Some(i) };
+			}
+		}
+		FieldFound { of: of, derefs: derefs, index: Option::None() }
 	}
 
 	method& pointee(ty: usize) -> usize {
