@@ -1,29 +1,27 @@
 use std::async::context::Context;
 use std::async::future::Future;
+use std::async::select::Select;
 
-/// The first of two futures of one type to be ready, which is what a `select` taken as a value is
-/// made of: `left` is polled first, the winner gives its value, and the other is dropped then, not
-/// when the race is. Both are `None` after, so a finished race stays pending.
+/// A `Select` whose two sides give the same type, keeping only the winner's value: the loser is
+/// dropped when the race ends.
 type First<A: Future, B: Future> = struct {
-	left: Option<A>;
-	right: Option<B>;
+	racing: Select<A, B>;
 } where A::Out == B::Out;
 
 impl<A, B> Future for First<A, B> {
 	type Out = A::Out;
 
 	mut method& poll(context: &mut Context) -> Option<A::Out> {
-		if self.left is None || self.right is None {
-			return Option::None();
+		let ready = self.racing.poll(context)?;
+		match ready {
+			Left(won) => {
+				let (value, loser) = won;
+				Option::Some(value)
+			}
+			Right(won) => {
+				let (loser, value) = won;
+				Option::Some(value)
+			}
 		}
-		let ready = (&mut self.left as Some).poll(context);
-		if ready is None {
-			ready = (&mut self.right as Some).poll(context);
-		}
-		if ready is Some {
-			self.left = Option<A>::None();
-			self.right = Option<B>::None();
-		}
-		ready
 	}
 }

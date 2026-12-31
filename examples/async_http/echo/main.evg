@@ -1,9 +1,12 @@
 use main::by_hand::ByHand;
-use std::async::executor::executor;
+use std::async::executor::Executor;
 use std::async::future::Future;
+use std::async::either::Either;
+use std::async::either::choose;
 use std::async::repeat::repeat;
 use std::async::step::Step;
 use std::io::buf_reader::BufReader;
+use std::epoll::accept::Accept;
 use std::epoll::accept::accept;
 use std::async::system_reactor::SystemReactor;
 use std::epoll::fill::fill;
@@ -33,57 +36,38 @@ fn turn(reader: BufReader<Stream>) -> impl Future {
 	})
 }
 
-/// What happened on a task that ended: a caller, with the listener to go on with, or one gone.
-type Event = pattern { Met((Listener, Result<Stream, IoError>)), Parted(Option<bool>) };
-
-fn meeting(listener: Listener) -> infer {
-	accept(listener).map(Event::Met)
+fn built(reader: BufReader<Stream>) -> impl Future {
+	repeat(reader, turn).timeout(Nanoseconds { count: LIFETIME })
 }
 
-/// Echoes to `stream` with the loop built from futures.
-fn built(stream: Stream) -> infer {
-	repeat(BufReader<Stream>::new(stream, BUFFER), turn)
-		.timeout(Nanoseconds { count: LIFETIME })
-		.map(Event::Parted)
+fn written(reader: BufReader<Stream>) -> impl Future {
+	ByHand { reader: reader }.timeout(Nanoseconds { count: LIFETIME })
 }
 
-/// Echoes to `stream` with the loop written by hand.
-fn written(stream: Stream) -> infer {
-	ByHand { reader: BufReader<Stream>::new(stream, BUFFER) }
-		.timeout(Nanoseconds { count: LIFETIME })
-		.map(Event::Parted)
+fn echo(stream: Stream, by_hand: bool) -> infer {
+	choose(by_hand, BufReader<Stream>::new(stream, BUFFER), built, written)
 }
 
-/// Every task of the server, each named by the function that makes it.
-type Task = derive(Future) pattern {
-	Meet(returnof(meeting)),
-	Built(returnof(built)),
-	Written(returnof(written)),
-};
-
-fn serve(listener: Listener, reactor: SystemReactor) {
-	let tasks = executor(reactor, Task::Meet(meeting(listener)));
+fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
+	listener: Listener,
+	reactor: SystemReactor,
+	echo: F,
+) {
+	let executor = Executor<Either<Accept, E>, SystemReactor>::new(reactor);
 	let accepted: usize = 0;
-	let event = tasks.next();
+	executor.spawn(Either<Accept, E>::Left(accept(listener)));
+	let event = executor.next();
 	while event is Some {
-		match event as Some {
-			Met(met) => {
-				let (listener, stream) = met;
-				tasks.spawn(Task::Meet(meeting(listener)));
-				if stream is Ok {
-					accepted += 1;
-					tasks.spawn(
-						if accepted % 2 == 0 {
-							Task::Written(written(stream as Ok))
-						} else {
-							Task::Built(built(stream as Ok))
-						}
-					);
-				}
+		let happened = event as Some;
+		if happened is Left {
+			let (listener, stream) = happened as Left;
+			executor.spawn(Either<Accept, E>::Left(accept(listener)));
+			if stream is Ok {
+				accepted += 1;
+				executor.spawn(Either<Accept, E>::Right(echo(stream as Ok, accepted % 2 == 0)));
 			}
-			Parted(whole) => {}
 		}
-		event = tasks.next();
+		event = executor.next();
 	}
 }
 
@@ -95,5 +79,5 @@ fn main() {
 	}
 	let listener = bound as Ok;
 	print("listening on {listener.local_addr().or(SocketAddrV4::loopback(0))}\n");
-	serve(listener, reactor as Ok);
+	serve(listener, reactor as Ok, echo);
 }

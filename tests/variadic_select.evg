@@ -1,0 +1,53 @@
+use std::async::block_on::block_on;
+use std::async::first_of::FirstOf;
+use std::async::future::Future;
+use std::async::select_of::SelectOf;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+use std::async::timeout::Timeout;
+
+fn pause(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+fn three<A: Future, B: Future, C: Future>(a: A, b: B, c: C) -> FirstOf([A, B, C])
+	where B::Out == A::Out && C::Out == A::Out
+{
+	a.first(b).first(c)
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	let raced: FirstOf([Sleep, Sleep, Sleep]) = pause(30).first(pause(10)).first(pause(20));
+	print("first of three woke at {block_on(raced, &mut clock).nanoseconds}\n");
+	let five = three(pause(50), pause(40), pause(35)).first(pause(60)).first(pause(45));
+	print("first of five woke {block_on(five, &mut clock).nanoseconds - 10}ns later\n");
+	let runners: SelectOf([Sleep, Timeout<Sleep>, Sleep]) = pause(30)
+		.select(pause(10).timeout(Nanoseconds { count: 100 }))
+		.select(pause(20));
+	match block_on(runners, &mut clock) {
+		Left(early) => {
+			let (inner, third) = early;
+			match inner {
+				Left(beaten) => print("the first won\n"),
+				Right(won) => {
+					let (first, waited) = won;
+					let woke = waited.or_panic().nanoseconds;
+					print("the second won in time, after {woke - 45}ns\n");
+					match block_on(first.select(third), &mut clock) {
+						Left(beaten) => print("then the first\n"),
+						Right(late) => {
+							let (gone, again) = late;
+							print(
+								"then the third, {again.nanoseconds - woke}ns on: it kept its start\n"
+							);
+						}
+					}
+				}
+			}
+		}
+		Right(late) => print("the third won\n"),
+	}
+}

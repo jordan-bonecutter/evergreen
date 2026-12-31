@@ -283,8 +283,8 @@ not. It may be joined with anything else the `where` says by `&&`, in any
 order: `where by != 0 && A::Item == usize`. Under `||`, `=>`, `<=>` or `!` it
 is an error.
 Inside the body two types that are one this way compare equal in ideal code,
-so it may apply an `ideal fn` whose `where` compares them
-(`tests/where_same_ideal.evg`); any other comparison of its parameters is refused.
+so it may apply an `ideal fn` whose `where` compares them, as
+`FirstOf([A, B])` does; any other comparison of its parameters is refused.
 
 A member that only works for some types, such as `sum` or `sort`, goes in an
 `impl` that says which, by a bound or a `where`:
@@ -350,7 +350,7 @@ variant is proven, and `x.or_panic()` takes it and aborts otherwise.
 `derive(...)` before `struct` or `pattern` in a type definition asks the
 compiler to write those traits' members, field by field (variant by variant
 for a pattern). It is not a macro, and the list is fixed: `Clone`, `Eq`,
-`Hash`, `Serialize`, `Deserialize`, `Future`.
+`Hash`, `Serialize`, `Deserialize`.
 
 ```evg
 type Range = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
@@ -370,7 +370,6 @@ type Shape = derive(Clone, Eq, Serialize) pattern { Circle(u32), Span(Range), Em
 | `std::ops::hash::Hash` | `method& hash() -> u64`, what a `HashMap` key needs | the fields' hashes folded FNV-style; a `bool` hashes as 0 or 1; a pattern folds in its variant's index |
 | `std::serde::serialize::Serialize` | `method& serialize() -> Data` | a struct of the fields by name; a pattern a variant of its name holding the payload (`Unit` for none) |
 | `std::serde::deserialize::Deserialize` | `fn deserialize(from: &Data) -> Result<Self, DataError>` | each field decoded, then each fact checked, then the ordinary literal |
-| `std::async::future::Future` | `mut method& poll(context: &mut Context) -> Option<Out>` | on a pattern with a future in each variant: the poll of the one it holds. `Out` is what they all give; one that gives another type, or holds no future, is refused by name |
 
 A field whose type cannot do it is an error that names it: `` `derive(Eq)`:
 the field `secret` is a `Opaque`, which has no `eq` ``. Numbers, `bool`,
@@ -2160,7 +2159,7 @@ for tests, whose clock moves only when everything waits. `std::epoll::Epoll` is
 named only in code written for those systems.
 
 Futures are built from others, as plain generic structs with no allocation
-and no dynamic dispatch. The first three and `timeout` are `Future`'s own methods, so they
+and no dynamic dispatch. The first five are `Future`'s own methods, so they
 chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Call`:
 
 | | |
@@ -2168,8 +2167,12 @@ chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Ca
 | `a.map(f)` | `f` of `a`'s value |
 | `a.then(f)` | `a`, then the future `f` makes from its value |
 | `a.join(b)` | both, as a tuple |
+| `a.select(b)` | the race a `select` is written instead of, for a caller that wants the loser back: whichever is first, beside the other still unfinished: `Either<(A::Out, B), (A, B::Out)>`; `block_on` or poll the loser to keep waiting on it |
+| `a.first(b)` | the same race over one output type, giving only the winner's value; the other is dropped |
+| `SelectOf([A, B, C])`, `FirstOf([A, B, C])` | the types `a.select(b).select(c)` and `a.first(b).first(c)` make, named from a list of any length; their `where` asks each to be a `Future` and, for `FirstOf`, one output type |
 | `a.timeout(span)` | `a`'s value, or none after `span` |
 | `AnyOf<F>` | any number of futures of one type (`push`, `take`, `len`): the first ready leaves the set and gives its value, the others staying in it to add to and race again; an empty set is never ready |
+| `Race([("input", Reading), ("jobs", AnyOf<Job>)])` | futures of any types raced in place, each a field named by its slot: the first ready finishes it as the variant named for it with a capital, `Input(value)`, every slot staying in the race to go on; `match drive(&mut race, &mut reactor) { Input(read) => .., Jobs(done) => .. }` is one flat match (`tests/race.evg`) |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)`; a poll takes at most 32 turns and then yields, `.turns(n)` sets another `turns::Turns` (never 0) |
 | `Either<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type, a pattern of `Left` and `Right` that is a `Future` when both are; gives an `Either<A::Out, B::Out>` |
 | `choose(right, state, left, other)` | the `Either` of `left(state)` or, when `right`, of `other(state)` |
@@ -2182,52 +2185,34 @@ for a `BufReader<Stream>`; `accept(listener)` gives `(listener, stream)`.
 A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
 `Stream::send` and `Listener::accept` are the same waits without the moves.
 
-`Executor<F, R>` runs any number of tasks of one type `F` over a reactor `R`: a
-`SystemReactor`, or `VirtualTime` in a test. `spawn(future)` adds one and `next()`
-runs them all until one finishes and returns its value, so the program is a loop
-that owns whatever the tasks share. What waits on a few things known beforehand
-is a `select`; an executor is for tasks that come and go.
-
-Tasks of several kinds are one type by a pattern of the functions that make
-them. `returnof` names what a function gives, so no `Map`, `Then` or `Timeout` is
-written, `derive(Future)` makes the pattern a future, and `executor(reactor,
-first)` tells the rest from the first task. Nothing is allocated for a task but
-its place among the others:
+`Executor<F, R>` runs any number of tasks of one type `F` over a reactor
+`R`: a `SystemReactor`, or `VirtualTime` in a test. `spawn(future)` adds one and
+`next()` runs them all until one finishes and returns its value, so the
+program is a loop that owns whatever the tasks share:
 
 ```evg
-type Event = pattern { Met((Listener, Result<Stream, IoError>)), Parted(bool) };
-
-fn meeting(listener: Listener) -> infer { accept(listener).map(Event::Met) }
-fn echoing(stream: Stream) -> infer { repeat(stream, turn).map(Event::Parted) }
-
-type Task = derive(Future) pattern { Meet(returnof(meeting)), Echo(returnof(echoing)) };
-
-let tasks = executor(reactor, Task::Meet(meeting(listener)));
-let event = tasks.next();
+let event = executor.next();
 while event is Some {
-    match event as Some {
-        Met(met) => { ... tasks.spawn(Task::Echo(echoing(stream))); }
-        Parted(whole) => {}
-    }
-    event = tasks.next();
+    ...
+    executor.spawn(...);
+    event = executor.next();
 }
 ```
-
-`examples/async_http/echo/` is this program.
 
 A task that spawns siblings runs on `Spawning<F, R, T>` instead: its `poll`
 gives `Spawn::Child(future)` to spawn one beside it and be polled again, or
 `Spawn::Done(value)`, which `next()` returns; `async_server` is the accept loop
 spawning a task per connection this way.
 
-`block_on(future, &mut reactor)` runs one, and `drive(&mut future, &mut reactor)` runs one in place, leaving it with its caller, as a field a loop waits on each turn is; both hand the reactor every watch asked for, the last poll's too, so what is raced again stays watched. 
+`block_on(future, &mut reactor)` runs one, and `drive(&mut future, &mut reactor)` runs one in place, leaving it with its caller, as a `Race` raced again each turn is; both hand the reactor every watch asked for, the last poll's too, so what is raced again stays watched. `examples/async_http/echo/` is
+the same loop written with `repeat` and by hand.
 
 Work that would hold the thread goes to others. `Threaded` runs a whole program
 of tasks on workers, each one thread's at a time: it is sent to a worker by
 value, and comes back done or with what will wake it. A loop that must stay on
 its thread, as one that draws, races a `Pool`'s `heavy(compute)` instead. What
 runs on its own and reports as it goes, a camera or a decoder, is a thread
-holding a `Sender`, and an `Incoming` is an arm of the loop's `select`.
+holding a `Sender`, and an `Incoming` is its slot in the loop's `Race`.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `text[i]` on a `str` panics past the end.

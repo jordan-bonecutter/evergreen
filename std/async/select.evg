@@ -1,10 +1,39 @@
 use std::async::block_on::drive;
 use std::async::context::Context;
+use std::async::either::Either;
 use std::async::future::Future;
 use std::async::reactor::Reactor;
 use std::ideal::argument::Argument;
 use std::ideal::arm::Arm;
 use std::ideal::fn_builder::FnBuilder;
+
+/// Two futures raced: the first ready gives its value beside the other, still unfinished, so the
+/// caller can keep waiting on it. Both sides are `Some` until one is ready, and both `None` after,
+/// so a finished race stays pending instead of polling a finished future.
+type Select<A: Future, B: Future> = struct {
+	left: Option<A>;
+	right: Option<B>;
+};
+
+impl<A, B> Future for Select<A, B> {
+	type Out = Either<(A::Out, B), (A, B::Out)>;
+
+	mut method& poll(context: &mut Context) -> Option<Either<(A::Out, B), (A, B::Out)>> {
+		if self.left is None || self.right is None {
+			return Option::None();
+		}
+		let first = (&mut self.left as Some).poll(context);
+		if first is Some {
+			let other = self.right.take();
+			self.left = Option<A>::None();
+			return Option::Some(Either<(A::Out, B), (A, B::Out)>::Left((first as Some, other)));
+		}
+		let second = (&mut self.right as Some).poll(context)?;
+		let other = self.left.take();
+		self.right = Option<B>::None();
+		Option::Some(Either<(A::Out, B), (A, B::Out)>::Right((other, second)))
+	}
+}
 
 /// The first of several futures to be ready, and the code beside it:
 ///

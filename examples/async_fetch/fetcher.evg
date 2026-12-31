@@ -1,10 +1,13 @@
 use std::async::system_reactor::SystemReactor;
-use std::async::select::select;
+use std::async::executor::Executor;
+use std::async::either::Either;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
+use std::async::timeout::Timeout;
 use std::hash::crc32::crc32;
 use std::env::try_argument;
 use std::fs::read_file;
+use std::http::fetch::Fetch;
 use std::http::fetch::request;
 use std::http::headers::Headers;
 use std::http::limits::Limits;
@@ -12,8 +15,8 @@ use std::mem::rc::Rc;
 use std::time::duration::Nanoseconds;
 use std::x509::roots::Roots;
 
-fn tick() -> Sleep {
-	sleep(Nanoseconds { count: 5000000 })
+fn tick() -> Either<Timeout<Fetch>, Sleep> {
+	Either<Timeout<Fetch>, Sleep>::Right(sleep(Nanoseconds { count: 5000000 }))
 }
 
 fn main() -> Result<(), String> {
@@ -34,34 +37,38 @@ fn main() -> Result<(), String> {
 	if made is Err {
 		return Result::Err("epoll: {made as Err}");
 	}
-	let reactor = made as Ok;
-	let fetching = request(method, link, headers, body, roots)
-		.limits(Limits { head: head_most, body: most })
-		.timeout(Nanoseconds { count: patience * 1000000 });
-	let ticking = tick();
+	let executor = Executor<Either<Timeout<Fetch>, Sleep>, SystemReactor>::new(made as Ok);
+	let asked = request(method, link, headers, body, roots);
+	executor.spawn(
+		Either<Timeout<Fetch>, Sleep>::Left(
+			asked
+				.limits(Limits { head: head_most, body: most })
+				.timeout(Nanoseconds { count: patience * 1000000 })
+		)
+	);
+	executor.spawn(tick());
 	let ticks: usize = 0;
 	while true {
-		select {
-			finished = fetching => {
-				if finished is None {
-					return Result::Err("timed out after {ticks} ticks");
-				}
-				let fetched = finished as Some;
-				if fetched is Err {
-					return Result::Err("{fetched as Err} after {ticks} ticks");
-				}
-				let response = fetched as Ok;
-				let span = response.headers.get("Content-Range").or("none");
-				let body = response.body.as_str();
-				print(
-					"{response.status} {span} {body.len} bytes crc {crc32(body)} after {ticks} ticks\n"
-				);
-				return Result::Ok(());
+		let done = executor.next().expect("the fetch is still running");
+		if done is Right {
+			ticks += 1;
+			executor.spawn(tick());
+		} else {
+			let finished = done as Left;
+			if finished is None {
+				return Result::Err("timed out after {ticks} ticks");
 			}
-			woke = ticking => {
-				ticks += 1;
-				ticking = tick();
+			let fetched = finished as Some;
+			if fetched is Err {
+				return Result::Err("{fetched as Err} after {ticks} ticks");
 			}
+			let response = fetched as Ok;
+			let span = response.headers.get("Content-Range").or("none");
+			let body = response.body.as_str();
+			print(
+				"{response.status} {span} {body.len} bytes crc {crc32(body)} after {ticks} ticks\n"
+			);
+			return Result::Ok(());
 		}
 	}
 }

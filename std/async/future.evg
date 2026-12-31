@@ -4,6 +4,7 @@ use std::async::first::First;
 use std::async::join::Join;
 use std::async::lent::Lent;
 use std::async::map::Map;
+use std::async::select::Select;
 use std::async::then::Then;
 use std::async::timeout::Timeout;
 use std::time::duration::Nanoseconds;
@@ -31,10 +32,16 @@ trait Future {
 		}
 	}
 
-	/// This future or `right`, of the same type, whichever is ready first, the other dropped: a
-	/// `select` taken as a value, whose arms say what each gives, is written instead.
+	/// Races `right`: the first ready gives its value beside the other, unfinished, to wait on
+	/// again or drop.
+	method select<B: Future>(right: B) -> Select<Self, B> {
+		Select<Self, B> { left: Option<Self>::Some(self), right: Option<B>::Some(right) }
+	}
+
+	/// Races `right`, a future of the same type, and gives whichever value is first; the other
+	/// future is dropped.
 	method first<B: Future>(right: B) -> First<Self, B> where B::Out == Self::Out {
-		First<Self, B> { left: Option<Self>::Some(self), right: Option<B>::Some(right) }
+		First<Self, B> { racing: self.select(right) }
 	}
 
 	/// This future waited on where it is, as a `select` waits on its last arm.
@@ -50,41 +57,4 @@ trait Future {
 	method timeout(span: Nanoseconds) -> Timeout<Self> {
 		Timeout<Self> { inner: self, span: span, until: Option<Instant>::None() }
 	}
-}
-
-/// What a pattern with `derive(Future)` gives: what `T`, the future its first variant `variant`
-/// holds, does.
-ideal fn given_by(T: type, variant: list(Byte)) -> type {
-	if !implements(T, Future) {
-		fail(
-			"`derive(Future)`: the variant `",
-			variant,
-			"` holds a `",
-			T,
-			"`, which is not a `Future`",
-		);
-	}
-	T::Out
-}
-
-/// How `derive(Future)` polls the `T` the variant `variant` holds, which must give what `First`,
-/// held by the variant `first`, does: a pattern of futures is one future, of one type.
-ideal fn polling(T: type, variant: list(Byte), First: type, first: list(Byte)) -> fn(
-	&mut T,
-	&mut Context,
-) -> Option<given_by(T, variant)> {
-	if given_by(T, variant) != given_by(First, first) {
-		fail(
-			"`derive(Future)`: the variant `",
-			variant,
-			"` gives a `",
-			T::Out,
-			"` and `",
-			first,
-			"` a `",
-			First::Out,
-			"`; `map` them to one type",
-		);
-	}
-	fn(future: &mut T, context: &mut Context) -> Option<T::Out> { future.poll(context) }
 }

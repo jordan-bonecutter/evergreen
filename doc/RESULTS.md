@@ -53,8 +53,8 @@ since `compiler/` and `core/` do not use it.
   a field, writes `returnof(f)` (below) or takes it as a type parameter:
 
   ```evg
-  fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: SystemReactor, echo: F) {
-      let executor = Executor<Job<E>, SystemReactor>::new(reactor);
+  fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
+      let executor = Executor<Job<E>, Epoll>::new(reactor);
   ```
 
   `serve(listener, reactor, echo)` tells `E` from `echo`'s result.
@@ -176,9 +176,6 @@ its type arguments, `returnof(kept<u8>)`. Nothing is declared beside `f`.
   `returnof`, so it has no type ``. A generic named bare is refused:
   `` `returnof` names a function, and a generic one with its type
   arguments ``.
-- Several of them make one type with a pattern that holds each:
-  `type Task = derive(Future) pattern { Meet(returnof(meeting)), Echo(returnof(echoing)) };`
-  is what an `Executor` runs (`doc/BASICS.md`, "Async"; `tests/derive_future.evg`).
 - For now `returnof` is for a program's own functions; in `std`, `core`,
   `machines` or `platforms` it is refused.
 - Not built: `returnof(kept<T>)` with the caller's own type parameter `T`
@@ -291,8 +288,7 @@ lines; the old source +0.015%).
 
 ```evg
 type First<A: Future, B: Future> = struct {
-    left: Option<A>;
-    right: Option<B>;
+    racing: Select<A, B>;
 } where A::Out == B::Out;
 
 method first<B: Future>(right: B) -> First<Self, B> where B::Out == Self::Out
