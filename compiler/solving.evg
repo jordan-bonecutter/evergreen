@@ -82,36 +82,25 @@ impl Solving {
 		Self::unsolved()
 	}
 
-	/// The local a place expression is a part of, if it is written on one.
-	method& root(typing: &Typing, node: usize) -> Option<usize> {
-		let at = node;
-		while true {
-			let found = *typing.evaluator.tree.nodes.try_index(at).or_panic();
-			if found.kind == NAME {
-				return self.rank(Named::of(&found).name);
-			}
-			at = if found.kind == FIELD {
-				Access::of(&found).base
-			} else if found.kind == INDEX {
-				Index::of(&found).base
-			} else if found.kind == UNARY {
-				Unary::of(&found).operand
-			} else if found.kind == BORROW {
-				Borrow::of(&found).operand
-			} else if found.kind == CAST {
-				Cast::of(&found).value
-			} else {
-				return Option::None();
-			};
+	/// The local the place at `node` is the whole of: one named there, or named under an `as`,
+	/// which may give the local's own place.
+	method& whole(typing: &Typing, node: usize) -> Option<usize> {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return self.rank(Named::of(&found).name);
 		}
+		if found.kind == CAST {
+			return self.whole(typing, Cast::of(&found).value);
+		}
+		Option::None()
 	}
 
 	/// An `as` the walk did not read is written on the place at `value`: it may have changed the
-	/// local that place is on, which is forgotten, as every local is when the place is a block or
-	/// an `if`, which may give any of them.
+	/// local that place is the whole of, which is forgotten, as every local is when the place is
+	/// a block or an `if`, which may give any of them.
 	mut method& disown(typing: &Typing, value: usize) {
 		let kind = typing.evaluator.tree.nodes.try_index(value).or_panic().kind;
-		let changed = self.root(typing, value);
+		let changed = self.whole(typing, value);
 		if changed is Some {
 			*self.held.try_index(changed as Some).or_panic() = Self::unsolved();
 		} else if kind == BLOCK || kind == IF {
@@ -364,11 +353,7 @@ impl Solving {
 	/// An assignment to a local that an `as` changed: given a value of its declared type, the
 	/// local is that again.
 	mut method& restored(typing: &Typing, target: usize, given: usize) {
-		let onto = *typing.evaluator.tree.nodes.try_index(target).or_panic();
-		if onto.kind != NAME {
-			return;
-		}
-		let rank = self.rank(Named::of(&onto).name);
+		let rank = self.whole(typing, target);
 		if rank is None {
 			return;
 		}
@@ -801,47 +786,72 @@ impl Solving {
 	mut method& cast(typing: &mut Typing, cast: Cast, node: usize, at: usize) -> Typed {
 		let target = *typing.evaluator.tree.nodes.try_index(cast.target).or_panic();
 		let place = *typing.evaluator.tree.nodes.try_index(cast.value).or_panic();
-		let reads = place.kind == NAME
-			|| place.kind == FIELD
-			|| ((place.kind == CALL || place.kind == INDEX || place.kind == UNARY)
-				&& target.kind == NAME);
-		if !reads {
-			self.disown(typing, cast.value);
+		let payload = target.kind == NAME
+			&& (place.kind == NAME
+				|| place.kind == FIELD
+				|| place.kind == CALL
+				|| place.kind == INDEX
+				|| place.kind == UNARY
+				|| place.kind == CAST);
+		if place.kind == BORROW {
 			return Self::unsolved();
 		}
-		let value = self.expr(typing, cast.value, 0);
-		if value.ty == 0 {
-			self.disown(typing, cast.value);
-			return Self::unsolved();
-		}
-		let lent = typing.pointee(value.ty) != 0;
-		let held = if lent { typing.pointee(value.ty) } else { value.ty };
-		let make: usize = if target.kind == NAME {
-			typing.variant(typing.bare(held), Named::of(&target).name, at)
-		} else {
-			0
-		};
-		if make != 0 {
-			let method = typing.part(make, if lent { Declaration::GET } else { Declaration::TAKE });
-			if method == 0 || typing.depends(method) {
-				return Self::unsolved();
+		let value = Self::unsolved();
+		if payload {
+			value = self.expr(typing, cast.value, 0);
+			if value.ty == 0 {
+				self.disown(typing, cast.value);
+				return value;
 			}
-			return self.plain(typing, method);
+			let lent = typing.pointee(value.ty) != 0;
+			let held = if lent { typing.pointee(value.ty) } else { value.ty };
+			let make = typing.variant(typing.bare(held), Named::of(&target).name, at);
+			if make != 0 {
+				let method = typing.part(
+					make,
+					if lent { Declaration::GET } else { Declaration::TAKE },
+				);
+				if method == 0 || typing.depends(method) {
+					return Self::unsolved();
+				}
+				return self.plain(typing, method);
+			}
 		}
 		let wanted = typing.evaluator.value_type(cast.target, self.scope);
-		if wanted == value.ty {
-			return value;
-		}
-		let rank = if place.kind == NAME {
-			self.rank(Named::of(&place).name)
-		} else {
-			Option::None()
-		};
-		if rank is None || typing.evaluator.refined(value.ty) != wanted {
+		if wanted == typing.rational
+			|| typing.evaluator.types.all.try_index(wanted).or_panic().is_routine()
+		{
+			self.disown(typing, cast.value);
 			return Self::unsolved();
 		}
-		*self.held.try_index(rank as Some).or_panic() = Typed::owned(wanted);
-		Typed::owned(wanted)
+		if !payload {
+			let base = typing.evaluator.refined(wanted);
+			value = self.expr(
+				typing,
+				cast.value,
+				if typing.kind(wanted) == TypeInfo::UNION {
+					0
+				} else if base != 0 {
+					base
+				} else {
+					wanted
+				},
+			);
+			if value.ty == 0 {
+				self.disown(typing, cast.value);
+				return value;
+			}
+		}
+		let rank = self.whole(typing, cast.value);
+		if wanted != value.ty
+			&& rank is Some
+			&& self.held.try_index(rank as Some).or_panic().ty == value.ty
+			&& typing.evaluator.refined(value.ty) == wanted
+		{
+			*self.held.try_index(rank as Some).or_panic() = Typed::owned(wanted);
+			return Typed::owned(wanted);
+		}
+		typing.recast_found(value, wanted, at)
 	}
 
 	/// What a call of `method` gives when that does not depend on the grant of what it is given.
