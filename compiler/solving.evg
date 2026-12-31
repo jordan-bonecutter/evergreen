@@ -120,7 +120,7 @@ impl Solving {
 	/// Solves what the function `id` states of itself: its `where`, read with its parameters in
 	/// scope, and its `ensures`, read with `result` beside them. These are propositions, which
 	/// have rules of their own. Of a `modifies x.items[old(x.len)..]` it reads the items and the
-	/// length.
+	/// length, and of an `ensures plane(a) == plane(b)` it reads `a` and `b`.
 	fn contract(typing: &mut Typing, id: FunctionId) -> Self {
 		let declaration = *typing.evaluator.tree.declarations
 			.try_index(typing.evaluator.functions.try_index(id.into_usize()).or_panic().declaration)
@@ -159,7 +159,14 @@ impl Solving {
 		}
 		solving.give("result", solving.bound(typing, signature.result));
 		for i in 0..typing.evaluator.tree.count(declaration.ensures) {
-			solving.expr(typing, typing.evaluator.tree.item(declaration.ensures, i), Self::any());
+			let clause = typing.evaluator.tree.item(declaration.ensures, i);
+			let sides = typing.planes(clause);
+			if sides is Some {
+				solving.expr(typing, (sides as Some).left, Self::any());
+				solving.expr(typing, (sides as Some).right, Self::any());
+			} else {
+				solving.expr(typing, clause, Self::any());
+			}
 		}
 		solving
 	}
