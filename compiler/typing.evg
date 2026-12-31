@@ -639,6 +639,38 @@ impl Typing {
 		tos.push(self.evaluator.unknown());
 	}
 
+	/// How the fact whose proposition is at `fact` is read where the facts of the type `ty` are
+	/// stated of a `self`: with the path through the field named here reading as `self`, `""`
+	/// for no such path. None for a fact not stated there: one of a refinement that reads an
+	/// ideal parameter, which is stated where a value is made; one read through a field that is
+	/// some other shared pointer; and, when `ty` is a shared pointer whose facts another type
+	/// states, one read through no field.
+	mut method& fact_through(ty: usize, fact: usize) -> Option<str> {
+		let claim = self.evaluator.types.all.try_index(ty).or_panic().claim;
+		let owner = if claim == 0 { ty } else { claim };
+		let scope = self.evaluator.types.all.try_index(owner).or_panic().scope;
+		if self.evaluator.refined(owner) != 0 && self.evaluator.reads_named(scope, fact) {
+			return Option::None();
+		}
+		let field = self.evaluator.through(owner, fact);
+		if field is Some && (field as Some).ty == ty && (field as Some).name != "" {
+			return Option<str>::Some((field as Some).name);
+		}
+		if claim == 0 && field is None { Option<str>::Some("") } else { Option::None() }
+	}
+
+	/// What the variable of a `forall` or an `exists` written over `domain` is: an exact
+	/// integer, an exact fraction or a truth. 0 for a `domain` no such variable ranges over.
+	method& domain_of(domain: usize) -> usize {
+		if domain == self.integer || domain == self.rational {
+			domain
+		} else if self.kind(domain) == TypeInfo::BOOLEAN {
+			self.known.boolean
+		} else {
+			0
+		}
+	}
+
 	/// The type a `value` worked out as the program is compiled has in a proposition where an
 	/// `expected` is wanted, 0 for nothing wanted: an exact integer for a whole number, whatever
 	/// width it would have in code, and the type of types for a type. 0 for a value a

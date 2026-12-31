@@ -1322,16 +1322,9 @@ impl Lowering {
 		}
 		for i in 0..self.typing.evaluator.tree.count(info.facts) {
 			let fact = self.typing.struct_fact(info.facts, i);
-			if self.typing.evaluator.refined(owner) != 0
-				&& self.typing.evaluator.reads_named(info.scope, fact.value)
-			{
-				continue;
-			}
-			let field = self.typing.evaluator.through(owner, fact.value);
-			if field is Some && (field as Some).ty == ty {
-				self.statement.through = (field as Some).name;
-			}
-			if self.statement.through != "" || (claim == 0 && field is None) {
+			let read = self.typing.fact_through(ty, fact.value);
+			if read is Some {
+				self.statement.through = read as Some;
 				self.freezes.owner = ty;
 				self.freezes.fact = fact.name;
 				let start = self.draft.insts.len;
@@ -2347,7 +2340,7 @@ impl Lowering {
 					);
 				}
 			}
-			let held = self.domain_of(
+			let held = self.typing.domain_of(
 				self.typing.evaluator.type_at(all.annotation, self.draft.scope)
 			);
 			if held == 0 {
@@ -2816,7 +2809,7 @@ impl Lowering {
 		}
 		let word = if all.some { "exists" } else { "forall" };
 		let domain = self.typing.evaluator.type_at(all.annotation, self.draft.scope);
-		let held = self.domain_of(domain);
+		let held = self.typing.domain_of(domain);
 		if held == 0 {
 			self.fail(at, "a `{word}` variable is an `Integer`, a `Rational` or a `Boolean`");
 		}
@@ -2866,16 +2859,6 @@ impl Lowering {
 		}
 		self.draft.emit(every, to.ty, at);
 		to
-	}
-
-	mut method& domain_of(domain: usize) -> usize {
-		if domain == self.typing.integer || domain == self.typing.rational {
-			domain
-		} else if self.typing.kind(domain) == TypeInfo::BOOLEAN {
-			self.typing.known.boolean
-		} else {
-			0
-		}
 	}
 
 	mut method& bounded(domain: usize, name: str, guard: usize) -> bool {

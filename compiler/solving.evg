@@ -128,7 +128,6 @@ impl Solving {
 		let solving = Self::new();
 		solving.walked = true;
 		solving.stated = true;
-		solving.adrift = true;
 		solving.scope = typing.evaluator.functions.try_index(id.into_usize()).or_panic().scope;
 		for i in 0..signature.parameters.count {
 			let parameter = typing.evaluator.parameter(signature, i);
@@ -156,17 +155,16 @@ impl Solving {
 		let solving = Self::new();
 		solving.walked = true;
 		solving.stated = true;
-		solving.adrift = true;
 		solving.scope = info.scope;
 		solving.give("self", solving.bound(typing, ty));
 		for i in 0..typing.evaluator.tree.count(info.facts) {
 			let fact = typing.struct_fact(info.facts, i);
-			let field = typing.evaluator.through(owner, fact.value);
-			if field is Some && (field as Some).ty == ty {
-				solving.through = (field as Some).name;
+			let read = typing.fact_through(ty, fact.value);
+			if read is Some {
+				solving.through = read as Some;
+				solving.expr(typing, fact.value, Self::any());
+				solving.through = "";
 			}
-			solving.expr(typing, fact.value, Self::any());
-			solving.through = "";
 		}
 		solving
 	}
@@ -198,6 +196,67 @@ impl Solving {
 		}
 		if found.kind == BINARY {
 			return self.related(typing, Binary::of(&found));
+		}
+		if found.kind == CALL {
+			return self.asked_of(typing, Call::of(&found));
+		}
+		if found.kind == FORALL {
+			return self.every(typing, Forall::of(&found));
+		}
+		if found.kind == UNARY && Unary::of(&found).operator != TRY {
+			return self.unary(typing, Unary::of(&found), expected, typing.evaluator.at(node));
+		}
+		if found.kind == INDEX {
+			return self.index(typing, Index::of(&found), typing.evaluator.at(node));
+		}
+		if found.kind == CAST {
+			return self.cast(typing, Cast::of(&found), typing.evaluator.at(node));
+		}
+		Self::unsolved()
+	}
+
+	/// A `forall` or an `exists`: a truth. Its body and its guard are read with its variable in
+	/// scope.
+	mut method& every(typing: &mut Typing, all: Forall) -> Option<Typed> {
+		let held = typing.domain_of(typing.evaluator.type_at(all.annotation, self.scope));
+		let body = *typing.evaluator.tree.nodes.try_index(all.body).or_panic();
+		if held == 0 || body.kind != BLOCK {
+			return Self::unsolved();
+		}
+		let tail = Block::of(&body).tail;
+		if tail == 0 {
+			return Self::unsolved();
+		}
+		let mark = self.names.len;
+		self.give(all.name, Self::solved(held));
+		self.expr(typing, tail, Self::any());
+		if all.guard != NONE {
+			self.expr(typing, all.guard, Self::any());
+		}
+		self.names.truncate(mark);
+		self.held.truncate(mark);
+		self.declared.truncate(mark);
+		Self::solved(typing.known.boolean)
+	}
+
+	/// A call only a proposition makes, of one argument: `old(x)` is what `x` is, `typeof(x)` is
+	/// a type, and `atomic(p)` is what `p` is.
+	mut method& asked_of(typing: &mut Typing, call: Call) -> Option<Typed> {
+		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if callee.kind != NAME || typing.evaluator.tree.count(call.arguments) != 1 {
+			return Self::unsolved();
+		}
+		let name = Named::of(&callee).name;
+		let value = typing.evaluator.binding(call.arguments, 0).value;
+		if name == "old" {
+			return self.expr(typing, value, Self::any());
+		}
+		if name == "atomic" {
+			return self.expr(typing, value, type_named(typing.known.boolean));
+		}
+		if name == "typeof" {
+			self.expr(typing, value, Self::any())?;
+			return Self::solved(typing.meta);
 		}
 		Self::unsolved()
 	}
