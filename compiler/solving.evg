@@ -1,6 +1,7 @@
 use node::*;
 use operator::*;
 use std::collections::map::HashMap;
+use std::mem::replace;
 use typed::Typed;
 use typing::Typing;
 
@@ -12,6 +13,7 @@ type Solving = struct {
 	names: Vec<str>;
 	held: Vec<Typed>;
 	scope: usize;
+	result: usize;
 };
 
 impl Solving {
@@ -21,6 +23,7 @@ impl Solving {
 			names: Vec<str>::new(),
 			held: Vec<Typed>::new(),
 			scope: 0,
+			result: 0,
 		}
 	}
 
@@ -90,13 +93,40 @@ impl Solving {
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == IF {
+			return self.branch(typing, If::of(&found), expected);
+		}
+		if found.kind == WHILE {
+			let repeat = While::of(&found);
+			self.expr(typing, repeat.condition, typing.known.boolean);
+			let before = self.held.clone();
+			self.expr(typing, repeat.body, 0);
+			self.join(&before);
+			return Self::unsolved();
+		}
+		if found.kind == RETURN {
+			if Return::of(&found).value != 0 {
+				self.expr(typing, Return::of(&found).value, self.result);
+			}
+			return Self::owned(typing.evaluator.types.never);
+		}
+		if found.kind == BREAK || found.kind == CONTINUE {
+			return Self::owned(typing.evaluator.types.never);
+		}
+		if found.kind == ASSIGN {
+			let target = self.expr(typing, Assign::of(&found).target, 0);
+			if target.ty != 0 {
+				self.expr(typing, Assign::of(&found).value, target.ty);
+			}
+			return Self::unsolved();
+		}
 		if found.kind == BINARY {
 			return self.binary(typing, Binary::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == FIELD {
 			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
 		}
-		if found.kind == CAST || found.kind == IF || found.kind == FUNCTION || found.kind >= LET {
+		if found.kind == CAST || found.kind == FUNCTION || found.kind >= LET {
 			self.forget();
 		}
 		Self::unsolved()
@@ -152,17 +182,24 @@ impl Solving {
 	/// An operator between two values: what the method that carries it out gives. The right side
 	/// is asked to be what that method takes.
 	mut method& binary(typing: &mut Typing, binary: Binary, expected: usize, at: usize) -> Typed {
-		if binary.operator == IS
-			|| binary.operator == AND
-			|| binary.operator == OR
-			|| member_name(binary.operator).len == 0
-		{
+		if binary.operator == AND || binary.operator == OR {
+			self.expr(typing, binary.left, typing.known.boolean);
+			let before = self.held.clone();
+			self.expr(typing, binary.right, typing.known.boolean);
+			self.held = before;
+			return Self::owned(typing.known.boolean);
+		}
+		if binary.operator == IS || member_name(binary.operator).len == 0 {
 			if binary.operator == IS {
 				self.forget();
 			}
 			return Self::unsolved();
 		}
-		let left = self.expr(typing, binary.left, if binary.operator <= REM { expected } else { 0 });
+		let left = self.expr(
+			typing,
+			binary.left,
+			if binary.operator <= REM { expected } else { 0 },
+		);
 		if left.ty == 0 {
 			return Self::unsolved();
 		}
@@ -184,10 +221,70 @@ impl Solving {
 		} else {
 			signature.mutable
 		};
-		if signature.result == 0 || mutable != signature.result || signature.constant != signature.result {
+		if signature.result == 0
+			|| mutable != signature.result
+			|| signature.constant != signature.result
+		{
 			return Self::unsolved();
 		}
 		Self::owned(signature.result)
+	}
+
+	/// An `if`: what its first arm gives, the other asked to be the same. A local is afterwards
+	/// what it is on both ways through.
+	mut method& branch(typing: &mut Typing, branch: If, expected: usize) -> Typed {
+		let condition = self.expr(typing, branch.condition, typing.known.boolean);
+		if condition.ty == 0 {
+			self.forget();
+			return Self::unsolved();
+		}
+		let before = self.held.clone();
+		let then = self.expr(
+			typing,
+			branch.then,
+			if expected == 0 && typing.formats(branch.otherwise) {
+				typing.known.string
+			} else {
+				expected
+			},
+		);
+		let ours = replace(Vec<Typed>)(&mut self.held, before);
+		if branch.otherwise == 0 {
+			return Self::owned(typing.evaluator.types.unit);
+		}
+		if then.ty == 0 {
+			self.forget();
+			return Self::unsolved();
+		}
+		if typing.is_never(then.ty) {
+			return self.expr(typing, branch.otherwise, expected);
+		}
+		let otherwise = self.expr(
+			typing,
+			branch.otherwise,
+			if expected == 0 { then.ty } else { expected },
+		);
+		if otherwise.ty == 0 {
+			self.forget();
+			return Self::unsolved();
+		}
+		if typing.is_never(otherwise.ty) {
+			self.held = ours;
+		} else {
+			self.join(&ours);
+		}
+		Self::owned(then.ty)
+	}
+
+	/// Keeps of each local only what it also is in `other`, another way of reaching this point.
+	mut method& join(other: &Vec<Typed>) {
+		for i in 0..self.held.len {
+			if i >= other.len
+				|| other.try_index(i).or_panic().ty != self.held.try_index(i).or_panic().ty
+			{
+				*self.held.try_index(i).or_panic() = Self::unsolved();
+			}
+		}
 	}
 
 	/// A field of a value: the field's type, in a place as the value's is.
@@ -215,24 +312,30 @@ impl Solving {
 
 	mut method& block(typing: &mut Typing, block: Block, expected: usize) -> Typed {
 		let mark = self.names.len;
+		let last = Self::owned(typing.evaluator.types.unit);
 		for i in 0..typing.evaluator.tree.count(block.statements) {
-			self.statement(typing, typing.evaluator.tree.item(block.statements, i));
+			last = self.statement(typing, typing.evaluator.tree.item(block.statements, i));
 		}
-		let value = if block.tail != 0 {
-			self.expr(typing, block.tail, expected)
-		} else {
-			Self::unsolved()
-		};
+		let value = if block.tail != 0 { self.expr(typing, block.tail, expected) } else { last };
 		self.names.truncate(mark);
 		self.held.truncate(mark);
 		value
 	}
 
-	mut method& statement(typing: &mut Typing, node: usize) {
+	/// Solves one statement, and gives what a block that ends with it gives: nothing, or `never`
+	/// when it does not come back, or unsolved when that is not known.
+	mut method& statement(typing: &mut Typing, node: usize) -> Typed {
 		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind != LET {
-			self.expr(typing, node, 0);
-			return;
+			let value = self.expr(typing, node, 0);
+			if found.kind == ASSIGN {
+				return Self::owned(typing.evaluator.types.unit);
+			}
+			return if value.ty == 0 || typing.is_never(value.ty) {
+				value
+			} else {
+				Self::owned(typing.evaluator.types.unit)
+			};
 		}
 		let binding = Let::of(&found);
 		let annotation: usize = 0;
@@ -245,5 +348,10 @@ impl Solving {
 			&& typing.evaluator.opened.get(&ty) is None
 			&& !typing.evaluator.tied(ty);
 		self.give(binding.name, if known { Self::owned(ty) } else { Self::unsolved() });
+		if value.ty != 0 && typing.is_never(value.ty) {
+			value
+		} else {
+			Self::owned(typing.evaluator.types.unit)
+		}
 	}
 }

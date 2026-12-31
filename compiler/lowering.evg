@@ -131,6 +131,7 @@ type Lowering = struct {
 	settling: usize;
 	solving: Solving;
 	solved: usize;
+	unsolved: Vec<usize>;
 	lowered: usize;
 	reason: str;
 	holder: usize;
@@ -234,6 +235,7 @@ impl Lowering {
 			settling: 0,
 			solving: Solving::new(),
 			solved: 0,
+			unsolved: Vec<usize>::new(),
 			lowered: 0,
 			reason: "",
 			holder: 0,
@@ -2290,8 +2292,14 @@ impl Lowering {
 		} else {
 			self.typing.ending(declaration.body)
 		};
-		if !relayed && !framing && self.draft.captured.count == 0 {
+		if !relayed
+			&& !framing
+			&& self.draft.captured.count == 0
+			&& !self.draft.ghost
+			&& !self.typing.lemma(id)
+		{
 			self.solving.scope = self.draft.scope;
+			self.solving.result = signature.result;
 			for i in 0..signature.parameters.count {
 				self.solving.give(
 					self.typing.evaluator.binding(declaration.parameters, i).name,
@@ -9070,15 +9078,23 @@ impl Lowering {
 			self.typing.evaluator.placed = Placed { path: Call::of(found).callee, ty: expected };
 		}
 		let noted = self.watch.called.len;
+		let ending = node == self.draft.last;
 		let value = self.lower(node, expected);
 		self.typing.evaluator.placed = placed;
 		self.depth -= 1;
 		self.lowered += 1;
 		let solved = self.solving.found.get(&node);
+		if solved is None {
+			let kind = self.typing.evaluator.tree.nodes.try_index(node).or_panic().kind;
+			while self.unsolved.len <= kind {
+				self.unsolved.push(0);
+			}
+			*self.unsolved.try_index(kind).or_panic() += 1;
+		}
 		if solved is Some {
 			self.solved += 1;
-			if (solved as Some).ty != value.ty {
-				self.fail(
+			if !self.draft.ghost && !ending && (solved as Some).ty != value.ty {
+				self.typing.evaluator.fail(
 					self.typing.evaluator.at(node),
 					"the type solver gives `{self.typing.show((solved as Some).ty)}` here, and lowering `{self.typing.show(value.ty)}`",
 				);
