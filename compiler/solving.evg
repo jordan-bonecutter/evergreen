@@ -686,7 +686,7 @@ impl Solving {
 		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if target.kind != FIELD {
 			return if self.mentions(typing, call.callee) {
-				Self::unsolved()
+				self.through(typing, call)
 			} else {
 				self.direct(typing, call, expected, at)
 			};
@@ -1183,16 +1183,43 @@ impl Solving {
 		if !typing.is_prop(id) && !typing.lemma(id) && typing.evaluator.templated(id) is Some {
 			return self.inferred(typing, function, call.arguments, expected, at);
 		}
+		self.plainly(typing, function, call.arguments)
+	}
+
+	/// A call of `function`, one that is not generic, with the arguments in `list`: what it
+	/// gives, each argument asked to be what it takes.
+	mut method& plainly(typing: &mut Typing, function: FunctionId, list: usize) -> Option<Typed> {
+		let id = function.into_usize();
 		if typing.is_prop(id)
 			|| typing.lemma(id)
 			|| typing.is_ideal(id)
 			|| typing.depends(id)
-			|| typing.evaluator.signature(id).parameters.count != count
+			|| typing.evaluator.signature(id).parameters.count != typing.evaluator.tree.count(list)
 		{
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, function);
-		self.called(typing, function, signature, call.arguments, Self::any())
+		self.called(typing, function, signature, list, Self::any())
+	}
+
+	/// A call of a local that holds a function by its name, as a parameter given `compare` is
+	/// called: a call of that function. One that takes its one argument apart, a tuple for
+	/// several parameters, is not solved yet.
+	mut method& through(typing: &mut Typing, call: Call) -> Option<Typed> {
+		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if callee.kind != NAME {
+			return Self::unsolved();
+		}
+		let holder = self.named(Named::of(&callee).name)?;
+		let function = function_named(typing.item(holder.ty.into_usize())?)?;
+		let id = function.into_usize();
+		if typing.evaluator.templated(id) is Some
+			|| (typing.evaluator.tree.count(call.arguments) == 1
+				&& typing.evaluator.signature(id).parameters.count != 1)
+		{
+			return Self::unsolved();
+		}
+		self.plainly(typing, function, call.arguments)
 	}
 
 	/// A call of the generic function `template` that does not say its type arguments: they are
