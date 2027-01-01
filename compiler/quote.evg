@@ -1,0 +1,455 @@
+use std::mem::replace;
+use declaration::Declaration;
+use evaluator::Evaluator;
+use flow;
+use node::*;
+use splice::Splice;
+use symbol::Symbol;
+use tree::Tree;
+use value::Value;
+
+/// A name code in a `codeblock { .. }` binds and the name its copy binds in its place, which no
+/// source can spell, so the code around a call never meets it.
+type Renamed = struct {
+	from: str;
+	to: str;
+};
+
+/// The copying of the code written in a `codeblock { .. }`: `scope` is where it is written, in
+/// an ideal fn, and `held` the scope of the copy, which binds what the code names of the place
+/// it is written. `renamed` are the locals the code binds itself.
+type Quoting = struct {
+	scope: usize;
+	held: usize;
+	renamed: Vec<Renamed>;
+	made: usize;
+	plain: bool;
+};
+
+/// The code written in `codeblock { body }` as a value an ideal fn holds: a copy of `body`, each
+/// name in it meaning what it means where the block is written. A name that holds code stands
+/// for that code, and called with arguments, for that code with its inputs being them; a local
+/// the block binds is its own; anything else the place knows is bound for the copy as it is.
+/// A name the place does not know is left to mean what it does where the code ends up.
+fn quoted(evaluator: &mut Evaluator, body: usize, scope: usize, at: usize) -> Value {
+	let held = evaluator.scopes.open(scope, 0);
+	evaluator.scopes.all.try_index(held).or_panic().captured = true;
+	let first = evaluator.tree.nodes.len;
+	let quoting = Quoting {
+		scope: scope,
+		held: held,
+		renamed: Vec<Renamed>::new(),
+		made: 0,
+		plain: false,
+	};
+	let made = quoting.copy(evaluator, body);
+	if evaluator.flow != flow::NEXT {
+		return Value::Unit();
+	}
+	evaluator.splices.push(Splice {
+		node: made,
+		kind: NONE,
+		home: scope,
+		scope: held,
+		built: true,
+		first: first,
+		last: evaluator.tree.nodes.len,
+		after: 0,
+		names: NONE,
+	});
+	evaluator.quotes.insert(evaluator.splices.len - 1, true);
+	Value::Code(evaluator.splices.len - 1)
+}
+
+impl Quoting {
+	/// A name no source can spell, for the local `name` of the code being copied.
+	mut method& fresh(name: str) -> str {
+		self.made += 1;
+		String::from("~quote~{self.held}~{self.made}~{name}").leak().as_str()
+	}
+
+	method& renamed_to(name: str) -> Option<str> {
+		let i = self.renamed.len;
+		while i != 0 {
+			i -= 1;
+			let found = *self.renamed.try_index(i).or_panic();
+			if found.from == name {
+				return Option::Some(found.to);
+			}
+		}
+		Option::None()
+	}
+
+	/// The local `name` the code binds, under the name its copy binds.
+	mut method& bind(name: str) -> str {
+		if self.plain {
+			return name;
+		}
+		let to = self.fresh(name);
+		self.renamed.push(Renamed { from: name, to: to });
+		to
+	}
+
+	mut method& copy_list(evaluator: &mut Evaluator, list: usize) -> usize {
+		let items = Vec<usize>::new();
+		for i in 0..evaluator.tree.count(list) {
+			items.push(self.copy(evaluator, evaluator.tree.item(list, i)));
+		}
+		evaluator.tree.list(&items)
+	}
+
+	/// The code `code` holds, to stand in the copy: the code itself the first time it is put
+	/// anywhere, and a copy of it after that, so no code stands in two places.
+	mut method& placed(evaluator: &mut Evaluator, code: usize, at: usize) -> usize {
+		let splice = *evaluator.splices.try_index(code).or_panic();
+		if splice.built && evaluator.quotes.get(&code) is None {
+			evaluator.error(
+				at,
+				"this block was made by ideal code, so it is the code of the call that gives it, not a part of other code",
+			);
+			return splice.node;
+		}
+		if splice.built {
+			evaluator.scopes.adopt(self.held, splice.scope);
+		}
+		if evaluator.stood.get(&splice.node) is None {
+			evaluator.stood.insert(splice.node, true);
+			return splice.node;
+		}
+		let plain = replace(bool)(&mut self.plain, true);
+		let again = self.copy(evaluator, splice.node);
+		self.plain = plain;
+		again
+	}
+
+	/// The code `code` with its inputs being `arguments`, which are copied first: each is kept
+	/// as a local of the copy, and then given the name the code calls its input.
+	mut method& filled(
+		evaluator: &mut Evaluator,
+		code: usize,
+		arguments: usize,
+		at: usize,
+	) -> usize {
+		let splice = *evaluator.splices.try_index(code).or_panic();
+		let holes: usize = if splice.kind == NONE {
+			Tree::EMPTY
+		} else {
+			Codeblock::of(&evaluator.tree.expect(splice.kind, CODEBLOCK)).holes
+		};
+		let count = evaluator.tree.count(holes);
+		if count != evaluator.tree.count(arguments)
+			|| (splice.names != NONE && evaluator.tree.count(splice.names) != count)
+		{
+			evaluator.error(
+				at,
+				"this block takes {count} inputs, and it is given {evaluator.tree.count(arguments)}".into(),
+			);
+			return splice.node;
+		}
+		let statements = Vec<usize>::new();
+		let kept = Vec<str>::new();
+		for i in 0..count {
+			let value = self.copy(evaluator, evaluator.binding(arguments, i).value);
+			let name = self.fresh("input");
+			kept.push(name);
+			statements.push(
+				evaluator.tree.add(Node {
+					kind: LET,
+					at: at,
+					payload: Let {
+						name: name,
+						annotation: NONE,
+						value: value,
+						code: Symbol::of(name).code,
+					},
+				})
+			);
+		}
+		for i in 0..kept.len {
+			let name = if splice.names == NONE {
+				evaluator.binding(holes, i).name
+			} else {
+				Marker::of(
+					&evaluator.tree.expect(evaluator.tree.item(splice.names, i), MARKER)
+				).name
+			};
+			let taken = evaluator.hole_type(code, i);
+			let annotation: usize = if taken == 0 { NONE } else { evaluator.tree.known(taken, at) };
+			statements.push(
+				evaluator.tree.add(Node {
+					kind: LET,
+					at: at,
+					payload: Let {
+						name: name,
+						annotation: annotation,
+						value: evaluator.tree.named(kept[i], at),
+						code: Symbol::of(name).code,
+					},
+				})
+			);
+		}
+		let body = self.placed(evaluator, code, at);
+		evaluator.tree.block(&statements, body, at)
+	}
+
+	/// What the name `name` written at `node` is in the copy.
+	mut method& named(evaluator: &mut Evaluator, node: usize, name: str, at: usize) -> usize {
+		let own = self.renamed_to(name);
+		if own is Some {
+			return evaluator.tree.named(own as Some, at);
+		}
+		let known = evaluator.visible(self.scope, name, at);
+		if known is None {
+			return evaluator.tree.add(*evaluator.tree.nodes.try_index(node).or_panic());
+		}
+		let value = known as Some;
+		if value is Code {
+			let splice = *evaluator.splices.try_index(value.id()).or_panic();
+			if splice.kind != NONE
+				&& evaluator.tree.count(
+					Codeblock::of(&evaluator.tree.expect(splice.kind, CODEBLOCK)).holes
+				)
+					!= 0
+			{
+				evaluator.error(
+					at,
+					"`{name}` is code that takes inputs: give them where it stands, as `{name}(value)`".into(),
+				);
+			}
+			return self.placed(evaluator, value.id(), at);
+		}
+		let to = self.fresh(name);
+		evaluator.scopes.bind(self.held, to, value);
+		evaluator.tree.named(to, at)
+	}
+
+	mut method& copy(evaluator: &mut Evaluator, node: usize) -> usize {
+		if node == NONE {
+			return NONE;
+		}
+		let found = *evaluator.tree.nodes.try_index(node).or_panic();
+		let kind = found.kind;
+		let at = found.at;
+		if kind == NAME && !self.plain {
+			return self.named(evaluator, node, Named::of(&found).name, at);
+		}
+		if kind == CALL && !self.plain {
+			let call = Call::of(&found);
+			let callee = *evaluator.tree.nodes.try_index(call.callee).or_panic();
+			if callee.kind == NAME && self.renamed_to(Named::of(&callee).name) is None {
+				let known = evaluator.visible(self.scope, Named::of(&callee).name, at);
+				if known is Some && (known as Some) is Code {
+					return self.filled(evaluator, (known as Some).id(), call.arguments, at);
+				}
+			}
+		}
+		if kind == PATH {
+			let access = Access::of(&found);
+			let payload = Access { base: self.copy(evaluator, access.base), name: access.name };
+			return evaluator.tree.add(Node { kind: PATH, at: at, payload: payload });
+		}
+		if kind == FIELD {
+			let access = Access::of(&found);
+			let payload = Access { base: self.copy(evaluator, access.base), name: access.name };
+			return evaluator.tree.add(Node { kind: FIELD, at: at, payload: payload });
+		}
+		if kind == CALL {
+			let call = Call::of(&found);
+			let callee = self.copy(evaluator, call.callee);
+			let payload = Call {
+				callee: callee,
+				arguments: self.copy_list(evaluator, call.arguments),
+			};
+			return evaluator.tree.add(Node { kind: CALL, at: at, payload: payload });
+		}
+		if kind == BINDING {
+			let binding = Binding::of(&found);
+			let payload = Binding {
+				name: binding.name,
+				value: self.copy(evaluator, binding.value),
+				code: binding.code,
+			};
+			return evaluator.tree.add(Node { kind: BINDING, at: at, payload: payload });
+		}
+		if kind == INDEX {
+			let index = Index::of(&found);
+			let base = self.copy(evaluator, index.base);
+			let payload = Index { base: base, index: self.copy(evaluator, index.index) };
+			return evaluator.tree.add(Node { kind: INDEX, at: at, payload: payload });
+		}
+		if kind == UNARY {
+			let unary = Unary::of(&found);
+			let payload = Unary {
+				operator: unary.operator,
+				operand: self.copy(evaluator, unary.operand),
+			};
+			return evaluator.tree.add(Node { kind: UNARY, at: at, payload: payload });
+		}
+		if kind == BORROW {
+			let borrow = Borrow::of(&found);
+			let payload = Borrow {
+				mutable: borrow.mutable,
+				constant: borrow.constant,
+				volatile: borrow.volatile,
+				operand: self.copy(evaluator, borrow.operand),
+			};
+			return evaluator.tree.add(Node { kind: BORROW, at: at, payload: payload });
+		}
+		if kind == BINARY {
+			let binary = Binary::of(&found);
+			let left = self.copy(evaluator, binary.left);
+			let payload = Binary {
+				operator: binary.operator,
+				left: left,
+				right: self.copy(evaluator, binary.right),
+			};
+			return evaluator.tree.add(Node { kind: BINARY, at: at, payload: payload });
+		}
+		if kind == CAST {
+			let cast = Cast::of(&found);
+			let value = self.copy(evaluator, cast.value);
+			let payload = Cast { value: value, target: self.copy(evaluator, cast.target) };
+			return evaluator.tree.add(Node { kind: CAST, at: at, payload: payload });
+		}
+		if kind == LITERAL {
+			let literal = Literal::of(&found);
+			let ty = self.copy(evaluator, literal.ty);
+			let payload = Literal { ty: ty, fields: self.copy_list(evaluator, literal.fields) };
+			return evaluator.tree.add(Node { kind: LITERAL, at: at, payload: payload });
+		}
+		if kind == FORMATTED {
+			let formatted = Formatted::of(&found);
+			let payload = Formatted {
+				literal: formatted.literal,
+				written: self.copy(evaluator, formatted.written),
+			};
+			return evaluator.tree.add(Node { kind: FORMATTED, at: at, payload: payload });
+		}
+		if kind == LIST {
+			let payload = Items { items: self.copy_list(evaluator, Items::of(&found).items) };
+			return evaluator.tree.add(Node { kind: LIST, at: at, payload: payload });
+		}
+		if kind == FORMAT {
+			let payload = Items { items: self.copy_list(evaluator, Items::of(&found).items) };
+			return evaluator.tree.add(Node { kind: FORMAT, at: at, payload: payload });
+		}
+		if kind == REPEAT {
+			let repeat = Repeat::of(&found);
+			let value = self.copy(evaluator, repeat.value);
+			let payload = Repeat { value: value, count: self.copy(evaluator, repeat.count) };
+			return evaluator.tree.add(Node { kind: REPEAT, at: at, payload: payload });
+		}
+		if kind == IF {
+			let branch = If::of(&found);
+			let condition = self.copy(evaluator, branch.condition);
+			let then = self.copy(evaluator, branch.then);
+			let payload = If {
+				condition: condition,
+				then: then,
+				otherwise: self.copy(evaluator, branch.otherwise),
+			};
+			return evaluator.tree.add(Node { kind: IF, at: at, payload: payload });
+		}
+		if kind == BLOCK {
+			let block = Block::of(&found);
+			let mark = self.renamed.len;
+			let statements = self.copy_list(evaluator, block.statements);
+			let payload = Block { statements: statements, tail: self.copy(evaluator, block.tail) };
+			self.renamed.truncate(mark);
+			return evaluator.tree.add(Node { kind: BLOCK, at: at, payload: payload });
+		}
+		if kind == LET {
+			let binding = Let::of(&found);
+			let annotation = self.copy(evaluator, binding.annotation);
+			let value = self.copy(evaluator, binding.value);
+			let name = self.bind(binding.name);
+			let payload = Let {
+				name: name,
+				annotation: annotation,
+				value: value,
+				code: Symbol::of(name).code,
+			};
+			return evaluator.tree.add(Node { kind: LET, at: at, payload: payload });
+		}
+		if kind == ASSIGN {
+			let assign = Assign::of(&found);
+			let target = self.copy(evaluator, assign.target);
+			let payload = Assign { target: target, value: self.copy(evaluator, assign.value) };
+			return evaluator.tree.add(Node { kind: ASSIGN, at: at, payload: payload });
+		}
+		if kind == WHILE {
+			let loop = While::of(&found);
+			let condition = self.copy(evaluator, loop.condition);
+			let payload = While { condition: condition, body: self.copy(evaluator, loop.body) };
+			return evaluator.tree.add(Node { kind: WHILE, at: at, payload: payload });
+		}
+		if kind == FOR {
+			let loop = For::of(&found);
+			let from = self.copy(evaluator, loop.from);
+			let to = self.copy(evaluator, loop.to);
+			let mark = self.renamed.len;
+			let name = self.bind(loop.name);
+			let payload = For {
+				name: name,
+				from: from,
+				to: to,
+				body: self.copy(evaluator, loop.body),
+			};
+			self.renamed.truncate(mark);
+			return evaluator.tree.add(Node { kind: FOR, at: at, payload: payload });
+		}
+		if kind == EACH {
+			let loop = Each::of(&found);
+			let iterable = self.copy(evaluator, loop.iterable);
+			let mark = self.renamed.len;
+			let name = self.bind(loop.name);
+			let payload = Each {
+				name: name,
+				iterable: iterable,
+				body: self.copy(evaluator, loop.body),
+			};
+			self.renamed.truncate(mark);
+			return evaluator.tree.add(Node { kind: EACH, at: at, payload: payload });
+		}
+		if kind == RETURN {
+			let payload = Return { value: self.copy(evaluator, Return::of(&found).value) };
+			return evaluator.tree.add(Node { kind: RETURN, at: at, payload: payload });
+		}
+		if kind == HOLED {
+			let holed = Holed::of(&found);
+			let payload = Holed { names: holed.names, body: self.copy(evaluator, holed.body) };
+			return evaluator.tree.add(Node { kind: HOLED, at: at, payload: payload });
+		}
+		if kind == UNPACK {
+			let unpack = Unpack::of(&found);
+			let whole = self.copy(evaluator, unpack.whole);
+			let payload = Unpack { whole: whole, parts: self.copy_list(evaluator, unpack.parts) };
+			return evaluator.tree.add(Node { kind: UNPACK, at: at, payload: payload });
+		}
+		if kind == FUNCTION {
+			return self.function(evaluator, Function::of(&found).declaration, at);
+		}
+		evaluator.tree.add(found)
+	}
+
+	/// The anonymous function `declaration` declares, copied: its parameters are locals of its
+	/// own.
+	mut method& function(evaluator: &mut Evaluator, declaration: usize, at: usize) -> usize {
+		let declared = *evaluator.tree.declarations.try_index(declaration).or_panic();
+		let mark = self.renamed.len;
+		let parameters = Vec<usize>::new();
+		for i in 0..evaluator.tree.count(declared.parameters) {
+			let parameter = evaluator.binding(declared.parameters, i);
+			let annotation = self.copy(evaluator, parameter.value);
+			let name = self.bind(parameter.name);
+			parameters.push(evaluator.tree.bound(name, annotation, at));
+		}
+		let copied = declared;
+		copied.parameters = evaluator.tree.list(&parameters);
+		copied.result = self.copy(evaluator, declared.result);
+		copied.body = self.copy(evaluator, declared.body);
+		self.renamed.truncate(mark);
+		let made = evaluator.tree.declare(copied);
+		evaluator.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: made } })
+	}
+}

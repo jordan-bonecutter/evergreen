@@ -170,7 +170,7 @@ function expressions(bare) {
       node($, 'marker_expression'),
       node($, 'try_expression'),
       node($, 'generic_expression'),
-      ...(bare ? [] : [$.struct_expression, $.holed_block]),
+      ...(bare ? [] : [$.struct_expression, $.holed_block, $.written_code]),
       $._primary,
     ),
 
@@ -891,6 +891,9 @@ module.exports = grammar({
       field('inputs', $.block_inputs),
       field('body', $.block),
     )),
+
+    // `codeblock { .. }`: code an ideal fn writes to give, not to run.
+    written_code: ($) => prec.dynamic(2, seq('codeblock', field('body', $.block))),
 
     block_inputs: ($) => seq('(', field('name', $.identifier), repeat(seq(',', field('name', $.identifier))), optional(','), ')'),
 

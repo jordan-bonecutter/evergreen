@@ -1,0 +1,56 @@
+use std::ideal::argument::Argument;
+use std::ideal::fn_builder::FnBuilder;
+
+fn scaled(value: u64) -> u64 {
+	value * 10
+}
+
+/// Two blocks run in turn, their values added.
+ideal fn both(first: codeblock() -> u64, second: codeblock() -> u64) -> codeblock() -> u64 {
+	codeblock {
+		let a = first;
+		let b = second;
+		scaled(a) + b
+	}
+}
+
+/// `then` run twice on what `value` gives.
+ideal fn twice(
+	value: codeblock() -> type,
+	then: codeblock(at: type) -> type,
+) -> codeblock() -> infer
+	where argument(0, then) == resultof(value)
+{
+	codeblock {
+		let kept = value;
+		then(kept) + then(kept + 1)
+	}
+}
+
+/// A builder given code written out.
+ideal fn mixed(first: codeblock() -> u64) -> codeblock() -> infer {
+	FnBuilder::new().hold("held", codeblock {
+		first + 1
+	}).call(scaled, [Argument::local("held")]).expanded()
+}
+
+fn main() {
+	let a: u64 = 3;
+	let b: u64 = 100;
+	print("{both({ a + 1 }, { a * 2 })} {twice({ a }, { at * b })} {mixed({ a })}\n");
+	own();
+}
+
+/// The locals of code written out are its own: the code around a call never meets them.
+ideal fn apart(given: codeblock() -> u64) -> codeblock() -> u64 {
+	codeblock {
+		let a: u64 = 1000;
+		given + a
+	}
+}
+
+fn own() {
+	let a: u64 = 5;
+	let scaled: u64 = 7;
+	print("{apart({ a + scaled })} {both({ scaled }, { a })}\n");
+}

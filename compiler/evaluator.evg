@@ -46,6 +46,7 @@ use path::join;
 use path::parent;
 use placed::Placed;
 use plea::Plea;
+use quote::quoted;
 use raw_process::guard_process;
 use remembered::Remembered;
 use roots::Roots;
@@ -135,6 +136,8 @@ type Evaluator = struct {
 	yields: HashMap(usize, usize);
 	taken: HashMap(usize, usize);
 	requiring: bool;
+	quotes: HashMap(usize, bool);
+	stood: HashMap(usize, bool);
 	opened: HashMap(usize, usize);
 	hosting: bool;
 	pleas: Vec<Plea>;
@@ -236,6 +239,8 @@ impl Evaluator {
 			yields: HashMap(usize, usize)::new(),
 			taken: HashMap(usize, usize)::new(),
 			requiring: false,
+			quotes: HashMap(usize, bool)::new(),
+			stood: HashMap(usize, bool)::new(),
 			opened: HashMap(usize, usize)::new(),
 			hosting: false,
 			pleas: Vec<Plea>::new(),
@@ -7012,6 +7017,15 @@ impl Evaluator {
 		}
 		if kind == KNOWN {
 			return Value::Type(Known::of(&found).ty);
+		}
+		if kind == CODE {
+			if self.calls.len == 0 {
+				return self.error(
+					at,
+					"`codeblock \{ .. \}` is code an ideal fn gives, so it is written in one",
+				);
+			}
+			return quoted(self, Quote::of(&found).body, scope, at);
 		}
 		if kind == ROOT {
 			return self.root(Marker::of(&found).name, self.at(node)).or_panic();
