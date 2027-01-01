@@ -2532,7 +2532,9 @@ impl Solving {
 			.try_index(typing.evaluator.templated(id)?)
 			.or_panic();
 		let count = typing.evaluator.tree.count(arguments);
-		if typing.evaluator.tree.count(inner.parameters) != count + first {
+		let wanted = typing.evaluator.tree.count(inner.parameters) - first;
+		let plain = wanted == count;
+		if !plain && (first == 0 || (count != 1 && wanted != 1)) {
 			return Self::unsolved();
 		}
 		let mark = typing.evaluator.scopes.locals.len;
@@ -2547,7 +2549,40 @@ impl Solving {
 		let given = Vec<usize>::new();
 		let wants = Vec<usize>::filled(0, count);
 		let all = true;
-		for i in 0..count {
+		if !plain && count == 1 {
+			let whole = self.expr(
+				typing,
+				typing.evaluator.binding(arguments, 0).value,
+				Self::any(),
+			);
+			let ty = Self::raw(Self::type_of(whole));
+			let info = *typing.evaluator.types.all.try_index(ty).or_panic();
+			all = whole is Some && info.is_tuple() && info.count == wanted;
+			if all {
+				typing.evaluator.unify_parts(
+					inner.parameters,
+					wanted,
+					ty,
+					at,
+					scope,
+					outer.parameters,
+				);
+				for i in 0..wanted {
+					given.push(*typing.evaluator.types.members.try_index(info.of + i).or_panic());
+				}
+			}
+		} else if !plain {
+			let annotation = typing.evaluator.binding(inner.parameters, 1).value;
+			let want = typing.evaluator.hoped(annotation, scope, outer.parameters);
+			let packed = self.tuple(typing, arguments, type_named(want), at);
+			all = packed is Some;
+			if all {
+				let ty = (packed as Some).ty.into_usize();
+				typing.evaluator.unify(annotation, ty, scope, outer.parameters);
+				given.push(ty);
+			}
+		}
+		for i in 0..if plain { count } else { 0 } {
 			let waits = typing.evaluator.tree.nodes
 				.try_index(typing.evaluator.binding(arguments, i).value)
 				.or_panic().kind
@@ -2578,7 +2613,7 @@ impl Solving {
 			typing.evaluator.unify(inner.result, Self::raw(expected), scope, outer.parameters);
 		}
 		typing.evaluator.settle(id, scope);
-		for i in 0..count {
+		for i in 0..if plain { count } else { 0 } {
 			if all && *given.try_index(i).or_panic() == 0 {
 				let told = self.telling(
 					typing,
@@ -2609,9 +2644,10 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, made);
-		if signature.parameters.count != count + first || signature.result == 0 {
+		if signature.parameters.count != given.len + first || signature.result == 0 {
 			return Self::unsolved();
 		}
+		self.argued = arguments;
 		let passed = Vec<usize>::new();
 		if receiver is Some {
 			passed.push(Self::aimed(typing, receiver as Some, made)?.into_usize());
@@ -2625,7 +2661,7 @@ impl Solving {
 				self.passed.push(*given.try_index(i).or_panic());
 			}
 		}
-		for i in 0..count {
+		for i in 0..given.len {
 			passed.push(
 				typing.passed_as(
 					*given.try_index(i).or_panic(),
