@@ -1500,9 +1500,6 @@ impl Solving {
 			}
 			place = typing.behind(place);
 		}
-		if place.volatile {
-			return Self::unsolved();
-		}
 		self.expr(typing, update.body, Self::any())
 	}
 
@@ -1719,7 +1716,7 @@ impl Solving {
 		}
 		let given = Vec<usize>::new();
 		given.push(Self::raw(first));
-		if count == 1 && wanted > 2 {
+		if count == 1 && wanted != 2 {
 			if !self.spread(typing, arguments, signature, 1, &mut given) {
 				return Self::unsolved();
 			}
@@ -2296,7 +2293,12 @@ impl Solving {
 	) -> Option<Typed> {
 		let wanted = Self::raw(expected);
 		let inner = self.expr(typing, borrow.operand, type_named(typing.pointee(wanted)))?;
-		if borrow.constant || typing.borrow_refused(borrow, inner, false).len() != 0 {
+		let claimed = borrow.mutable
+			&& self.claiming != 0
+			&& inner.volatile
+			&& typing.sole(inner.ty.into_usize()) == typing.pointee(self.claiming)
+			&& typing.evaluator.types.all.try_index(self.claiming).or_panic().mutable;
+		if borrow.constant || typing.borrow_refused(borrow, inner, claimed).len() != 0 {
 			return Self::unsolved();
 		}
 		let ty = typing.evaluator.types.lent(
