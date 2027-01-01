@@ -65,6 +65,9 @@ type Solving = struct {
 	probing: bool;
 	unnamed: bool;
 	broke: usize;
+	aimed: bool;
+	target: usize;
+	supposing: bool;
 };
 
 impl Solving {
@@ -96,6 +99,9 @@ impl Solving {
 			probing: false,
 			unnamed: false,
 			broke: 0,
+			aimed: false,
+			target: 0,
+			supposing: false,
 		}
 	}
 
@@ -845,7 +851,12 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let name = Named::of(&callee).name;
-		let asks = name == "old" || name == "atomic" || name == "typeof";
+		let views = name == "consistent" || name == "inconsistent";
+		let asks = name == "old"
+			|| name == "atomic"
+			|| name == "typeof"
+			|| name == "share_count"
+			|| views;
 		if !asks && !self.holds(name) {
 			let called = typing.evaluator.named_here(
 				self.scope,
@@ -884,6 +895,25 @@ impl Solving {
 		let value = typing.evaluator.binding(call.arguments, 0).value;
 		if name == "old" {
 			return self.expr(typing, value, Self::any());
+		}
+		if name == "share_count" {
+			self.expr(typing, value, Self::any())?;
+			return Self::solved(typing.integer);
+		}
+		let asked = *typing.evaluator.tree.nodes.try_index(value).or_panic();
+		if views && asked.kind == INDEX && typing.range(Index::of(&asked).index) is Some {
+			let range = typing.range(Index::of(&asked).index).or_panic();
+			self.expr(typing, Index::of(&asked).base, Self::any())?;
+			if range.left == NONE || range.right == NONE {
+				return Self::unsolved();
+			}
+			self.expr(typing, range.left, type_named(typing.known.word))?;
+			self.expr(typing, range.right, type_named(typing.known.word))?;
+			return Self::solved(typing.known.boolean);
+		}
+		if views {
+			self.expr(typing, value, Self::any())?;
+			return Self::solved(typing.known.boolean);
 		}
 		if name == "atomic" {
 			return self.expr(typing, value, type_named(typing.known.boolean));
@@ -1606,13 +1636,25 @@ impl Solving {
 			}
 			place = typing.behind(place);
 		}
+		for i in 0..typing.evaluator.tree.count(update.lines) {
+			self.said(typing, typing.evaluator.tree.item(update.lines, i), Self::any());
+		}
 		self.expr(typing, update.body, Self::any())
 	}
 
 	/// `target = value`: the value is asked to be what the target is. `x += y` is the operator's
 	/// method between what `x` is and `y`.
 	mut method& assign(typing: &mut Typing, assign: Assign) {
+		self.aimed = !self.stated
+			&& typing.evaluator.tree.nodes.try_index(assign.target).or_panic().kind == FIELD;
+		self.target = assign.target;
 		let target = self.expr(typing, assign.target, Self::any());
+		self.target = 0;
+		self.aimed = false;
+		if replace(bool)(&mut self.supposing, false) {
+			self.said(typing, assign.value, type_named(typing.integer));
+			return;
+		}
 		let rank = self.whole(typing, assign.target);
 		if target is None && rank is Some {
 			let declared = *self.declared.try_index(rank as Some).or_panic();
@@ -2097,7 +2139,7 @@ impl Solving {
 		let range = typing.range(index.index);
 		while typing.kind(current.ty.into_usize()) != TypeInfo::ARRAY {
 			if current.volatile && typing.ranged(current.ty.into_usize()) {
-				return Self::unsolved();
+				return self.ranged(typing, current, index, range);
 			}
 			if typing.kind(current.ty.into_usize()) == TypeInfo::UNION {
 				current = current.member(type_named(typing.run(current.ty.into_usize()))?);
@@ -2187,6 +2229,45 @@ impl Solving {
 		}
 		let found = Typed::owned(type_named(ty)?);
 		found.indirect = true;
+		Option::Some(found)
+	}
+
+	/// An index of an array behind a `&volatile`, the place `current`. One item read is a copy
+	/// other threads may change; the item an assignment writes is this thread's to write; a
+	/// range is the run this thread was given to read.
+	mut method& ranged(
+		typing: &mut Typing,
+		current: Typed,
+		index: Index,
+		range: Option<Binary>,
+	) -> Option<Typed> {
+		let aimed = *typing.evaluator.tree.nodes.try_index(self.target).or_panic();
+		let writing = self.target != 0
+			&& aimed.kind == INDEX
+			&& Index::of(&aimed).base == index.base
+			&& Index::of(&aimed).index == index.index;
+		let array = current.member(type_named(typing.sole(current.ty.into_usize()))?);
+		array.volatile = false;
+		array.mutable = false;
+		array.perfect = false;
+		let of = typing.evaluator.types.all.try_index(array.ty.into_usize()).or_panic().of;
+		if range is Some {
+			return if writing {
+				Self::unsolved()
+			} else {
+				self.sliced(typing, array, of, range as Some)
+			};
+		}
+		self.expr(typing, index.index, type_named(typing.known.word))?;
+		let found = Typed::owned(type_named(of)?);
+		found.indirect = true;
+		found.mutable = writing;
+		found.volatile = !writing;
+		if !writing {
+			found.sealed = current.sealed;
+			found.lent = current.lent && typing.writes(of);
+			found.fenced = current.fenced;
+		}
 		Option::Some(found)
 	}
 
@@ -3190,7 +3271,9 @@ impl Solving {
 
 	/// A field of a value: the field's type, in a place as the value's is.
 	mut method& field(typing: &mut Typing, access: Access, at: usize) -> Option<Typed> {
+		let aimed = replace(bool)(&mut self.aimed, false);
 		let base = self.expr(typing, access.base, Self::any())?;
+		self.aimed = aimed;
 		self.member(typing, base, access, at)
 	}
 
@@ -3201,6 +3284,7 @@ impl Solving {
 		access: Access,
 		at: usize,
 	) -> Option<Typed> {
+		let aimed = replace(bool)(&mut self.aimed, false);
 		let found = typing.field_found(base.ty.into_usize(), access.name, at);
 		if found.of == 0 || found.index is None {
 			return Self::unsolved();
@@ -3209,7 +3293,8 @@ impl Solving {
 			typing.evaluator.fields(found.of, at),
 			found.index as Some,
 		);
-		if field.ideal && self.stated {
+		if field.ideal && (self.stated || aimed) {
+			self.supposing = aimed;
 			return Option::Some(Typed::owned(type_named(typing.integer)?));
 		}
 		if field.ideal
