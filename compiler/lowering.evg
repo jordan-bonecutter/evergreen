@@ -640,11 +640,7 @@ impl Lowering {
 	mut method& tested(binary: Binary, at: usize) -> Operand {
 		let subject = self.expr(binary.left, 0);
 		if self.typing.kind(self.typing.bare(subject.ty)) == TypeInfo::UNION {
-			return self.zeroed(
-				subject,
-				self.typing.evaluator.value_type(binary.right, self.draft.scope),
-				at,
-			);
+			return self.zeroed(subject, self.written_value(binary.right), at);
 		}
 		self.variant_test(
 			subject,
@@ -1727,7 +1723,7 @@ impl Lowering {
 			} else {
 				binary.left
 			};
-			let member = self.typing.evaluator.type_at(side, self.draft.scope);
+			let member = self.written(side);
 			let held = self.active(place, at);
 			let active = self.related(EQ, held, self.constant(Value::Type(member), at), at);
 			let inner = self.sized(place.retyped(member), side);
@@ -2371,9 +2367,7 @@ impl Lowering {
 					);
 				}
 			}
-			let held = self.typing.domain_of(
-				self.typing.evaluator.type_at(all.annotation, self.draft.scope)
-			);
+			let held = self.typing.domain_of(self.written(all.annotation));
 			if held == 0 {
 				self.fail(at, "a quantified variable is an `Integer`, a `Rational` or a `Boolean`");
 			}
@@ -2836,7 +2830,7 @@ impl Lowering {
 			self.fail(at, "a `forall` belongs in a proposition");
 		}
 		let word = if all.some { "exists" } else { "forall" };
-		let domain = self.typing.evaluator.type_at(all.annotation, self.draft.scope);
+		let domain = self.written(all.annotation);
 		let held = self.typing.domain_of(domain);
 		if held == 0 {
 			self.fail(
@@ -6992,7 +6986,7 @@ impl Lowering {
 		if payload is Some {
 			return payload as Some;
 		}
-		let target = self.typing.evaluator.value_type(cast.target, self.draft.scope);
+		let target = self.written_value(cast.target);
 		if target == self.typing.rational {
 			return self.exact(cast.value, at);
 		}
@@ -7110,7 +7104,7 @@ impl Lowering {
 			);
 		}
 		let written = self.typing.evaluator.binding(call.arguments, 0).value;
-		let target = self.typing.evaluator.type_at(written, self.draft.scope);
+		let target = self.written(written);
 		let pointing = self.typing.pointer_like(target);
 		let value = self.expr(
 			self.typing.evaluator.binding(call.arguments, 1).value,
@@ -7603,7 +7597,7 @@ impl Lowering {
 				continue;
 			}
 			let within = self.typing.evaluator.at(initializer.value);
-			let held = self.typing.evaluator.type_at(initializer.value, self.draft.scope);
+			let held = self.written(initializer.value);
 			let bound = field.ty;
 			if self.typing.kind(bound) == TypeInfo::TRAIT
 				&& !self.typing.evaluator.implements(held, bound)
@@ -7657,7 +7651,7 @@ impl Lowering {
 	}
 
 	mut method& literal(literal: Literal, at: usize) -> Operand {
-		let ty = self.typing.evaluator.type_at(literal.ty, self.draft.scope);
+		let ty = self.written(literal.ty);
 		if self.typing.kind(ty) != TypeInfo::STRUCT {
 			self.fail(at, "`{self.typing.show(ty)}` is not a struct".into());
 		}
@@ -8278,6 +8272,19 @@ impl Lowering {
 		}
 		let value = self.expand(prop, &given, true, at);
 		self.sure(value, first, cast, at)
+	}
+
+	/// The type written at `node`, as the solver read it where it walked this code.
+	mut method& written(node: usize) -> usize {
+		let solved = self.answered(node);
+		if solved != 0 { solved } else { self.typing.evaluator.type_at(node, self.draft.scope) }
+	}
+
+	/// The type written at `node` where a value is made of it, as `as` writes one: `&T` there
+	/// is a reference that lends.
+	mut method& written_value(node: usize) -> usize {
+		let solved = self.answered(node);
+		if solved != 0 { solved } else { self.typing.evaluator.value_type(node, self.draft.scope) }
 	}
 
 	/// The type the solver gives the expression at `node` as it is lowered here: in its reading
@@ -9915,7 +9922,7 @@ impl Lowering {
 		let at = self.typing.evaluator.at(binding.value);
 		let annotation: usize = 0;
 		if binding.annotation != 0 {
-			annotation = self.typing.evaluator.value_type(binding.annotation, self.draft.scope);
+			annotation = self.written_value(binding.annotation);
 		}
 		let opened = annotation;
 		let open = self.typing.evaluator.opened.get(&opened) is Some;

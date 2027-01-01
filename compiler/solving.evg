@@ -680,6 +680,28 @@ impl Solving {
 		solving
 	}
 
+	/// The type written at `node`, kept beside what the expressions give so lowering reads it
+	/// and does not work it out again.
+	mut method& written(typing: &mut Typing, node: usize) -> usize {
+		let ty = typing.evaluator.type_at(node, self.scope);
+		let named = type_named(ty);
+		if named is Some {
+			self.found.insert(node, Typed::owned(named as Some));
+		}
+		ty
+	}
+
+	/// The type written at `node` where a value is made of it, as `as` writes one: `&T` there
+	/// is a reference that lends. Kept as `written` keeps one.
+	mut method& written_value(typing: &mut Typing, node: usize) -> usize {
+		let ty = typing.evaluator.value_type(node, self.scope);
+		let named = type_named(ty);
+		if named is Some {
+			self.found.insert(node, Typed::owned(named as Some));
+		}
+		ty
+	}
+
 	/// Reads `node` as the proposition code it is where it is written inside code that runs: the
 	/// value an `ideal` field is given, and the length a cast states.
 	mut method& said(typing: &mut Typing, node: usize, expected: Option<TypeId>) -> Option<Typed> {
@@ -698,10 +720,9 @@ impl Solving {
 		let found = *typing.evaluator.tree.nodes.try_index(annotation).or_panic();
 		if found.kind == BINARY {
 			let binary = Binary::of(&found);
-			self.measured(
-				typing,
-				if typing.length(binary.left) == NONE { binary.right } else { binary.left },
-			);
+			let side = if typing.length(binary.left) == NONE { binary.right } else { binary.left };
+			self.written(typing, side);
+			self.measured(typing, side);
 			return;
 		}
 		let inner = typing.inside(annotation);
@@ -788,7 +809,7 @@ impl Solving {
 	/// A `forall` or an `exists`: a truth. Its body and its guard are read with its variable in
 	/// scope.
 	mut method& every(typing: &mut Typing, all: Forall) -> Option<Typed> {
-		let held = typing.domain_of(typing.evaluator.type_at(all.annotation, self.scope));
+		let held = typing.domain_of(self.written(typing, all.annotation));
 		let body = *typing.evaluator.tree.nodes.try_index(all.body).or_panic();
 		if held == 0 || body.kind != BLOCK {
 			return Self::unsolved();
@@ -937,6 +958,11 @@ impl Solving {
 			if active != 0 && (self.stated || typing.part(make, Declaration::PLAIN) != 0) {
 				self.unfolded(typing, active, held, binary.left);
 			}
+		}
+		if subject is Some
+			&& typing.kind(typing.bare((subject as Some).ty.into_usize())) == TypeInfo::UNION
+		{
+			self.written_value(typing, binary.right);
 		}
 		Self::solved(typing.known.boolean)
 	}
@@ -2429,10 +2455,7 @@ impl Solving {
 			if typing.evaluator.holds_type_field(field) {
 				given.push(Given {
 					path: field.name,
-					ty: typing.evaluator.type_at(
-						typing.evaluator.binding(literal.fields, i).value,
-						self.scope,
-					),
+					ty: self.written(typing, typing.evaluator.binding(literal.fields, i).value),
 				});
 			}
 		}
@@ -2490,7 +2513,7 @@ impl Solving {
 		if literal.ty == NONE {
 			return self.tuple(typing, literal.fields, expected, at);
 		}
-		let ty = typing.evaluator.type_at(literal.ty, self.scope);
+		let ty = self.written(typing, literal.ty);
 		if typing.kind(ty) != TypeInfo::STRUCT || typing.evaluator.refined(ty) != 0 {
 			return Self::unsolved();
 		}
@@ -2595,10 +2618,7 @@ impl Solving {
 		}
 		let count = typing.evaluator.tree.count(call.arguments);
 		if callee is Builtin && (callee as Builtin) == builtin::FORGE && count == 2 {
-			let target = typing.evaluator.type_at(
-				typing.evaluator.binding(call.arguments, 0).value,
-				self.scope,
-			);
+			let target = self.written(typing, typing.evaluator.binding(call.arguments, 0).value);
 			let pointing = typing.pointer_like(target);
 			let value = self.expr(
 				typing,
@@ -3097,7 +3117,7 @@ impl Solving {
 				return Self::solved(typing.returned(id, signature, &passed));
 			}
 		}
-		let wanted = typing.evaluator.value_type(cast.target, self.scope);
+		let wanted = self.written_value(typing, cast.target);
 		if wanted == typing.rational {
 			self.disown(typing, cast.value);
 			return Self::unsolved();
@@ -3425,7 +3445,7 @@ impl Solving {
 		self.seen.insert(node, true);
 		let annotation = Self::any();
 		if binding.annotation != 0 {
-			annotation = type_named(typing.evaluator.value_type(binding.annotation, self.scope));
+			annotation = type_named(self.written_value(typing, binding.annotation));
 		}
 		let opened = Self::raw(annotation);
 		let open = typing.evaluator.opened.get(&opened);
