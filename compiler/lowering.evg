@@ -2135,7 +2135,13 @@ impl Lowering {
 		self.begin(self.typing.evaluator.functions.try_index(id).or_panic().scope);
 		self.draft.labels = 0;
 		self.draft.loops.clear();
-		self.draft.result = signature.result;
+		let hidden: usize = if self.typing.evaluator.tree.count(declaration.inferred) == 0 {
+			0
+		} else {
+			self.typing.evaluator.unsealed(signature.result)
+		};
+		let giving = if hidden == 0 { signature.result } else { hidden };
+		self.draft.result = giving;
 		self.draft.trusted = declaration.trusted;
 		let open = signature.result == 0;
 		if open {
@@ -2203,7 +2209,7 @@ impl Lowering {
 		let value = if relayed {
 			self.relay(id, signature, end)
 		} else {
-			self.block(declaration.body, signature.result)
+			self.block(declaration.body, giving)
 		};
 		if !self.typing.is_never(value.ty) {
 			self.give(value, self.typing.given_at(declaration.body, end, relayed));
