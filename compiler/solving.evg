@@ -1505,6 +1505,21 @@ impl Solving {
 	/// method between what `x` is and `y`.
 	mut method& assign(typing: &mut Typing, assign: Assign) {
 		let target = self.expr(typing, assign.target, Self::any());
+		let rank = self.whole(typing, assign.target);
+		if target is None && rank is Some {
+			let declared = *self.declared.try_index(rank as Some).or_panic();
+			let given = self.expr(typing, assign.value, declared);
+			if declared is Some && given is Some && Self::same(Self::type_of(given), declared) {
+				let held = Typed::owned(declared as Some);
+				*self.held.try_index(rank as Some).or_panic() = Option::Some(held);
+				self.found.insert(assign.target, held);
+			}
+			let onto = *typing.evaluator.tree.nodes.try_index(assign.target).or_panic();
+			if given is None && onto.kind == NAME && self.holds(Named::of(&onto).name) {
+				self.adrift = true;
+			}
+			return;
+		}
 		let value = *typing.evaluator.tree.nodes.try_index(assign.value).or_panic();
 		let given = if target is None {
 			Self::unsolved()
@@ -2975,7 +2990,9 @@ impl Solving {
 		let then = self.expr(typing, branch.then, expected);
 		let ours = replace(Vec<Option<Typed>>)(&mut self.held, before);
 		if branch.otherwise == 0 {
-			self.join(&ours);
+			if !Self::is_never(typing, then) {
+				self.join(&ours);
+			}
 			return if condition is None {
 				Self::unsolved()
 			} else {
