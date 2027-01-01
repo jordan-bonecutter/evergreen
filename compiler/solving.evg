@@ -652,10 +652,14 @@ impl Solving {
 				}
 			}
 		}
+		for i in 0..signature.parameters.count {
+			solving.measured(typing, typing.evaluator.binding(declaration.parameters, i).value);
+		}
 		for i in 0..typing.evaluator.tree.count(declaration.requires) {
 			solving.expr(typing, typing.evaluator.tree.item(declaration.requires, i), Self::any());
 		}
 		solving.give("result", solving.bound(typing, signature.result));
+		solving.measured(typing, declaration.result);
 		for i in 0..typing.evaluator.tree.count(declaration.ensures) {
 			let clause = typing.evaluator.tree.item(declaration.ensures, i);
 			let sides = typing.planes(clause);
@@ -669,6 +673,39 @@ impl Solving {
 		solving
 	}
 
+	/// Reads `node` as the proposition code it is where it is written inside code that runs: the
+	/// value an `ideal` field is given, and the length a cast states.
+	mut method& said(typing: &mut Typing, node: usize, expected: Option<TypeId>) -> Option<Typed> {
+		let stated = replace(bool)(&mut self.stated, true);
+		let given = self.expr(typing, node, expected);
+		self.stated = stated;
+		given
+	}
+
+	/// Reads the length the type written at `annotation` states of its place, the `n` of an
+	/// `array_head` however deep it is written, which is stated of the place where it is bound.
+	mut method& measured(typing: &mut Typing, annotation: usize) {
+		if annotation == NONE || typing.length(annotation) == NONE {
+			return;
+		}
+		let found = *typing.evaluator.tree.nodes.try_index(annotation).or_panic();
+		if found.kind == BINARY {
+			let binary = Binary::of(&found);
+			self.measured(
+				typing,
+				if typing.length(binary.left) == NONE { binary.right } else { binary.left },
+			);
+			return;
+		}
+		let inner = typing.inside(annotation);
+		let direct = typing.named(inner, "array_head", "n");
+		if direct == NONE {
+			self.measured(typing, inner);
+		} else {
+			self.expr(typing, direct, Self::any());
+		}
+	}
+
 	/// Solves the facts of the type `ty`, read with `self` in scope. In a fact about what one
 	/// field holds, when what it holds is itself a `ty`, the path to it reads as `self`.
 	fn invariant(typing: &mut Typing, ty: usize) -> Self {
@@ -680,6 +717,9 @@ impl Solving {
 		solving.stated = true;
 		solving.scope = info.scope;
 		solving.give("self", solving.bound(typing, ty));
+		for i in 0..if claim == 0 { typing.evaluator.tree.count(info.body) } else { 0 } {
+			solving.measured(typing, typing.evaluator.binding(info.body, i).value);
+		}
 		for i in 0..typing.evaluator.tree.count(info.facts) {
 			let fact = typing.struct_fact(info.facts, i);
 			let read = typing.fact_through(ty, fact.value);
@@ -762,14 +802,66 @@ impl Solving {
 		Self::solved(typing.known.boolean)
 	}
 
+	/// A call of the `prop` `id` in a proposition, which is a truth: its body is read once for
+	/// the types its arguments are. One that is being read already, which mentions itself, is
+	/// only named.
+	mut method& proposed(typing: &mut Typing, id: usize, arguments: usize) -> Option<Typed> {
+		let types = Vec<usize>::new();
+		let all = true;
+		for i in 0..typing.evaluator.tree.count(arguments) {
+			let given = self.expr(
+				typing,
+				typing.evaluator.binding(arguments, i).value,
+				Self::any(),
+			);
+			all = all && given is Some;
+			types.push(Self::raw(Self::type_of(given)));
+		}
+		if !all {
+			return Self::unsolved();
+		}
+		if !typing.unfolded.open.contains(&id) {
+			let known = typing.unfolded.find(id, &types, self.stated);
+			if known == 0 {
+				known = self.unfold(typing, id, &types);
+			}
+			if known == 0 {
+				return Self::unsolved();
+			}
+			if typing.unfolded.readings.try_index(known - 1).or_panic().changes {
+				for i in 0..types.len {
+					self.disown(typing, typing.evaluator.binding(arguments, i).value);
+				}
+			}
+		}
+		Self::solved(typing.known.boolean)
+	}
+
 	/// A call only a proposition makes, of one argument: `old(x)` is what `x` is, `typeof(x)` is
 	/// a type, and `atomic(p)` is what `p` is.
 	mut method& asked_of(typing: &mut Typing, call: Call) -> Option<Typed> {
 		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
-		if callee.kind != NAME || typing.evaluator.tree.count(call.arguments) != 1 {
+		if callee.kind != NAME {
 			return Self::unsolved();
 		}
 		let name = Named::of(&callee).name;
+		let asks = name == "old" || name == "atomic" || name == "typeof";
+		if !asks && !self.holds(name) {
+			let called = typing.evaluator.visible(
+				self.scope,
+				name,
+				typing.evaluator.at(call.callee),
+			);
+			if called is Some
+				&& (called as Some) is Function
+				&& typing.is_prop((called as Some).id())
+			{
+				return self.proposed(typing, (called as Some).id(), call.arguments);
+			}
+		}
+		if !asks || typing.evaluator.tree.count(call.arguments) != 1 {
+			return Self::unsolved();
+		}
 		let value = typing.evaluator.binding(call.arguments, 0).value;
 		if name == "old" {
 			return self.expr(typing, value, Self::any());
@@ -777,11 +869,8 @@ impl Solving {
 		if name == "atomic" {
 			return self.expr(typing, value, type_named(typing.known.boolean));
 		}
-		if name == "typeof" {
-			self.expr(typing, value, Self::any())?;
-			return Self::solved(typing.meta);
-		}
-		Self::unsolved()
+		self.expr(typing, value, Self::any())?;
+		Self::solved(typing.meta)
 	}
 
 	/// `x is V`: a truth, whether `V` names a member of a union or a variant of a pattern.
@@ -2284,7 +2373,9 @@ impl Solving {
 				*typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
 			let value = typing.evaluator.binding(literal.fields, i).value;
-			if !field.ideal {
+			if field.ideal {
+				self.said(typing, value, type_named(typing.integer));
+			} else {
 				let wanted = if typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty) {
 					typing.evaluator.rebased(field.ty, &froms, &tos, typing.evaluator.at(value))
 				} else {
@@ -2785,6 +2876,10 @@ impl Solving {
 	/// type is made from `Base`, changes what `x` is from here on. Any other `as` gives what
 	/// `Typing::recast_found` says it does, and changes no local.
 	mut method& cast(typing: &mut Typing, cast: Cast, at: usize) -> Option<Typed> {
+		let length = typing.length(cast.target);
+		if length != NONE && !self.stated {
+			self.said(typing, length, Self::any());
+		}
 		let target = *typing.evaluator.tree.nodes.try_index(cast.target).or_panic();
 		let place = *typing.evaluator.tree.nodes.try_index(cast.value).or_panic();
 		let payload = target.kind == NAME
@@ -3095,6 +3190,9 @@ impl Solving {
 			typing.evaluator.fields(found.of, at),
 			found.index as Some,
 		);
+		if field.ideal && self.stated {
+			return Option::Some(Typed::owned(type_named(typing.integer)?));
+		}
 		if field.ideal
 			|| typing.evaluator.holds_type_field(field)
 			|| (self.adrift && typing.evaluator.tied(field.ty))
