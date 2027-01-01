@@ -1,4 +1,5 @@
 use builtin;
+use given::Given;
 use called::Called;
 use capture::Capture;
 use declaration::Declaration;
@@ -1018,7 +1019,11 @@ impl Solving {
 		if operator == IS {
 			return self.tested(typing, binary, at);
 		}
-		let left = self.expr(typing, binary.left, Self::any())?;
+		let first = self.expr(typing, binary.left, Self::any());
+		if first is None {
+			self.expr(typing, binary.right, Self::any());
+		}
+		let left = first?;
 		if (operator == EQ || operator == NE)
 			&& typing.listed(binary.right) != NONE
 			&& left.ty.into_usize() != typing.meta
@@ -1496,9 +1501,9 @@ impl Solving {
 			return self.branch(typing, If::of(&found), expected);
 		}
 		if found.kind == FACT {
-			let stated = replace(bool)(&mut self.stated, true);
-			self.expr(typing, Fact::of(&found).value, Self::any());
-			self.stated = stated;
+			let before = self.held.clone();
+			self.said(typing, Fact::of(&found).value, Self::any());
+			self.held = before;
 			return Self::solved(typing.evaluator.types.unit);
 		}
 		if found.kind == WHILE {
@@ -2352,18 +2357,35 @@ impl Solving {
 		}
 		let wanted = *typing.evaluator.types.all.try_index(Self::raw(expected)).or_panic();
 		let known = wanted.is_tuple() && wanted.count == count;
+		let froms = Vec<str>::new();
+		let tos = Vec<str>::new();
 		if known
 			&& typing.evaluator.ideals != 0
 			&& typing.evaluator.tied(Self::raw(expected))
 			&& typing.resulting(Self::raw(expected))
 		{
-			return Self::unsolved();
+			if self.adrift {
+				return Self::unsolved();
+			}
+			for i in 0..count {
+				froms.push(String::from("result.{i}").leak().as_str());
+				tos.push(
+					typing.known_as(
+						self.spelled(typing, typing.evaluator.binding(members, i).value)
+					)
+				);
+			}
 		}
 		let given = Vec<usize>::new();
 		let all = true;
 		for i in 0..count {
 			let want: usize = if known {
-				*typing.evaluator.types.members.try_index(wanted.of + i).or_panic()
+				typing.rebound(
+					*typing.evaluator.types.members.try_index(wanted.of + i).or_panic(),
+					&froms,
+					&tos,
+					at,
+				)
 			} else {
 				0
 			};
@@ -2390,6 +2412,33 @@ impl Solving {
 		Self::solved(ty)
 	}
 
+	/// The types a literal gives the `ideal T: type` fields of the struct it builds, each beside
+	/// its field's name.
+	mut method& givens(
+		typing: &mut Typing,
+		literal: Literal,
+		fields: Span,
+		chosen: usize,
+	) -> Vec<Given> {
+		let given = Vec<Given>::new();
+		for i in 0..typing.evaluator.tree.count(literal.fields) {
+			let field = typing.evaluator.types.field(
+				fields,
+				*typing.evaluator.chosen.try_index(chosen + i).or_panic(),
+			);
+			if typing.evaluator.holds_type_field(field) {
+				given.push(Given {
+					path: field.name,
+					ty: typing.evaluator.type_at(
+						typing.evaluator.binding(literal.fields, i).value,
+						self.scope,
+					),
+				});
+			}
+		}
+		given
+	}
+
 	/// `T { field: value, .. }`: a `T`, each value asked to be what its field is. A struct that
 	/// holds a type or whose fields are tied to one another is not read yet.
 	/// A literal of the struct `base`, which holds perfect references: each is as lent as the
@@ -2402,6 +2451,7 @@ impl Solving {
 		at: usize,
 	) -> Option<Typed> {
 		let chosen = typing.evaluator.initializers(base, literal.fields, at);
+		let given = self.givens(typing, literal, fields, chosen);
 		let grant: usize = TypeInfo::MUTABLE;
 		let all = true;
 		for i in 0..typing.evaluator.tree.count(literal.fields) {
@@ -2409,17 +2459,19 @@ impl Solving {
 				fields,
 				*typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
-			if field.ideal {
+			let written = typing.evaluator.binding(literal.fields, i).value;
+			if typing.evaluator.holds_type_field(field) {
 				continue;
 			}
-			let value = self.expr(
-				typing,
-				typing.evaluator.binding(literal.fields, i).value,
-				type_named(field.ty),
-			);
+			if field.ideal {
+				self.said(typing, written, type_named(typing.integer));
+				continue;
+			}
+			let wanted = typing.given_type(field.ty, base, &given, typing.evaluator.at(written));
+			let value = self.expr(typing, written, type_named(wanted));
 			all = all && value is Some;
-			if value is Some && typing.lendable((value as Some).ty.into_usize(), field.ty) {
-				grant = usize::min(grant, typing.lease((value as Some).ty.into_usize(), field.ty));
+			if value is Some && typing.lendable((value as Some).ty.into_usize(), wanted) {
+				grant = usize::min(grant, typing.lease((value as Some).ty.into_usize(), wanted));
 			}
 		}
 		typing.evaluator.chosen.truncate(chosen);
@@ -2446,9 +2498,6 @@ impl Solving {
 		let tied = false;
 		for i in 0..fields.count {
 			let field = typing.evaluator.types.field(fields, i);
-			if typing.evaluator.holds_type_field(field) {
-				return Self::unsolved();
-			}
 			tied = tied || (typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty));
 		}
 		if typing.evaluator.holds(ty) {
@@ -2467,19 +2516,24 @@ impl Solving {
 			}
 			typing.literal_ties(ty, fields, chosen, &texts, &mut froms, &mut tos);
 		}
+		let given = self.givens(typing, literal, fields, chosen);
 		for i in 0..typing.evaluator.tree.count(literal.fields) {
 			let field = typing.evaluator.types.field(
 				fields,
 				*typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
 			let value = typing.evaluator.binding(literal.fields, i).value;
+			if typing.evaluator.holds_type_field(field) {
+				continue;
+			}
 			if field.ideal {
 				self.said(typing, value, type_named(typing.integer));
 			} else {
-				let wanted = if typing.evaluator.ideals != 0 && typing.evaluator.tied(field.ty) {
-					typing.evaluator.rebased(field.ty, &froms, &tos, typing.evaluator.at(value))
+				let stated = typing.given_type(field.ty, ty, &given, typing.evaluator.at(0));
+				let wanted = if typing.evaluator.ideals != 0 && typing.evaluator.tied(stated) {
+					typing.evaluator.rebased(stated, &froms, &tos, typing.evaluator.at(value))
 				} else {
-					field.ty
+					stated
 				};
 				self.expr(typing, value, type_named(wanted));
 			}
@@ -2642,7 +2696,7 @@ impl Solving {
 	mut method& pointed(typing: &mut Typing, pointer: usize, arguments: usize) -> Option<Typed> {
 		let count = typing.evaluator.tree.count(arguments);
 		if count + 1 != typing.evaluator.types.all.try_index(pointer).or_panic().count
-			|| typing.evaluator.tied(pointer)
+			|| (self.adrift && typing.evaluator.tied(pointer))
 		{
 			return Self::unsolved();
 		}
@@ -3087,7 +3141,21 @@ impl Solving {
 			*self.held.try_index(rank as Some).or_panic() = Self::solved(wanted);
 			return Self::solved(wanted);
 		}
-		typing.recast_found(given, wanted, at)
+		let found = typing.recast_found(given, wanted, at);
+		let convert = typing.member_fn(from, "cast", at);
+		if found is Some
+			|| convert == 0
+			|| typing.pointee(wanted) != 0
+			|| typing.evaluator.refined(wanted) == from
+		{
+			return found;
+		}
+		typing.evaluator.pending.push(Value::Type(wanted));
+		let made = typing.evaluator.call(convert, 1, at);
+		if !(made is Function) {
+			return Self::unsolved();
+		}
+		Self::solved(Self::signed(typing, function_named(made.id())?).result)
 	}
 
 	/// What a call of `method` gives when that does not depend on the grant of what it is given.

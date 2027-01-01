@@ -7433,7 +7433,12 @@ impl Lowering {
 				fields,
 				*self.typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
-			let wanted = self.given_type(field.ty, base, &given, initializer.value);
+			let wanted = self.typing.given_type(
+				field.ty,
+				base,
+				&given,
+				self.typing.evaluator.at(initializer.value),
+			);
 			let operand = if self.typing.evaluator.holds_type_field(field) {
 				self.draft.nothing
 			} else if field.ideal {
@@ -7468,7 +7473,7 @@ impl Lowering {
 			if field.ideal {
 				continue;
 			}
-			field.ty = self.given_type(field.ty, ty, &given, 0);
+			field.ty = self.typing.given_type(field.ty, ty, &given, self.typing.evaluator.at(0));
 			if self.typing.lendable(operand.ty, field.ty) {
 				operand.ty = field.ty;
 			}
@@ -7581,25 +7586,6 @@ impl Lowering {
 		given
 	}
 
-	/// `ty`, a field type of `holder`, with each type a literal gave an `ideal T: type` field put
-	/// where the field is named, as `Self~holder.T`.
-	mut method& given_type(ty: usize, holder: usize, given: &Vec<Given>, node: usize) -> usize {
-		if given.len == 0 || !self.typing.evaluator.tied(ty) {
-			return ty;
-		}
-		let froms = Vec<str>::new();
-		let tos = Vec<str>::new();
-		for i in 0..given.len {
-			let path = String::from("Self~{holder}.{given[i].path}").leak().as_str();
-			froms.push(path);
-			tos.push(path);
-			self.typing.evaluator.given.push(Given { path: path, ty: given[i].ty });
-		}
-		let made = self.typing.evaluator.rebased(ty, &froms, &tos, self.typing.evaluator.at(node));
-		self.typing.evaluator.given.truncate(self.typing.evaluator.given.len - given.len);
-		made
-	}
-
 	/// Refuses a literal's field whose value is not what its type is once the literal's `ideal`
 	/// type fields are put in, naming the field, both types and what the type fields hold.
 	mut method& given_fits(
@@ -7704,7 +7690,7 @@ impl Lowering {
 				continue;
 			}
 			let declared = field.ty;
-			field.ty = self.given_type(field.ty, ty, &given, 0);
+			field.ty = self.typing.given_type(field.ty, ty, &given, self.typing.evaluator.at(0));
 			if self.typing.evaluator.ideals != 0 && self.typing.evaluator.tied(field.ty) {
 				field.ty = self.typing.evaluator.rebased(field.ty, &froms, &tos, within);
 			}
