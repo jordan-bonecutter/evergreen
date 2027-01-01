@@ -5922,11 +5922,26 @@ impl Lowering {
 		self.dispatch(function, signature, count, at)
 	}
 
-	/// A call by name of a generic function that the solver resolved: `called` says which
-	/// function it is, what each argument is asked to be and what it is passed as.
-	mut method& resolved(called: Called, arguments: usize, at: usize) -> Operand {
+	/// A call of a generic function that the solver resolved: `called` says which function it
+	/// is, what each argument is asked to be and what it is passed as. `first` is 1 where it is
+	/// a method called on `receiver`, and then the arguments may be packed into the one tuple it
+	/// takes, or be one tuple spread over what it takes.
+	mut method& resolved(
+		called: Called,
+		receiver: Operand,
+		first: usize,
+		arguments: usize,
+		at: usize,
+	) -> Operand {
 		let count = self.typing.evaluator.tree.count(arguments);
-		for i in 0..count {
+		let wanted = self.typing.evaluator.signature(called.function).parameters.count - first;
+		let signature = self.signature(called.function, wanted + first, at);
+		if first == 1 {
+			let this = self.receiver(receiver, self.typing.evaluator.parameter(signature, 0), at);
+			self.operands.push(this);
+		}
+		let plain: usize = if count == wanted { count } else { 0 };
+		for i in 0..plain {
 			let value = self.typing.evaluator.binding(arguments, i).value;
 			let want = *self.solving.passed.try_index(called.first + 2 * i).or_panic();
 			let given = *self.solving.passed.try_index(called.first + 2 * i + 1).or_panic();
@@ -5938,17 +5953,29 @@ impl Lowering {
 				)
 			);
 		}
-		let signature = self.signature(called.function, count, at);
-		for i in 0..count {
+		if count != wanted && count == 1 {
+			let whole = self.expr(self.typing.evaluator.binding(arguments, 0).value, 0);
+			self.spread(whole, signature, 1, at);
+		} else if count != wanted {
+			let want = self.typing.evaluator.parameter(signature, first);
+			let operand = self.tuple(arguments, want, at);
+			let given = if self.typing.lendable(operand.ty, want) { operand.ty } else { want };
+			self.operands.push(
+				Operand::frame(given, self.passed(operand, given, at), operand.fresh).guarded(
+					operand
+				)
+			);
+		}
+		for i in 0..plain {
 			self.hidden_from(
 				called.function,
 				signature,
-				i,
+				first + i,
 				self.typing.evaluator.binding(arguments, i).value,
 				at,
 			);
 		}
-		if self.typing.evaluator.ideals != 0 {
+		if self.typing.evaluator.ideals != 0 && first == 0 {
 			signature = self.typing.tied_to(
 				called.function,
 				signature,
@@ -5956,7 +5983,7 @@ impl Lowering {
 				at,
 			);
 		}
-		self.dispatch(called.function, signature, count, at)
+		self.dispatch(called.function, signature, wanted + first, at)
 	}
 
 	mut method& inferred(
@@ -6167,6 +6194,7 @@ impl Lowering {
 	mut method& method(
 		receiver: Operand,
 		name: str,
+		callee: usize,
 		arguments: usize,
 		expected: usize,
 		at: usize,
@@ -6199,6 +6227,10 @@ impl Lowering {
 		if self.typing.is_generic(method) {
 			if self.typing.evaluator.templated(method) is None {
 				self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`".into());
+			}
+			let resolved = self.solving.calls.get(&callee);
+			if resolved is Some {
+				return self.resolved(*(resolved as Some), receiver, 1, arguments, at);
 			}
 			return self.inferred(method, receiver, 1, arguments, expected, at);
 		}
@@ -7357,7 +7389,7 @@ impl Lowering {
 			|| self.typing.evaluator.tree.count(given) != 0
 			|| self.typing.evaluator.signature(method).result != place.ty
 		{
-			return Option::Some(self.method(place, name, given, 0, at));
+			return Option::Some(self.method(place, name, NONE, given, 0, at));
 		}
 		if self.draft.ghost {
 			return Option::Some(place);
@@ -7996,7 +8028,7 @@ impl Lowering {
 				let pointer = self.field(receiver, access.name, false, at);
 				return self.indirect(pointer, call.arguments, at);
 			}
-			return self.method(receiver, access.name, call.arguments, expected, at);
+			return self.method(receiver, access.name, call.callee, call.arguments, expected, at);
 		}
 		if target.kind == CALL {
 			let applied = Call::of(&target);
@@ -8038,7 +8070,7 @@ impl Lowering {
 				at,
 			)
 				.or_panic();
-			return self.method(callee, "call", call.arguments, 0, at);
+			return self.method(callee, "call", NONE, call.arguments, 0, at);
 		}
 		if held is Some
 			&& self.typing.evaluator.types.all.try_index((held as Some).ty).or_panic().is_routine()
@@ -8122,7 +8154,7 @@ impl Lowering {
 		}
 		let resolved = self.solving.calls.get(&call.callee);
 		let given = if resolved is Some {
-			self.resolved(*(resolved as Some), call.arguments, at)
+			self.resolved(*(resolved as Some), self.draft.nothing, 0, call.arguments, at)
 		} else if self.typing.evaluator.templated(callee.id()) is Some {
 			self.inferred(callee.id(), self.draft.nothing, 0, call.arguments, expected, at)
 		} else {
