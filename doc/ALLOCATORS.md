@@ -422,10 +422,8 @@ a `Vec` written as a struct literal accept it ("What take5 lacks", 1).
 `Grid<T, A>`, `BufReader<R, A>`, `String<A>` and `BufWriter<W, A>` take an
 allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
 
-- `HashMap(K, V)`. It is an `ideal fn` because it calls `key.hash()` and
-  `==` on a `K` no bound describes; a generic cannot. It also holds three
-  vectors, so it needs `A: Copy`, which only an `impl` that asks more than
-  the type could say.
+- `HashMap<K, V>`. It holds three vectors, so it needs `A: Copy`, which
+  only an `impl` that asks more than the type could say.
 - `Rc<T>`. `shared` has no allocator and `Box::leak` and `Box::adopt` are `Global`'s;
   this is question 1.
 - `std::iter`'s collectors, and `sort_by_key`, whose radix sort swaps the
