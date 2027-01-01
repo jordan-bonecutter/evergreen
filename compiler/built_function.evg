@@ -5,7 +5,6 @@ use evaluator::Evaluator;
 use evaluator::NOT_INFERRED;
 use flow;
 use node::*;
-use plea::Plea;
 use splice::Splice;
 use symbol::Symbol;
 use tree::Tree;
@@ -80,7 +79,7 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 }
 
 /// The statement of one step: its expression, or, when the step is `bound` to a name, a `let`
-/// of that name a later step reads as `Argument::local`. `locals` holds the names bound so far.
+/// of that name a later step reads as `Value::local`. `locals` holds the names bound so far.
 fn former(
 	evaluator: &mut Evaluator,
 	step: Value,
@@ -459,11 +458,6 @@ fn expression(
 		let list = evaluator.tree.list(&bindings);
 		let place = evaluator.at(values[0]);
 		let target = evaluator.tree.part(values[0], method.leak().as_str(), place);
-		let reason = String::new();
-		evaluator.bytes_into(step_part(evaluator, step, "reason"), &mut reason.bytes);
-		if reason.len() != 0 {
-			evaluator.pleas.push(Plea { node: target, reason: reason.leak().as_str() });
-		}
 		return Option::Some(
 			evaluator.tree.add(Node {
 				kind: CALL,
@@ -739,17 +733,24 @@ fn payload_read(evaluator: &Evaluator, step: Value) -> bool {
 		if from.is_integer() && from.number().low == 7 {
 			return true;
 		}
+		let inner = step_part(evaluator, evaluator.store.item(given as List, i), "step");
+		if inner is List
+			&& evaluator.store.len(inner as List) != 0
+			&& payload_read(evaluator, evaluator.store.item(inner as List, 0))
+		{
+			return true;
+		}
 	}
 	false
 }
 
-/// The expression an `Argument` stands for.
+/// The expression an `Value` stands for.
 fn argued(
 	evaluator: &mut Evaluator,
 	given: Value,
 	count: usize,
 	held: usize,
-	locals: &Vec<BuiltLocal>,
+	locals: &mut Vec<BuiltLocal>,
 	name: String,
 	returned: usize,
 	site: usize,
@@ -758,7 +759,7 @@ fn argued(
 	if !(given is Struct) {
 		evaluator.error(
 			site,
-			"a built function's argument is an `Argument`, found `{evaluator.shown(given)}`".into(),
+			"a built function's argument is an `Value`, found `{evaluator.shown(given)}`".into(),
 		);
 		return Option::None();
 	}
@@ -769,11 +770,11 @@ fn argued(
 	let text = String::new();
 	evaluator.bytes_into(step_part(evaluator, given, "text"), &mut text.bytes);
 	if !from.is_integer() || !index.is_integer() {
-		evaluator.error(site, "an `Argument` says where it comes from by numbers");
+		evaluator.error(site, "an `Value` says where it comes from by numbers");
 		return Option::None();
 	}
 	let kind = from.number().low;
-	let parameter = held(index.number().low, "an `Argument`'s parameter");
+	let parameter = held(index.number().low, "an `Value`'s parameter");
 	if kind == 4 {
 		let spelled = name.leak().as_str();
 		let function = step_part(evaluator, given, "function");
@@ -825,12 +826,30 @@ fn argued(
 	if kind == 12 {
 		return deferred_code(evaluator, given, text, held, site, at);
 	}
+	if kind == 14 {
+		let step = step_part(evaluator, given, "step");
+		if !(step is List) || evaluator.store.len(step as List) == 0 {
+			evaluator.error(site, "a value a former gives holds that former");
+			return Option::None();
+		}
+		return expression(
+			evaluator,
+			evaluator.store.item(step as List, 0),
+			name,
+			count,
+			held,
+			locals,
+			returned,
+			site,
+			at,
+		);
+	}
 	if kind == 8 || kind == 11 || kind == 13 {
 		let bound = bound_local(locals, &field);
 		if bound is None {
 			evaluator.error(
 				site,
-				"a built function's argument reads the local `{field}`, which no step before it binds: give that step `.bind(\"{field}\", ..)` first".into(),
+				"a built function's argument reads the local `{field}`, which no step before it binds: bind it with `.let_bind(\"{field}\", ..)` first".into(),
 			);
 			return Option::None();
 		}

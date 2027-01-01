@@ -1,7 +1,7 @@
 use std::async::context::Context;
 use std::async::either::Either;
 use std::async::future::Future;
-use std::ideal::argument::Argument;
+use std::ideal::value::Value;
 use std::ideal::fn_builder::FnBuilder;
 
 /// The first of several futures to be ready, and the code beside it, as one future:
@@ -42,30 +42,25 @@ ideal fn select<V>(
 	for case in cases {
 		next = next ++ "'";
 		held = held ++ [next];
-		made = made.keep(next, case.0);
-	}
-	for i in 0..cases.len() {
-		let code = Argument::later(cases[i].1, LATER);
-		made = made.send("then " ++ held[i], Argument::local(held[i]), "map", [code], WHY);
+		made = made.let_bind(
+			"then " ++ next,
+			Value::method_call(Value::block(case.0), "map", [Value::later(case.1, LATER)]),
+		);
 	}
 	let last = cases.len() - 1;
 	let all = "then " ++ held[last];
 	for i in 0..last {
 		let at = last - 1 - i;
 		let both = "first of " ++ held[at];
-		made = made.send(
+		made = made.let_bind(
 			both,
-			Argument::local("then " ++ held[at]),
-			"first",
-			[Argument::local(all)],
-			WHY,
+			Value::method_call(Value::local("then " ++ held[at]), "first", [Value::local(all)]),
 		);
 		all = both;
 	}
-	made.value(Argument::local(all)).expanded()
+	made.value(Value::local(all)).expanded()
 }
 
-const WHY: list(Byte) = "is not a `Future`, so a `select` has nothing to wait for";
 const LATER: list(
 	Byte
 ) = "a `select` is a future, and its cases run when it is polled: end the block with the value instead of leaving with it";

@@ -1,4 +1,4 @@
-use std::ideal::argument::Argument;
+use std::ideal::value::Value;
 use std::ideal::fn_builder::FnBuilder;
 use std::ideal::step::Step;
 use std::ideal::struct_builder::StructBuilder;
@@ -27,21 +27,17 @@ ideal fn ErrorVariant(template: template, types: list(type)) -> type {
 	let body = FnBuilder::new();
 	for i in 0..template.len() {
 		if i % 2 == 0 && template[i].len() != 0 {
-			body = body.send(
-				"",
-				Argument::local("to"),
-				"push_str",
-				[Argument::text(template[i])],
-				"is not a `Sink`",
+			body = body.value(
+				Value::method_call(Value::local("to"), "push_str", [Value::text(template[i])])
 			);
 		}
 		if i % 2 == 1 {
-			body = body.send(
-				"",
-				Argument::lent_field("this", template[i]),
-				"format",
-				[Argument::local("to")],
-				"has no `Format`",
+			body = body.value(
+				Value::method_call(
+					Value::lent_field("this", template[i]),
+					"format",
+					[Value::local("to")],
+				)
 			);
 		}
 	}
@@ -63,7 +59,9 @@ ideal fn written<T, S>(
 	this: codeblock() -> T,
 	to: codeblock() -> S,
 ) -> codeblock() -> infer {
-	let made = FnBuilder::new().hold("this", this).hold("to", to);
+	let made = FnBuilder::new()
+		.let_bind("this", Value::block(this))
+		.let_bind("to", Value::block(to));
 	for step in steps {
 		made = made.with(step);
 	}

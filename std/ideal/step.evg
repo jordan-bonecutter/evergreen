@@ -1,18 +1,17 @@
-use std::ideal::argument::Argument;
+use std::ideal::value::Value;
 use std::ideal::arm::Arm;
 
 /// One former of a body written in ideal code, made by the constructors below. When `bound` is not
 /// empty, what the former gives is a local of that name, which later formers read as
-/// `Argument::local(bound)`.
+/// `Value::local(bound)`.
 type Step = struct {
 	callee: type;
-	arguments: list(Argument);
+	arguments: list(Value);
 	made: type;
 	fields: list(list(Byte));
 	arms: list(Arm);
 	bound: list(Byte);
 	method: list(Byte);
-	reason: list(Byte);
 	block: list(codeblock());
 	holes: list(list(Byte));
 	lends: Boolean;
@@ -24,7 +23,7 @@ impl Step {
 	/// a `match` on the one argument, each arm run for its variant.
 	ideal fn of(
 		callee: type,
-		arguments: list(Argument),
+		arguments: list(Value),
 		made: type,
 		fields: list(list(Byte)),
 		arms: list(Arm),
@@ -38,7 +37,6 @@ impl Step {
 			arms: arms,
 			bound: bound,
 			method: [],
-			reason: [],
 			block: [],
 			holes: [],
 			lends: false,
@@ -47,21 +45,15 @@ impl Step {
 
 	/// The method `method` of the first of `arguments`, sent the others; when its type has none,
 	/// that type `reason` is what the refusal says.
-	ideal fn sent(
-		method: list(Byte),
-		arguments: list(Argument),
-		bound: list(Byte),
-		reason: list(Byte),
-	) -> Step {
+	ideal fn sent(method: list(Byte), arguments: list(Value)) -> Step {
 		Step {
 			callee: (),
 			arguments: arguments,
 			made: (),
 			fields: [],
 			arms: [],
-			bound: bound,
+			bound: [],
 			method: method,
-			reason: reason,
 			block: [],
 			holes: [],
 			lends: false,
@@ -70,25 +62,34 @@ impl Step {
 
 	/// The code of `block`, its holes named `holes`, or as it names them when that is empty, and
 	/// filled by `arguments`; `lends` for a place it writes to be read where it is.
-	ideal fn written(
-		block: codeblock(),
-		holes: list(list(Byte)),
-		arguments: list(Argument),
-		bound: list(Byte),
-		lends: Boolean,
-	) -> Step {
+	/// `let bound = value;`: a value that writes a place is that place under the name.
+	ideal fn bound(bound: list(Byte), value: Value) -> Step {
+		Step {
+			callee: (),
+			arguments: [value],
+			made: (),
+			fields: [],
+			arms: [],
+			bound: bound,
+			method: [],
+			block: [],
+			holes: [],
+			lends: true,
+		}
+	}
+
+	ideal fn written(block: codeblock(), holes: list(list(Byte)), arguments: list(Value)) -> Step {
 		Step {
 			callee: (),
 			arguments: arguments,
 			made: (),
 			fields: [],
 			arms: [],
-			bound: bound,
+			bound: [],
 			method: [],
-			reason: [],
 			block: [block],
 			holes: holes,
-			lends: lends,
+			lends: false,
 		}
 	}
 }

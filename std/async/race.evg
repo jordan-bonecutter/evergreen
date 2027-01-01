@@ -1,6 +1,6 @@
 use std::async::context::Context;
 use std::async::future::Future;
-use std::ideal::argument::Argument;
+use std::ideal::value::Value;
 use std::ideal::arm::Arm;
 use std::ideal::fn_builder::FnBuilder;
 use std::ideal::pattern_builder::PatternBuilder;
@@ -46,19 +46,21 @@ ideal fn Race(slots: list((list(Byte), type))) -> type {
 		let F = slot.1;
 		let ready = "ready " ++ slot.0;
 		fields = fields.add_field(slot.0, F);
-		body = body.bind(
+		body = body.let_bind(
 			ready,
-			member_of(F, "poll"),
-			[Argument::lent_mut(0, slot.0), Argument::parameter(1)],
+			Value::call(member_of(F, "poll"), [Value::lent_mut(0, slot.0), Value::parameter(1)]),
 		)
 			.match_value(
-				Argument::local(ready),
+				Value::local(ready),
 				[
 					Arm::returning(
 						"Some",
 						FnBuilder::new()
-							.bind("won", member_of(Done, capital(slot.0)), [Argument::payload([])])
-							.call(Option<Done>::Some, [Argument::local("won")]).steps,
+							.let_bind(
+								"won",
+								Value::call(member_of(Done, capital(slot.0)), [Value::payload([])]),
+							)
+							.call(Option<Done>::Some, [Value::local("won")]).steps,
 					),
 					Arm::of("None", []),
 				],

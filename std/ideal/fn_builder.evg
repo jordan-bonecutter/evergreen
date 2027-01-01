@@ -1,4 +1,4 @@
-use std::ideal::argument::Argument;
+use std::ideal::value::Value;
 use std::ideal::arm::Arm;
 use std::ideal::step::Step;
 
@@ -32,15 +32,15 @@ impl<Signature> FnBuilder<Signature> {
 	}
 
 	/// The builder with a call of `callee` with `arguments` after its other formers.
-	ideal fn call<F>(self: Self, callee: F, arguments: list(Argument)) -> FnBuilder<Signature> {
+	ideal fn call<F>(self: Self, callee: F, arguments: list(Value)) -> FnBuilder<Signature> {
 		self.with(Step::of(F, arguments, (), [], [], []))
 	}
 
 	/// A call of `callee` with every argument the builder has by now, in order.
 	ideal fn forward<F>(self: Self, callee: F) -> FnBuilder<Signature> {
-		let arguments: list(Argument) = [];
+		let arguments: list(Value) = [];
 		for i in 0..parameters_of(Signature).len() {
-			arguments = arguments ++ [Argument::parameter(i)];
+			arguments = arguments ++ [Value::parameter(i)];
 		}
 		self.call(callee, arguments)
 	}
@@ -50,7 +50,7 @@ impl<Signature> FnBuilder<Signature> {
 		self: Self,
 		made: type,
 		fields: list(list(Byte)),
-		arguments: list(Argument),
+		arguments: list(Value),
 	) -> FnBuilder<Signature> {
 		self.with(Step::of((), arguments, made, fields, [], []))
 	}
@@ -58,24 +58,13 @@ impl<Signature> FnBuilder<Signature> {
 	/// The builder with a `match` on the parameter at `parameter` after its other formers, each
 	/// arm run for its variant, proven to cover every variant as a written `match` is.
 	ideal fn match_on(self: Self, parameter: Integer, arms: list(Arm)) -> FnBuilder<Signature> {
-		self.with(Step::of((), [Argument::parameter(parameter)], (), [], arms, []))
-	}
-
-	/// The builder with a call of `callee` with `arguments` whose value is the local `name`,
-	/// which later formers read as `Argument::local(name)`.
-	ideal fn bind<F>(
-		self: Self,
-		name: list(Byte),
-		callee: F,
-		arguments: list(Argument),
-	) -> FnBuilder<Signature> {
-		self.with(Step::of(F, arguments, (), [], [], name))
+		self.with(Step::of((), [Value::parameter(parameter)], (), [], arms, []))
 	}
 
 	/// The builder with a `match` on `subject` after its other formers: a parameter, a field of
 	/// one, a payload or a local; each arm is run for its variant, and one that returns ends the
 	/// function.
-	ideal fn match_value(self: Self, subject: Argument, arms: list(Arm)) -> FnBuilder<Signature> {
+	ideal fn match_value(self: Self, subject: Value, arms: list(Arm)) -> FnBuilder<Signature> {
 		self.with(Step::of((), [subject], (), [], arms, []))
 	}
 
@@ -86,9 +75,9 @@ impl<Signature> FnBuilder<Signature> {
 	ideal fn splice(
 		self: Self,
 		block: codeblock(),
-		arguments: list(Argument),
+		arguments: list(Value),
 	) -> FnBuilder<Signature> {
-		self.with(Step::written(block, [], arguments, [], false))
+		self.with(Step::written(block, [], arguments))
 	}
 
 	/// As `splice`, the holes named by `names` instead of as the block's kind names them.
@@ -96,39 +85,20 @@ impl<Signature> FnBuilder<Signature> {
 		self: Self,
 		block: codeblock(),
 		names: list(list(Byte)),
-		arguments: list(Argument),
+		arguments: list(Value),
 	) -> FnBuilder<Signature> {
-		self.with(Step::written(block, names, arguments, [], false))
+		self.with(Step::written(block, names, arguments))
 	}
 
-	/// The builder with what the expression `block` gives held as the local `name`: the very place
-	/// when it writes one, a local or a field, and otherwise the value, until the code ends.
-	ideal fn hold(self: Self, name: list(Byte), block: codeblock()) -> FnBuilder<Signature> {
-		self.with(Step::written(block, [], [], name, true))
-	}
-
-	/// The builder with the method `method` of `receiver` called with `arguments`, its value the
-	/// local `name`. A receiver without one is refused where it is written, by its type and then
-	/// `reason`, as in "is not a `Future`".
-	ideal fn send(
-		self: Self,
-		name: list(Byte),
-		receiver: Argument,
-		method: list(Byte),
-		arguments: list(Argument),
-		reason: list(Byte),
-	) -> FnBuilder<Signature> {
-		self.with(Step::sent(method, [receiver] ++ arguments, name, reason))
-	}
-
-	/// The builder with what the expression `block` gives as the local `name`, moved there from the
-	/// place it writes when it writes one.
-	ideal fn keep(self: Self, name: list(Byte), block: codeblock()) -> FnBuilder<Signature> {
-		self.with(Step::written(block, [], [], name, false))
+	/// The builder with `let name = value;` after its other formers: later formers read the local
+	/// as `Value::local(name)`. A value that writes a place, a local or a field, is that place
+	/// under the name, as it is where it is written.
+	ideal fn let_bind(self: Self, name: list(Byte), value: Value) -> FnBuilder<Signature> {
+		self.with(Step::bound(name, value))
 	}
 
 	/// The builder ending in the value `argument` reads.
-	ideal fn value(self: Self, argument: Argument) -> FnBuilder<Signature> {
+	ideal fn value(self: Self, argument: Value) -> FnBuilder<Signature> {
 		self.with(Step::of((), [argument], (), [], [], []))
 	}
 
