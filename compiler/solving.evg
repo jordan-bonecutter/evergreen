@@ -30,8 +30,8 @@ use value::Value;
 /// declared type changes it back. `seen` holds the nodes the walk has been over, read or not,
 /// and `pending` those it has yet to pass over. `result` is what the function gives; where that
 /// is written `infer` it is `open`, found from what the body returns, and `lost` once something
-/// the body returns is not solved. `codes` holds the code each call of an ideal fn that gives
-/// code stands for, by the call's callee, and `expanding` is the call whose code the walk is in.
+/// the body returns is not solved. `expanding` is the call of an ideal fn whose code the walk is
+/// in.
 /// `loops` holds how many locals were in scope where each loop around the walk began. Of the
 /// locals, `caught` from `enclosed` are what the function caught, where it is the `call` of a
 /// closure. `limit` is the body of the function walked. The walk is `probing` while it reads
@@ -45,7 +45,6 @@ type Solving = struct {
 	declared: Vec<Option<TypeId>>;
 	seen: HashMap(usize, bool);
 	pending: Vec<usize>;
-	codes: HashMap(usize, usize);
 	scope: usize;
 	result: Option<TypeId>;
 	open: bool;
@@ -65,6 +64,7 @@ type Solving = struct {
 	limit: usize;
 	probing: bool;
 	unnamed: bool;
+	broke: usize;
 };
 
 impl Solving {
@@ -76,7 +76,6 @@ impl Solving {
 			declared: Vec<Option<TypeId>>::new(),
 			seen: HashMap(usize, bool)::new(),
 			pending: Vec<usize>::new(),
-			codes: HashMap(usize, usize)::new(),
 			scope: 0,
 			result: Option::None(),
 			open: false,
@@ -96,6 +95,7 @@ impl Solving {
 			limit: 0,
 			probing: false,
 			unnamed: false,
+			broke: 0,
 		}
 	}
 
@@ -218,11 +218,7 @@ impl Solving {
 		}
 		let written = Function::of(&typing.evaluator.tree.expect(node, FUNCTION)).declaration;
 		let at = typing.evaluator.at(node);
-		if typing.open_at(typing.evaluator.tree.declarations.try_index(written).or_panic().result)
-			!= 0
-		{
-			return Option::None();
-		}
+		let open = typing.opens(node);
 		if self.catches(typing, self.names.len, written) {
 			self.probe(typing, written);
 			self.catches(typing, self.names.len, written);
@@ -238,7 +234,18 @@ impl Solving {
 				self.reused(typing, i, node, at);
 			}
 		}
-		Option::Some(typing.closure(node, written, self.scope, at))
+		let lambda = typing.closure(node, written, self.scope, at);
+		if open != 0 {
+			let gives = if lambda.made == 0 {
+				typing.evaluator.function(written, self.scope)
+			} else {
+				typing.evaluator.method_named(lambda.ty, "call", at).or_panic()
+			};
+			if Self::told(typing, function_named(gives).or_panic()) {
+				typing.evaluator.opened.insert(open, typing.evaluator.signature(gives).result);
+			}
+		}
+		Option::Some(lambda)
 	}
 
 	/// Settles whether the closure at `node` borrows what it caught at `index`, which it does
@@ -1274,10 +1281,14 @@ impl Solving {
 		node: usize,
 		expected: Option<TypeId>,
 	) -> Option<Option<Typed>> {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		let from = if found.kind == CALL { Call::of(&found).callee } else { node };
+		let run = typing.code(from, self.scope);
+		if run is Some {
+			return Option::Some(self.expanded(typing, from, run as Some, expected));
+		}
 		let value = self.ideal(typing, node)?;
 		if value is Code {
-			let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
-			let from = if found.kind == CALL { Call::of(&found).callee } else { node };
 			return Option::Some(self.expanded(typing, from, value.id(), expected));
 		}
 		let own = typing.evaluator.settled(node, self.scope)?;
@@ -1286,11 +1297,6 @@ impl Solving {
 			return Option::Some(Self::unsolved());
 		}
 		Option::Some(Self::solved(ty))
-	}
-
-	/// The code the ideal fn called at `from` gave, when the walk read it.
-	method& code(from: usize) -> Option<usize> {
-		Option::Some(*self.codes.get(&from)?)
 	}
 
 	/// The code `code`, which the ideal fn called at `from` gave, read as if it were written
@@ -1302,7 +1308,7 @@ impl Solving {
 		code: usize,
 		expected: Option<TypeId>,
 	) -> Option<Typed> {
-		self.codes.insert(from, code);
+		typing.codes.insert((from.into_u64() << 32) | self.scope.into_u64(), code);
 		let splice = *typing.evaluator.splices.try_index(code).or_panic();
 		let around = replace(usize)(&mut self.expanding, from);
 		let outer = self.scope;
@@ -1375,10 +1381,14 @@ impl Solving {
 			self.expr(typing, repeat.condition, type_named(typing.known.boolean));
 			let before = self.held.clone();
 			self.loops.push(self.names.len);
+			let broke = replace(usize)(&mut self.broke, 0);
 			self.expr(typing, repeat.body, Self::any());
+			let left = replace(usize)(&mut self.broke, broke) != 0;
 			self.loops.try_pop();
 			self.join(&before);
-			return if typing.endless(repeat.condition) {
+			return if typing.endless(repeat.condition) && !left {
+				Self::solved(typing.evaluator.types.never)
+			} else if typing.endless(repeat.condition) {
 				Self::unsolved()
 			} else {
 				Self::solved(typing.evaluator.types.unit)
@@ -1417,6 +1427,7 @@ impl Solving {
 			return Self::solved(typing.evaluator.types.never);
 		}
 		if found.kind == BREAK || found.kind == CONTINUE {
+			self.broke += (found.kind == BREAK).into_usize();
 			return Self::solved(typing.evaluator.types.never);
 		}
 		if found.kind == ASSIGN {
@@ -2370,6 +2381,10 @@ impl Solving {
 		let function = function_named(callee.id())?;
 		let id = function.into_usize();
 		if typing.evaluator.expands(id) {
+			let run = typing.code(call.callee, self.scope);
+			if run is Some {
+				return self.expanded(typing, call.callee, run as Some, expected);
+			}
 			let made = typing.evaluator.eval_call(call, self.scope, at);
 			if !(made is Code) {
 				return Self::unsolved();
@@ -2935,7 +2950,9 @@ impl Solving {
 		typing.renewed(name, node);
 		self.loops.push(self.names.len);
 		self.give(name, counted);
+		let broke = replace(usize)(&mut self.broke, 0);
 		self.expr(typing, body, Self::any());
+		self.broke = broke;
 		self.loops.try_pop();
 		typing.renewed(name, body);
 		self.names.try_pop();

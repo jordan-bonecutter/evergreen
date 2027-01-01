@@ -8111,7 +8111,7 @@ impl Lowering {
 		}
 		if self.typing.evaluator.expands(callee.id()) {
 			let outer = replace(usize)(&mut self.expanding, call.callee);
-			let code = self.solving.code(call.callee);
+			let code = self.typing.code(call.callee, self.draft.scope);
 			let made = if code is Some {
 				Value::Code(code as Some)
 			} else {
@@ -8939,10 +8939,13 @@ impl Lowering {
 			return self.update(Update::of(&found), at);
 		}
 		if kind == FUNCTION {
-			self.settling = self.opens(node);
+			self.settling = self.typing.opens(node);
 		}
 		if !pieces {
-			let code = self.solving.code(if kind == CALL { Call::of(&found).callee } else { node });
+			let code = self.typing.code(
+				if kind == CALL { Call::of(&found).callee } else { node },
+				self.draft.scope,
+			);
 			let known = if code is Some {
 				Option<Value>::Some(Value::Code(code as Some))
 			} else {
@@ -9234,39 +9237,6 @@ impl Lowering {
 			self.settling = 0;
 		}
 		made
-	}
-
-	/// Readies the function at `node` whose result is an open type, one a type parameter told by a
-	/// block stands for: it gives what the first such block gave, and the first gives what its
-	/// code does. That first one's open type is returned, to be settled once its result is known.
-	mut method& opens(node: usize) -> usize {
-		let found = self.typing.evaluator.tree.expect(node, FUNCTION);
-		let declaration = Function::of(&found).declaration;
-		let open = self.typing.open_at(
-			self.typing.evaluator.tree.declarations.try_index(declaration).or_panic().result
-		);
-		if open == 0 {
-			return 0;
-		}
-		let settled = self.settled_open(open);
-		let at = self.typing.evaluator.at(node);
-		if settled != 0 {
-			let known = self.typing.evaluator.tree.known(settled, at);
-			self.typing.evaluator.tree.declarations
-				.try_index(declaration)
-				.or_panic().result = known;
-			return 0;
-		}
-		let none = self.typing.evaluator.tree.list(&Vec<usize>::new());
-		self.typing.evaluator.tree.declarations.try_index(declaration).or_panic().result = NONE;
-		self.typing.evaluator.tree.declarations.try_index(declaration).or_panic().inferred = none;
-		open
-	}
-
-	/// What the open type `open` was settled as by the first block that gave it, or 0.
-	method& settled_open(open: usize) -> usize {
-		let known = self.typing.evaluator.opened.get(&open);
-		if known is None { 0 } else { *(known as Some) }
 	}
 
 	method& unbound(ty: usize) -> bool {
@@ -9981,7 +9951,7 @@ impl Lowering {
 		let opened = annotation;
 		let open = self.typing.evaluator.opened.get(&opened) is Some;
 		if open {
-			annotation = self.settled_open(opened);
+			annotation = *self.typing.evaluator.opened.get(&opened).or_panic();
 		}
 		let value = self.expr(binding.value, annotation);
 		let ty = if annotation == 0 { value.ty } else { annotation };
