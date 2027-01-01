@@ -2872,6 +2872,20 @@ impl Borrows {
 		}
 	}
 
+	/// Whether the call hands the routine it calls, as its first argument, the very memory this
+	/// routine was handed as its own. Only then does what the callee ties inside that memory
+	/// read the same here, whatever the callee has been found to tie so far.
+	mut method& shares_self(lowering: &mut Lowering, inst: &Inst) -> bool {
+		let slots = &lowering.program.routines.try_index(inst.number).or_panic().slots;
+		if inst.count == 0 || slots.is_empty() {
+			return false;
+		}
+		let size = slots.try_index(0).or_panic().size;
+		let own = self.areas.child(self.areas.root(0, 0, size), Areas::BORROWED, 0, Areas::WHOLE);
+		let span = self.image(lowering, inst, own);
+		self.imaged_as(span, own.at)
+	}
+
 	mut method& bind(lowering: &mut Lowering, inst: &Inst, base: usize) {
 		self.bound = self.era;
 		self.framed.clear();
@@ -2890,7 +2904,7 @@ impl Borrows {
 		if (self.summaries.try_index(inst.number) as Some).status != Summary::DONE
 			&& inst.number != self.current
 		{
-			let same = true;
+			let same = self.shares_self(lowering, inst);
 			for i in 0..(self.summaries.try_index(inst.number) as Some).roster.areas.len {
 				let area = *(self.summaries.try_index(inst.number) as Some).roster.areas
 					.try_index(i)
