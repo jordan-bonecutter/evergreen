@@ -130,7 +130,6 @@ type Lowering = struct {
 	hidden: usize;
 	receiving: usize;
 	expanding: usize;
-	settling: usize;
 	solving: Solving;
 	solved: usize;
 	unsolved: Vec<usize>;
@@ -234,7 +233,6 @@ impl Lowering {
 			hidden: 0,
 			receiving: 0,
 			expanding: 0,
-			settling: 0,
 			solving: Solving::new(),
 			solved: 0,
 			unsolved: Vec<usize>::new(),
@@ -8938,9 +8936,6 @@ impl Lowering {
 		if kind == UPDATE {
 			return self.update(Update::of(&found), at);
 		}
-		if kind == FUNCTION {
-			self.settling = self.typing.opens(node);
-		}
 		if !pieces {
 			let code = self.typing.code(
 				if kind == CALL { Call::of(&found).callee } else { node },
@@ -8951,11 +8946,6 @@ impl Lowering {
 			} else {
 				self.ideal(node)
 			};
-			if self.settling != 0 && known is Some && (known as Some) is Function {
-				let result = self.signed((known as Some).id(), at).result;
-				self.typing.evaluator.opened.insert(self.settling, result);
-				self.settling = 0;
-			}
 			if known is Some && (known as Some) is Code {
 				let from = if kind == CALL { Call::of(&found).callee } else { node };
 				let outer = replace(usize)(&mut self.expanding, from);
@@ -9179,43 +9169,10 @@ impl Lowering {
 	/// rule settles it here, with the locals as lowering knows them.
 	mut method& lambda(node: usize, at: usize) -> Lambda {
 		let known = self.typing.lambda(node, self.draft.scope);
-		if known is Some {
-			return known as Some;
-		}
-		let standing = Solving::standing(
-			self.draft.scope,
-			self.typing.evaluator.tree.declarations
-				.try_index(
-					self.typing.evaluator.functions
-						.try_index(self.draft.routine)
-						.or_panic().declaration
-				)
-				.or_panic().body,
-			self.expanding,
-		);
-		if self.draft.loops.len != 0 {
-			standing.loops.push(self.draft.loops.last().locals);
-		}
-		standing.enclosed = self.draft.enclosed;
-		standing.caught = self.draft.captured.count;
-		for i in 0..self.draft.locals.len {
-			let held = *self.draft.locals.try_index(i).or_panic();
-			let ty = held.operand.ty;
-			if i >= self.draft.enclosed && i < self.draft.enclosed + self.draft.captured.count {
-				let capture = *self.typing.held
-					.try_index(self.draft.captured.start + i - self.draft.enclosed)
-					.or_panic();
-				if !capture.borrowed {
-					ty = self.typing.holding(capture);
-				}
-			}
-			standing.give(held.name, Solving::solved(ty));
-		}
-		let settled = standing.closes(&mut self.typing, node);
-		if settled is None {
+		if known is None {
 			self.fail(at, "this exists only at compile time");
 		}
-		settled as Some
+		known as Some
 	}
 
 	mut method& closure(node: usize, at: usize) -> Operand {
@@ -9230,12 +9187,6 @@ impl Lowering {
 			}
 		}
 		let made = self.expr(lambda.made, 0);
-		let call = self.typing.evaluator.method_named(lambda.ty, "call", at).or_panic();
-		let result = self.signed(call, at).result;
-		if self.settling != 0 {
-			self.typing.evaluator.opened.insert(self.settling, result);
-			self.settling = 0;
-		}
 		made
 	}
 
