@@ -847,16 +847,35 @@ impl Solving {
 		let name = Named::of(&callee).name;
 		let asks = name == "old" || name == "atomic" || name == "typeof";
 		if !asks && !self.holds(name) {
-			let called = typing.evaluator.visible(
+			let called = typing.evaluator.named_here(
 				self.scope,
 				name,
 				typing.evaluator.at(call.callee),
 			);
+			if called is Some && (called as Some) is Function {
+				let id = (called as Some).id();
+				if typing.is_prop(id) {
+					return self.proposed(typing, id, call.arguments);
+				}
+				if typing.is_ideal(id)
+					&& typing.kind(typing.declared_result(id)) == TypeInfo::BOOLEAN
+				{
+					for i in 0..typing.evaluator.tree.count(call.arguments) {
+						self.expr(
+							typing,
+							typing.evaluator.binding(call.arguments, i).value,
+							Self::any(),
+						);
+					}
+					return Self::solved(typing.known.boolean);
+				}
+			}
 			if called is Some
-				&& (called as Some) is Function
-				&& typing.is_prop((called as Some).id())
+				&& (called as Some) is Builtin
+				&& ((called as Some).id() == builtin::NEEDS_DROP
+					|| (called as Some).id() == builtin::POINTER_FREE)
 			{
-				return self.proposed(typing, (called as Some).id(), call.arguments);
+				return Self::solved(typing.known.boolean);
 			}
 		}
 		if !asks || typing.evaluator.tree.count(call.arguments) != 1 {
