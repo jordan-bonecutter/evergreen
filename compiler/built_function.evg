@@ -2,6 +2,7 @@ use built_local::BuiltLocal;
 use held::held;
 use leaving::leaving;
 use evaluator::Evaluator;
+use evaluator::NOT_INFERRED;
 use flow;
 use node::*;
 use plea::Plea;
@@ -259,7 +260,8 @@ fn spliced(
 			evaluator.bytes_into(evaluator.store.item(names as List, i), &mut text.bytes);
 			name = text.leak().as_str();
 		}
-		let ty = stated(evaluator, hole.value, splice.home);
+		let taken = evaluator.hole_type(block.id(), i);
+		let ty: usize = if taken == 0 { NONE } else { evaluator.tree.known(taken, at) };
 		statements.push(
 			evaluator.tree.add(Node {
 				kind: LET,
@@ -304,8 +306,8 @@ fn spliced(
 /// The code of a block argument as a function of its one hole, to be run later: an anonymous
 /// function that holds what it uses of the place it is written, as any closure does. The hole is
 /// called what the block calls it, `(woke) { .. }`, or what its kind does.
-/// The hole is what the type of the local `of` calls its `Out`, and the code gives what its kind
-/// says. What would leave the function
+/// The hole takes what its kind says, or what a `where` said of one that takes any type, and the
+/// code gives what its kind says. What would leave the function
 /// around the call is refused with `reason`, since that function is over when this runs.
 fn deferred_code(
 	evaluator: &mut Evaluator,
@@ -316,8 +318,6 @@ fn deferred_code(
 	at: usize,
 ) -> Option<usize> {
 	let block = step_part(evaluator, given, "block");
-	let of = String::new();
-	evaluator.bytes_into(step_part(evaluator, given, "of"), &mut of.bytes);
 	if !(block is List) || evaluator.store.len(block as List) == 0 {
 		evaluator.error(site, "a block argument holds a `codeblock`");
 		return Option::None();
@@ -343,12 +343,15 @@ fn deferred_code(
 		evaluator.error(leaves as Some, reason);
 		return Option::None();
 	}
-	let kind = evaluator.typed_name(local_name(of.as_str(), held).as_str());
-	let typed = evaluator.tree.add(Node {
-		kind: PATH,
-		at: at,
-		payload: Access { base: evaluator.tree.named(kind, at), name: "Out" },
-	});
+	let taken = evaluator.hole_type(code.id(), 0);
+	if taken == 0 {
+		evaluator.error(
+			evaluator.at(written.node),
+			"this block takes any type, and nothing has said which: a `where` says it, as `argument(0, block) == T`",
+		);
+		return Option::None();
+	}
+	let typed = evaluator.tree.known(taken, at);
 	let parameters = Vec<usize>::new();
 	parameters.push(evaluator.tree.bound(name, typed, evaluator.at(written.node)));
 	let body = evaluator.tree.block(&Vec<usize>::new(), written.node, at);
@@ -376,10 +379,7 @@ fn stated(evaluator: &mut Evaluator, annotation: usize, home: usize) -> usize {
 		return NONE;
 	}
 	if found.kind == NAME && Named::of(&found).name == "infer" {
-		evaluator.error(
-			found.at,
-			"a `codeblock` that takes or gives any type says `type` here; `infer` is for the result of the function itself",
-		);
+		evaluator.error(found.at, NOT_INFERRED.into());
 		return NONE;
 	}
 	let ty = evaluator.value_type(annotation, home);

@@ -1,0 +1,24 @@
+use std::async::block_on::block_on;
+use std::async::future::Future;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::ideal::argument::Argument;
+use std::ideal::fn_builder::FnBuilder;
+use std::time::duration::Nanoseconds;
+
+ideal fn after<V>(
+	value: codeblock() -> type,
+	then: codeblock(ready: type) -> V,
+) -> codeblock() -> infer {
+	FnBuilder::new()
+		.keep("held", value)
+		.send("then", Argument::local("held"), "map", [Argument::later(then, "it runs later")], "")
+		.value(Argument::local("then"))
+		.expanded()
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	let told = after(sleep(Nanoseconds { count: 2 }), (woke) { woke.nanoseconds });
+	print("{block_on(told, &mut clock)}\n");
+}

@@ -78,6 +78,8 @@ use whole::Whole;
 const UNUSUAL = 1;
 
 const LITERAL_STEPS: usize = 1 << 20;
+const HOLES: usize = 64;
+const NOT_INFERRED: str = "a `codeblock` that takes or gives any type says `type` here; `infer` is for the result of the function itself";
 
 /// One `Evaluator` is the compile-time interpreter and the store of everything the program
 /// declares: its syntax `tree`, `scopes`, `types`, `functions`, generic instances, the ideal
@@ -130,6 +132,9 @@ type Evaluator = struct {
 	templates: HashMap(usize, usize);
 	filed: usize;
 	splices: Vec<Splice>;
+	yields: HashMap(usize, usize);
+	taken: HashMap(usize, usize);
+	requiring: bool;
 	opened: HashMap(usize, usize);
 	hosting: bool;
 	pleas: Vec<Plea>;
@@ -228,6 +233,9 @@ impl Evaluator {
 			templates: HashMap(usize, usize)::new(),
 			filed: 0,
 			splices: Vec<Splice>::new(),
+			yields: HashMap(usize, usize)::new(),
+			taken: HashMap(usize, usize)::new(),
+			requiring: false,
 			opened: HashMap(usize, usize)::new(),
 			hosting: false,
 			pleas: Vec<Plea>::new(),
@@ -2790,6 +2798,114 @@ impl Evaluator {
 			.as_str()
 	}
 
+	/// `resultof(code)`: the type the code of a `codeblock` gives. It is what the kind of the
+	/// block says, and where that says `type`, what the code itself gives where it is written,
+	/// which the solver has read before the call.
+	mut method& resultof(arguments: usize, scope: usize, at: usize) -> Value {
+		if self.tree.count(arguments) != 1 {
+			return self.error(at, "`resultof` takes the code it asks about: `resultof(block)`");
+		}
+		let code = self.eval(self.binding(arguments, 0).value, scope);
+		if !(code is Code) {
+			return self.error(
+				at,
+				"`resultof` asks what a `codeblock` gives, and this is `{self.shown(code)}`".into(),
+			);
+		}
+		let splice = *self.splices.try_index(code.id()).or_panic();
+		let kind = Codeblock::of(&self.tree.expect(splice.kind, CODEBLOCK));
+		if kind.result == NONE {
+			return Value::Type(self.types.unit);
+		}
+		if !self.any_type(kind.result) {
+			return Value::Type(self.type_at(kind.result, splice.home));
+		}
+		let told = self.yields.get(&splice.node);
+		if told is Some {
+			return Value::Type(*(told as Some));
+		}
+		self.fail(
+			at,
+			"what this code gives depends on what it is given, so `resultof` has no one answer for it",
+		)
+	}
+
+	/// Whether the type written at `node` is `type`, which says any type will do there.
+	method& any_type(node: usize) -> bool {
+		let found = self.tree.nodes.try_index(node).or_panic();
+		found.kind == NAME && Named::of(found).name == "type"
+	}
+
+	/// The code and the hole a call `argument(i, code)` written at `node` asks about, as the key
+	/// the type of that hole is kept under. `None` with nothing said when `node` is no such call.
+	mut method& hole_asked(node: usize, scope: usize) -> Option<usize> {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind != CALL || self.tree.count(Call::of(&found).arguments) != 2 {
+			return Option::None();
+		}
+		let callee = *self.tree.nodes.try_index(Call::of(&found).callee).or_panic();
+		if callee.kind != NAME || Named::of(&callee).name != "argument" {
+			return Option::None();
+		}
+		let named = self.eval(Call::of(&found).callee, scope);
+		if !(named is Builtin) || (named as Builtin) != builtin::ARGUMENT {
+			return Option::None();
+		}
+		let code = self.eval(self.binding(Call::of(&found).arguments, 1).value, scope);
+		if !(code is Code) {
+			return Option::None();
+		}
+		let index = self.count(self.binding(Call::of(&found).arguments, 0).value, scope);
+		let splice = *self.splices.try_index(code.id()).or_panic();
+		let holes = Codeblock::of(&self.tree.expect(splice.kind, CODEBLOCK)).holes;
+		if index >= self.tree.count(holes) {
+			return Option::None();
+		}
+		Option::Some(code.id() * HOLES + index)
+	}
+
+	/// The type the hole `index` of the code `code` takes: what its kind writes, or what a
+	/// `where` gave a hole that says `type`. 0 when nothing has said.
+	mut method& hole_type(code: usize, index: usize) -> usize {
+		let splice = *self.splices.try_index(code).or_panic();
+		let holes = Codeblock::of(&self.tree.expect(splice.kind, CODEBLOCK)).holes;
+		let written = self.binding(holes, index).value;
+		let found = *self.tree.nodes.try_index(written).or_panic();
+		if found.kind == NAME && Named::of(&found).name == "infer" {
+			self.error(found.at, NOT_INFERRED.into());
+			return 0;
+		}
+		if !self.any_type(written) {
+			return self.type_at(written, splice.home);
+		}
+		let given = self.taken.get(&(code * HOLES + index));
+		if given is Some { *(given as Some) } else { 0 }
+	}
+
+	/// `argument(i, code)`: the type the hole `i` of a `codeblock` takes.
+	mut method& taken_by(arguments: usize, scope: usize, at: usize) -> Value {
+		let node = self.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: self.tree.named("argument", at), arguments: arguments },
+		});
+		let asked = self.hole_asked(node, scope);
+		if asked is None {
+			return self.error(
+				at,
+				"`argument` asks what a `codeblock` takes, by the place of the input: `argument(0, block)`",
+			);
+		}
+		let ty = self.hole_type((asked as Some) / HOLES, (asked as Some) % HOLES);
+		if ty == 0 {
+			return self.fail(
+				at,
+				"this block takes any type, and nothing has said which: a `where` says it, as `argument(0, block) == T`",
+			);
+		}
+		Value::Type(ty)
+	}
+
 	mut method& returnof(arguments: usize, scope: usize, at: usize) -> Value {
 		if !self.owned(scope) {
 			return self.fail(at, "`returnof` is for a program's own functions for now");
@@ -4891,8 +5007,76 @@ impl Evaluator {
 		self.type_at(Binary::of(&node).left, scope) == self.type_at(Binary::of(&node).right, scope)
 	}
 
+	/// The part of the `where` line `condition` that is false: the first such side of an `&&`,
+	/// and for a `forall` that counts through a range, that part of its body at the number it
+	/// stopped on, which the name it counts with is left at.
+	mut method& false_part(condition: usize, scope: usize) -> usize {
+		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == FORALL && self.broke is Some {
+			return self.false_part(Forall::of(&node).body, scope);
+		}
+		if node.kind == BLOCK
+			&& self.tree.count(Block::of(&node).statements) == 0
+			&& Block::of(&node).tail != 0
+		{
+			return self.false_part(Block::of(&node).tail, scope);
+		}
+		if node.kind == BINARY && Binary::of(&node).operator == AND {
+			let requiring = replace(bool)(&mut self.requiring, true);
+			let first = self.truth(Binary::of(&node).left, scope);
+			self.requiring = requiring;
+			return self.false_part(
+				if first { Binary::of(&node).right } else { Binary::of(&node).left },
+				scope,
+			);
+		}
+		condition
+	}
+
+	/// The code a false `where` line asks about with `resultof` or `argument`, as the node it is
+	/// written at, which is where to point; `None` when it asks about no code.
+	mut method& code_asked(condition: usize, scope: usize) -> Option<usize> {
+		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == CALL
+			&& self.tree.nodes.try_index(Call::of(&node).callee).or_panic().kind == NAME
+		{
+			let callee = self.eval(Call::of(&node).callee, scope);
+			let count = self.tree.count(Call::of(&node).arguments);
+			if callee is Builtin
+				&& ((callee as Builtin) == builtin::RESULT_OF
+					|| (callee as Builtin) == builtin::ARGUMENT)
+				&& count != 0
+			{
+				let code = self.eval(
+					self.binding(Call::of(&node).arguments, count - 1).value,
+					scope,
+				);
+				if code is Code {
+					return Option::Some(self.splices.try_index(code.id()).or_panic().node);
+				}
+			}
+		}
+		let parts = Vec<usize>::new();
+		self.tree.parts(condition, &mut parts);
+		for i in 0..parts.len {
+			let found = self.code_asked(parts[i], scope);
+			if found is Some {
+				return found;
+			}
+		}
+		Option::None()
+	}
+
 	mut method& unequal(condition: usize, scope: usize) -> String {
 		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == CALL && self.tree.count(Call::of(&node).arguments) == 2 {
+			let callee = self.eval(Call::of(&node).callee, scope);
+			if callee is Builtin && (callee as Builtin) == builtin::IMPLEMENTS {
+				let of = self.type_at(self.binding(Call::of(&node).arguments, 0).value, scope);
+				let trait = self.type_at(self.binding(Call::of(&node).arguments, 1).value, scope);
+				return ": `{self.types.show(of)}` does not implement `{self.types.show(trait)}`".into();
+			}
+		}
 		if node.kind == UNARY && Unary::of(&node).operator == NOT {
 			let asked = self.tree.nodes.try_index(Unary::of(&node).operand).or_panic();
 			if asked.kind == CALL {
@@ -4907,6 +5091,9 @@ impl Evaluator {
 		}
 		let left = self.eval(Binary::of(&node).left, scope);
 		let right = self.eval(Binary::of(&node).right, scope);
+		if left is Integer && right is Integer {
+			return ": the first is {self.shown(left)} and the second {self.shown(right)}".into();
+		}
 		if !(left is Type) || !(right is Type) {
 			return "";
 		}
@@ -5062,6 +5249,68 @@ impl Evaluator {
 			});
 		}
 		count
+	}
+
+	/// The nodes among the arguments `list` of a call of `function` that are code it takes with
+	/// no input and of any type: what the solver reads before the call, so that a `where` can ask
+	/// what each gives.
+	method& asked_code(function: usize, list: usize, found: &mut Vec<usize>) {
+		let inner = self.templated(function);
+		let called = *self.functions.try_index(function).or_panic();
+		let declared = *self.tree.declarations.try_index(inner.or(called.declaration)).or_panic();
+		if !declared.ideal {
+			return;
+		}
+		for i in 0..usize::min(self.tree.count(list), self.tree.count(declared.parameters)) {
+			self.code_in(
+				self.binding(list, i).value,
+				self.binding(declared.parameters, i).value,
+				found,
+			);
+		}
+	}
+
+	method& code_in(node: usize, wanted: usize, found: &mut Vec<usize>) {
+		let written = *self.tree.nodes.try_index(node).or_panic();
+		let shape = *self.tree.nodes.try_index(wanted).or_panic();
+		if shape.kind == CODEBLOCK {
+			let kind = Codeblock::of(&shape);
+			if self.tree.count(kind.holes) == 0
+				&& kind.result != NONE
+				&& self.any_type(kind.result)
+			{
+				found.push(node);
+			}
+			return;
+		}
+		if shape.kind == CALL
+			&& written.kind == LIST
+			&& self.tree.count(Call::of(&shape).arguments) == 1
+		{
+			let items = Items::of(&written).items;
+			for i in 0..self.tree.count(items) {
+				self.code_in(
+					self.tree.item(items, i),
+					self.binding(Call::of(&shape).arguments, 0).value,
+					found,
+				);
+			}
+			return;
+		}
+		if shape.kind == LITERAL
+			&& written.kind == LITERAL
+			&& Literal::of(&written).ty == NONE
+			&& self.tree.count(Literal::of(&written).fields)
+				== self.tree.count(Literal::of(&shape).fields)
+		{
+			for i in 0..self.tree.count(Literal::of(&written).fields) {
+				self.code_in(
+					self.binding(Literal::of(&written).fields, i).value,
+					self.binding(Literal::of(&shape).fields, i).value,
+					found,
+				);
+			}
+		}
 	}
 
 	/// The argument `node` for a parameter of type `wanted`: a template when `wanted` is one, a
@@ -6263,10 +6512,17 @@ impl Evaluator {
 					self.tree.declarations.try_index(declaration).or_panic().name,
 					at,
 				);
-			} else if !self.met(self.tree.item(required, i), scope) {
-				let why = self.unequal(self.tree.item(required, i), scope);
+				continue;
+			}
+			let requiring = replace(bool)(&mut self.requiring, true);
+			let met = self.met(self.tree.item(required, i), scope);
+			self.requiring = requiring;
+			if !met {
+				let part = self.false_part(self.tree.item(required, i), scope);
+				let code = self.code_asked(part, scope);
+				let why = self.unequal(part, scope);
 				self.fail(
-					at,
+					if code is Some { self.at(code as Some) } else { at },
 					"this does not meet the `where` of `{self.tree.declarations.try_index(declaration).or_panic().name}`{why}".into(),
 				);
 			}
@@ -8017,6 +8273,9 @@ impl Evaluator {
 
 	mut method& field(access: Access, scope: usize, at: usize) -> Value {
 		let base = self.eval(access.base, scope);
+		if base is List && access.name == "len" && self.settled(access.base, scope).or(0) == 0 {
+			return Value::count(self.store.len(base.list()));
+		}
 		if base is List || base is Named {
 			return self.actual(at);
 		}
@@ -8130,6 +8389,27 @@ impl Evaluator {
 		self.error(at, "this operator does not apply to `{self.shown(value)}`".into())
 	}
 
+	/// Whether `left == right`, written in a `where`, says what a hole that takes any type takes:
+	/// one side is `argument(i, block)` of such a hole that nothing has spoken for, and it takes
+	/// the type the other side is from here on.
+	mut method& saying(left: usize, right: usize, scope: usize) -> bool {
+		let first = self.hole_asked(left, scope);
+		let second = if first is Some { first } else { self.hole_asked(right, scope) };
+		if second is None {
+			return false;
+		}
+		let key = second as Some;
+		if self.hole_type(key / HOLES, key % HOLES) != 0 {
+			return false;
+		}
+		let ty = self.type_at(if first is Some { right } else { left }, scope);
+		if self.flow != flow::NEXT {
+			return false;
+		}
+		self.taken.insert(key, ty);
+		true
+	}
+
 	mut method& binary(binary: Binary, scope: usize, at: usize) -> Value {
 		if binary.operator == IS {
 			let value = self.eval(binary.left, scope);
@@ -8154,6 +8434,12 @@ impl Evaluator {
 			return Value::Boolean(
 				!self.truth(binary.left, scope) || self.truth(binary.right, scope)
 			);
+		}
+		if binary.operator == EQ && self.requiring {
+			let said = self.saying(binary.left, binary.right, scope);
+			if said {
+				return Value::Boolean(true);
+			}
 		}
 		let expected = self.expected;
 		if is_comparison(binary.operator) {

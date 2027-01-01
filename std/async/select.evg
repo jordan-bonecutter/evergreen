@@ -25,7 +25,12 @@ use std::ideal::fn_builder::FnBuilder;
 /// instead of leaving with `return`, `?` or `break`.
 ideal fn select<V>(
 	cases: list((codeblock() -> type, codeblock(ready: type) -> V))
-) -> codeblock() -> infer {
+) -> codeblock() -> infer
+	where forall(i: Integer) where 0 <= i && i < cases.len {
+		implements(resultof(cases[i].0), Future)
+			&& argument(0, cases[i].1) == resultof(cases[i].0)::Out
+	}
+{
 	if cases.len() == 0 {
 		fail(
 			"a `select` waits on at least one future, as in `select([(ready, (value) \{ value \})])`"
@@ -40,7 +45,7 @@ ideal fn select<V>(
 		made = made.keep(next, case.0);
 	}
 	for i in 0..cases.len() {
-		let code = Argument::later(cases[i].1, held[i], LATER);
+		let code = Argument::later(cases[i].1, LATER);
 		made = made.send("then " ++ held[i], Argument::local(held[i]), "map", [code], WHY);
 	}
 	let last = cases.len() - 1;
