@@ -1624,7 +1624,7 @@ impl Solving {
 			return Self::solved(typing.returned(id, signature, &given));
 		}
 		if typing.unwraps(ty, access.name) && typing.find(ty, access.name, self.scope, at) == 0 {
-			return self.based(typing, ty, access.name, count, at);
+			return self.based(typing, ty, access.name, call.arguments, at);
 		}
 		if typing.calls_field(ty, access.name, self.scope, at) {
 			let pointer = self.member(typing, receiver, access, at)?;
@@ -1791,7 +1791,7 @@ impl Solving {
 		typing: &mut Typing,
 		receiver: usize,
 		name: str,
-		count: usize,
+		arguments: usize,
 		at: usize,
 	) -> Option<Typed> {
 		let place = receiver;
@@ -1799,7 +1799,8 @@ impl Solving {
 			place = typing.pointee(place);
 		}
 		place = typing.evaluator.refined(place);
-		if place == 0 || count != 0 {
+		let count = typing.evaluator.tree.count(arguments);
+		if place == 0 || (count != 0 && name == Evaluator::BASE) {
 			return Self::unsolved();
 		}
 		if name == Evaluator::BASE {
@@ -1811,10 +1812,19 @@ impl Solving {
 			place = typing.evaluator.refined(place);
 		}
 		let method = function_named(typing.find(place, name, self.scope, at))?;
-		if typing.evaluator.signature(method.into_usize()).result != place {
+		if count == 0 && typing.evaluator.signature(method.into_usize()).result == place {
+			return Self::solved(place);
+		}
+		let id = method.into_usize();
+		if typing.evaluator.templated(id) is Some
+			|| typing.is_ideal(id)
+			|| (typing.evaluator.ideals != 0 && typing.depends(id))
+		{
 			return Self::unsolved();
 		}
-		Self::solved(place)
+		let signature = Self::signed(typing, method);
+		let first = Self::aimed(typing, Typed::owned(type_named(place)?), method);
+		self.gathered(typing, method, signature, arguments, first, at)
 	}
 
 	/// What a call of `function` gives its `arguments`, each asked to be what the function takes
