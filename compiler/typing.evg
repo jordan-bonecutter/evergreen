@@ -2439,6 +2439,112 @@ impl Typing {
 			&& self.names_ideal(self.evaluator.binding(call.arguments, 0).value)
 	}
 
+	/// Whether `declaration` is a function that only proves: it gives nothing, is not trusted,
+	/// and states what holds after it.
+	method& lemma_shaped(declaration: Declaration) -> bool {
+		declaration.result == NONE
+			&& !declaration.trusted
+			&& self.evaluator.tree.count(declaration.ensures) != 0
+	}
+
+	/// The quantifiers a proof of `node` fixes the variables of, and the calls of a `prop` they
+	/// are reached through, in the order they are met: a `forall` for `some` false, an `exists`
+	/// for `some` true, each one's body read for the next. `locals` are the names in sight where
+	/// `node` is written, and `shadowed` those the props unfolded so far gave their own meaning.
+	mut method& chain(
+		node: usize,
+		some: bool,
+		scope: usize,
+		locals: &Vec<str>,
+		shadowed: &Vec<str>,
+		found: &mut Vec<usize>,
+	) {
+		let given = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if given.kind == CALL {
+			let target = *self.evaluator.tree.nodes.try_index(Call::of(&given).callee).or_panic();
+			if target.kind != NAME
+				|| shadowed.contains(&Named::of(&target).name)
+				|| locals.contains(&Named::of(&target).name)
+			{
+				return;
+			}
+			let resolved = self.evaluator.visible(scope, Named::of(&target).name, given.at);
+			if resolved is None {
+				return;
+			}
+			let callee = resolved as Some;
+			if !(callee is Function) || !self.is_prop(callee.id()) {
+				return;
+			}
+			for i in 0..found.len {
+				if found[i] == node {
+					return;
+				}
+			}
+			let info = *self.evaluator.functions.try_index(callee.id()).or_panic();
+			let declaration = *self.evaluator.tree.declarations
+				.try_index(info.declaration)
+				.or_panic();
+			let inner = Vec<str>::new();
+			for i in 0..self.evaluator.tree.count(declaration.parameters) {
+				inner.push(self.evaluator.binding(declaration.parameters, i).name);
+			}
+			found.push(node);
+			self.chain(declaration.body, some, info.scope, locals, &inner, found);
+			return;
+		}
+		if given.kind != FORALL {
+			return;
+		}
+		let all = Forall::of(&given);
+		let domain = self.evaluator.type_at(all.annotation, scope);
+		if all.some != some || (!some && self.bounded(domain, all.name, all.guard)) {
+			return;
+		}
+		found.push(node);
+		let block = Block::of(&self.evaluator.tree.expect(all.body, BLOCK));
+		if block.tail != 0 {
+			let more = shadowed.clone();
+			more.push(all.name);
+			self.chain(block.tail, some, scope, locals, &more, found);
+		}
+	}
+
+	mut method& bounded(domain: usize, name: str, guard: usize) -> bool {
+		domain == self.integer
+			&& guard != NONE
+			&& self.edged(guard, name, true)
+			&& self.edged(guard, name, false)
+	}
+
+	mut method& edged(guard: usize, name: str, low: bool) -> bool {
+		let found = *self.evaluator.tree.nodes.try_index(guard).or_panic();
+		if found.kind != BINARY {
+			return false;
+		}
+		let binary = Binary::of(&found);
+		if binary.operator == AND {
+			return self.edged(binary.left, name, low) || self.edged(binary.right, name, low);
+		}
+		let below = binary.operator == LT || binary.operator == LE;
+		let above = binary.operator == GT || binary.operator == GE;
+		if !below && !above {
+			return false;
+		}
+		let variable_left = self.is_named(binary.left, name);
+		let variable_right = self.is_named(binary.right, name);
+		if low {
+			(below && variable_right) || (above && variable_left)
+		} else {
+			(below && variable_left) || (above && variable_right)
+		}
+	}
+
+	method& is_named(node: usize, name: str) -> bool {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		found.kind == NAME && Named::of(&found).name == name
+	}
+
 	mut method& lemma(function: usize) -> bool {
 		let template = self.evaluator.templated(function);
 		if template is Some {

@@ -155,6 +155,27 @@ impl Solving {
 				self.give(capture.name, self.bound(typing, seen));
 			}
 		}
+		if typing.lemma_shaped(declaration) {
+			let ensures = typing.evaluator.tree.count(declaration.ensures);
+			for i in 0..ensures + typing.evaluator.tree.count(declaration.requires) {
+				let clause = if i >= ensures {
+					typing.evaluator.tree.item(declaration.requires, i - ensures)
+				} else {
+					typing.evaluator.tree.item(declaration.ensures, i)
+				};
+				let found = Vec<usize>::new();
+				let locals = self.names.clone();
+				typing.chain(
+					clause,
+					i >= ensures,
+					self.scope,
+					&locals,
+					&Vec<str>::new(),
+					&mut found,
+				);
+				self.fix(typing, &found);
+			}
+		}
 		let body = self.expr(typing, declaration.body, self.result);
 		if !Self::is_never(typing, body) {
 			self.returned(typing, Self::type_of(body));
@@ -165,6 +186,68 @@ impl Solving {
 		if self.lost {
 			self.result = Option::None();
 		}
+	}
+
+	/// Brings into sight the variables a proof fixes: those of the quantifiers in `found`, which
+	/// the proof's body names as the locals they are. A `prop` on the way to one is read with
+	/// its parameters standing for what it is given, which are out of sight again at the end.
+	mut method& fix(typing: &mut Typing, found: &Vec<usize>) {
+		let scope = self.scope;
+		let passed = Vec<usize>::new();
+		for i in 0..found.len {
+			let given = *typing.evaluator.tree.nodes.try_index(found[i]).or_panic();
+			if given.kind == CALL {
+				let call = Call::of(&given);
+				let prop = typing.evaluator.eval(call.callee, self.scope);
+				if !(prop is Function) {
+					break;
+				}
+				let info = *typing.evaluator.functions.try_index(prop.id()).or_panic();
+				let parameters = typing.evaluator.tree.declarations
+					.try_index(info.declaration)
+					.or_panic().parameters;
+				let count = typing.evaluator.tree.count(call.arguments);
+				if typing.evaluator.tree.count(parameters) != count {
+					break;
+				}
+				let values = Vec<Option<Typed>>::new();
+				for k in 0..count {
+					values.push(
+						self.said(
+							typing,
+							typing.evaluator.binding(call.arguments, k).value,
+							Self::any(),
+						)
+					);
+				}
+				for k in 0..values.len {
+					passed.push(self.names.len);
+					self.give(typing.evaluator.binding(parameters, k).name, values[k]);
+				}
+				self.scope = info.scope;
+				continue;
+			}
+			let all = Forall::of(&typing.evaluator.tree.expect(found[i], FORALL));
+			let held = typing.domain_of(self.written(typing, all.annotation));
+			self.give(all.name, self.bound(typing, held));
+			if !all.some && all.guard != NONE {
+				self.said(typing, all.guard, Self::any());
+			}
+		}
+		self.scope = scope;
+		let names = Vec<str>::new();
+		let held = Vec<Option<Typed>>::new();
+		let declared = Vec<Option<TypeId>>::new();
+		for k in 0..self.names.len {
+			if !passed.contains(&k) {
+				names.push(self.names[k]);
+				held.push(*self.held.try_index(k).or_panic());
+				declared.push(*self.declared.try_index(k).or_panic());
+			}
+		}
+		self.names = names;
+		self.held = held;
+		self.declared = declared;
 	}
 
 	/// Reads the body of the anonymous function `written` declares where the walk stands, with
@@ -2666,8 +2749,11 @@ impl Solving {
 			}
 			return self.expanded(typing, call.callee, made.id(), expected);
 		}
-		if !typing.is_prop(id) && !typing.lemma(id) && typing.evaluator.templated(id) is Some {
-			return self.inferred(typing, function, Self::unsolved(), call, expected, at);
+		if !typing.is_prop(id) && typing.evaluator.templated(id) is Some {
+			let stated = replace(bool)(&mut self.stated, self.stated || typing.lemma(id));
+			let given = self.inferred(typing, function, Self::unsolved(), call, expected, at);
+			self.stated = stated;
+			return given;
 		}
 		self.plainly(typing, function, call.arguments, at)
 	}
