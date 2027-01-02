@@ -1,0 +1,218 @@
+use digits::Digits;
+use message::Message;
+use platform::assets::Assets;
+use std::{
+	font::Font,
+	fs::read_file,
+	image::{format::Format, Image},
+	io::write_all,
+	png::encode,
+	ui::{
+		app::App,
+		environment::Environment,
+		event::Event,
+		native::{
+			batch::Batch, display_list::DisplayList, faces::Faces, glyphs::Glyphs, layout::Layout,
+			loaded::Loaded, software::render_fed, stage::MOST,
+		},
+		on::On,
+		phase::Phase,
+		touch::Touch,
+	},
+};
+
+/// The pointer goes down at the first of `points` and through the rest, as the pad would tell it.
+fn stroke(app: &mut Digits, environment: &mut Environment, points: Vec<(f32, f32)>) {
+	for at in 0..points.len {
+		let phase = if at == 0 {
+			Phase::Began()
+		} else {
+			Phase::Moved()
+		};
+		let touch = Touch { pointer: 0, phase: phase, x: points[at].0, y: points[at].1 };
+		app.update(Message::Write(), &Event::touched(0, touch), environment);
+	}
+}
+
+/// The strokes of `digit`, written by hand here, each at its own place and size on the pad.
+fn written(digit: usize) -> Vec<Vec<(f32, f32)>> {
+	let strokes = Vec<Vec<(f32, f32)>>::new();
+	if digit == 0 {
+		strokes.push(
+			Vec::from_array([
+				(140.0, 40.0),
+				(95.0, 70.0),
+				(80.0, 140.0),
+				(95.0, 210.0),
+				(140.0, 240.0),
+				(185.0, 210.0),
+				(200.0, 140.0),
+				(185.0, 70.0),
+				(140.0, 40.0),
+			])
+		);
+	} else if digit == 1 {
+		strokes.push(Vec::from_array([(40.0, 60.0), (60.0, 30.0), (62.0, 130.0)]));
+	} else if digit == 2 {
+		strokes.push(
+			Vec::from_array([
+				(150.0, 120.0),
+				(170.0, 95.0),
+				(205.0, 90.0),
+				(230.0, 115.0),
+				(220.0, 150.0),
+				(150.0, 240.0),
+				(240.0, 240.0),
+			])
+		);
+	} else if digit == 3 {
+		strokes.push(
+			Vec::from_array([
+				(60.0, 50.0),
+				(110.0, 35.0),
+				(150.0, 60.0),
+				(140.0, 100.0),
+				(100.0, 120.0),
+				(150.0, 145.0),
+				(160.0, 190.0),
+				(120.0, 225.0),
+				(60.0, 210.0),
+			])
+		);
+	} else if digit == 4 {
+		strokes.push(Vec::from_array([(30.0, 20.0), (25.0, 70.0), (95.0, 72.0)]));
+		strokes.push(Vec::from_array([(75.0, 25.0), (78.0, 125.0)]));
+	} else if digit == 5 {
+		strokes.push(
+			Vec::from_array([
+				(120.0, 60.0),
+				(118.0, 130.0),
+				(160.0, 120.0),
+				(200.0, 140.0),
+				(205.0, 190.0),
+				(170.0, 225.0),
+				(115.0, 215.0),
+			])
+		);
+		strokes.push(Vec::from_array([(120.0, 60.0), (205.0, 58.0)]));
+	} else if digit == 6 {
+		strokes.push(
+			Vec::from_array([
+				(190.0, 30.0),
+				(130.0, 80.0),
+				(100.0, 160.0),
+				(115.0, 225.0),
+				(160.0, 245.0),
+				(200.0, 215.0),
+				(200.0, 170.0),
+				(160.0, 145.0),
+				(110.0, 170.0),
+			])
+		);
+	} else if digit == 7 {
+		strokes.push(Vec::from_array([(150.0, 150.0), (250.0, 152.0), (195.0, 270.0)]));
+	} else if digit == 8 {
+		strokes.push(
+			Vec::from_array([
+				(140.0, 130.0),
+				(100.0, 100.0),
+				(105.0, 55.0),
+				(140.0, 35.0),
+				(175.0, 55.0),
+				(180.0, 100.0),
+				(140.0, 130.0),
+				(95.0, 165.0),
+				(95.0, 215.0),
+				(140.0, 245.0),
+				(185.0, 215.0),
+				(185.0, 165.0),
+				(140.0, 130.0),
+			])
+		);
+	} else {
+		strokes.push(
+			Vec::from_array([
+				(120.0, 60.0),
+				(90.0, 35.0),
+				(55.0, 45.0),
+				(40.0, 80.0),
+				(60.0, 110.0),
+				(100.0, 105.0),
+				(120.0, 60.0),
+				(118.0, 130.0),
+				(105.0, 190.0),
+			])
+		);
+	}
+	strokes
+}
+
+/// The app's page drawn without a window, as a PNG.
+fn drawn(app: &Digits, faces: &mut Faces) -> Result<String, String> {
+	let (width, height): (usize, usize) = (520, 520);
+	let page = app.view();
+	let layout = Layout::new();
+	layout.run<Message>(&page, faces, width.into_u32().into_f32(), height.into_u32().into_f32());
+	let list = DisplayList::new();
+	list.build<Message>(&page, &layout, faces);
+	let batch = Batch::new();
+	let glyphs = Glyphs::new(512);
+	batch.build(
+		&list,
+		faces,
+		&mut glyphs,
+		width.into_u32().into_f32(),
+		height.into_u32().into_f32(),
+		1.0,
+		MOST,
+	);
+	let image = Image::new(width, height, Format::RGBA).ok_or(String::from("no image"))?;
+	for byte in &mut image.bytes {
+		*byte = 255;
+	}
+	render_fed(&mut image, &batch, &glyphs.atlas, &list.pictures, &list.frames, Option::None());
+	encode(&image).ok_or(String::from("no PNG"))
+}
+
+/// Where `message`'s handler for a click is on the page, found by trying places.
+fn clicked(app: &mut Digits, environment: &mut Environment, x: f32, y: f32) -> bool {
+	let page = app.view();
+	let layout = Layout::new();
+	layout.run<Message>(&page, &mut environment.faces, 520.0, 520.0);
+	let hit = layout.hit<Message>(&page, x, y, On::Click());
+	if hit is Some {
+		let (message, event) = (hit as Some);
+		app.update(message, &event, environment);
+		return true;
+	}
+	false
+}
+
+/// Without a window: writes each digit as the pad would tell it and prints what the model reads,
+/// or with `picture` writes a 3 and gives the page as a PNG.
+fn check(picture: bool) -> Result<(), String> {
+	let file = read_file("../ui_native/LiberationSans-Regular.ttf").context(
+		"the font of examples/ui_native"
+	)?;
+	let font = Font::parse(file).context("the font does not parse")?;
+	let environment = Environment::new(Faces::new(font, Vec<Loaded>::new()), Assets::here());
+	let app = Digits::new();
+	if picture {
+		for points in written(3) {
+			stroke(&mut app, &mut environment, points.clone());
+		}
+		write_all(1, drawn(&app, &mut environment.faces)?.as_str());
+		return Result::Ok(());
+	}
+	print("nothing written: read {app.read() is Some}\n");
+	for digit in 0..10 {
+		for points in written(digit) {
+			stroke(&mut app, &mut environment, points.clone());
+		}
+		let (read, chance) = app.read().ok_or(String::from("nothing read"))?;
+		print("wrote {digit}: read {read}, more likely than not {chance > 0.5}\n");
+		let wiped = clicked(&mut app, &mut environment, 338.0, 436.0);
+		print("the Wipe button wiped: {wiped && app.strokes.len == 0}\n");
+	}
+	Result::Ok(())
+}
