@@ -1,8 +1,8 @@
 use {
-	doc_comment::DocComment, integer::Integer128, sources::Sources, text_block::TextBlock,
-	token::*,
+	diagnostic::Diagnostic, doc_comment::DocComment, integer::Integer128, sources::Sources,
+	text_block::TextBlock, token::*,
 };
-use std::str::{is_digit, is_space};
+use std::{result::Result, str::{is_digit, is_space}};
 
 const ESCAPES = "ntr0\\\"'\{\}";
 const ESCAPED = "\n\t\r\0\\\"'\{\}";
@@ -16,27 +16,29 @@ type Lexer = struct {
 };
 
 impl Lexer {
-	method& fail(at: usize, message: String) -> never {
-		self.sources.fail(self.start + at, message)
+	/// What is wrong at `at` of the text being read.
+	method& refusal(at: usize, message: String) -> Diagnostic {
+		Diagnostic::new(self.start + at, message)
 	}
 
 	mut method& mark(kind: usize, at: usize, text: str) {
 		self.tokens.push(Token::marker(kind, self.start + at, text));
 	}
 
-	mut method& all() {
-		self.range(0, self.text.len);
+	mut method& all() -> Result<(), Diagnostic> {
+		self.range(0, self.text.len)?;
 		self.mark(END, self.text.len, "");
+		Result::Ok(())
 	}
 
-	mut method& range(from: usize, to: usize) {
+	mut method& range(from: usize, to: usize) -> Result<(), Diagnostic> {
 		let at = from;
 		while at < to {
 			let byte = self.text[at];
 			if is_space(byte) {
 				at += 1;
 			} else if byte == '/' && at + 1 < to && self.text[at + 1] == '/' {
-				at = self.doc_line(at, to);
+				at = self.doc_line(at, to)?;
 			} else if is_letter(byte) {
 				let end = self.word_end(at, to);
 				self.tokens.push(
@@ -51,31 +53,32 @@ impl Lexer {
 					);
 				} else if end + 1 < to && self.text[end] == '.' && is_digit(self.text[end + 1]) {
 					end = self.word_end(end + 1, to);
-					self.decimal(at, end);
+					self.decimal(at, end)?;
 				} else {
-					self.number(at, end);
+					self.number(at, end)?;
 				}
 				at = end;
 			} else if byte == '"' || byte == '`' {
-				at = self.literal(at, to);
+				at = self.literal(at, to)?;
 			} else if byte == '\'' {
-				at = self.character(at);
+				at = self.character(at)?;
 			} else {
-				at = self.punct(at, to);
+				at = self.punct(at, to)?;
 			}
 		}
+		Result::Ok(())
 	}
 
-	mut method& doc_line(at: usize, to: usize) -> usize {
+	mut method& doc_line(at: usize, to: usize) -> Result<usize, Diagnostic> {
 		if at + 2 >= to || self.text[at + 2] != '/' {
-			self.fail(at, DocComment::NO_COMMENTS);
+			return Result::Err(self.refusal(at, DocComment::NO_COMMENTS));
 		}
 		let before = at;
 		while before > 0 && (self.text[before - 1] == ' ' || self.text[before - 1] == '\t') {
 			before -= 1;
 		}
 		if before > 0 && self.text[before - 1] != '\n' {
-			self.fail(at, DocComment::MISPLACED);
+			return Result::Err(self.refusal(at, DocComment::MISPLACED));
 		}
 		let end = self.line_end(at);
 		let next = end + 1;
@@ -87,7 +90,7 @@ impl Lexer {
 			next: self.tokens.len,
 			spaced: next >= self.text.len || self.text[next] == '\n',
 		});
-		end
+		Result::Ok(end)
 	}
 
 	method& line_end(from: usize) -> usize {
@@ -118,23 +121,25 @@ impl Lexer {
 		at
 	}
 
-	mut method& punct(at: usize, to: usize) -> usize {
+	mut method& punct(at: usize, to: usize) -> Result<usize, Diagnostic> {
 		let second: u8 = if at + 1 < to { self.text[at + 1] } else { 0 };
 		let third: u8 = if at + 2 < to { self.text[at + 2] } else { 0 };
 		let length = punct_length(self.text[at], second, third);
 		if length == 0 {
-			self.fail(
-				at,
-				"unexpected character `{self.text.try_slice(at, at + 1).or_panic()}`".into(),
+			return Result::Err(
+				self.refusal(
+					at,
+					"unexpected character `{self.text.try_slice(at, at + 1).or_panic()}`".into(),
+				)
 			);
 		}
 		self.tokens.push(
 			Token::punct(self.start + at, self.text.try_slice(at, at + length).or_panic())
 		);
-		at + length
+		Result::Ok(at + length)
 	}
 
-	mut method& number(from: usize, to: usize) {
+	mut method& number(from: usize, to: usize) -> Result<(), Diagnostic> {
 		let digits = self.text.try_slice(from, to).or_panic();
 		let radix: u64 = if digits.starts_with("0x") {
 			16
@@ -151,7 +156,7 @@ impl Lexer {
 			}
 			let digit = digit_value(digits[i]);
 			if digit >= radix {
-				self.fail(from, "`{digits}` is not a number".into());
+				return Result::Err(self.refusal(from, "`{digits}` is not a number".into()));
 			}
 			if value is Some {
 				value = (value as Some).checked_mul(Integer128::from(radix));
@@ -165,9 +170,10 @@ impl Lexer {
 		} else {
 			self.tokens.push(Token::huge(self.start + from, digits));
 		}
+		Result::Ok(())
 	}
 
-	mut method& decimal(from: usize, to: usize) {
+	mut method& decimal(from: usize, to: usize) -> Result<(), Diagnostic> {
 		let digits: Integer128 = 0;
 		let count: usize = 0;
 		let places: usize = 0;
@@ -176,9 +182,11 @@ impl Lexer {
 			if byte == '.' {
 				places = to - i - 1;
 			} else if !is_digit(byte) || count == 18 {
-				self.fail(
-					from,
-					"`{self.text.try_slice(from, to).or_panic()}` is not a decimal of at most 18 digits".into(),
+				return Result::Err(
+					self.refusal(
+						from,
+						"`{self.text.try_slice(from, to).or_panic()}` is not a decimal of at most 18 digits".into(),
+					)
 				);
 			} else {
 				digits = digits * Integer128::from(10) + Integer128::from((byte - '0').into_u64());
@@ -186,32 +194,37 @@ impl Lexer {
 			}
 		}
 		if places > 36 {
-			self.fail(
-				from,
-				"`{self.text.try_slice(from, to).or_panic()}` has more than 36 decimal places".into(),
+			return Result::Err(
+				self.refusal(
+					from,
+					"`{self.text.try_slice(from, to).or_panic()}` has more than 36 decimal places".into(),
+				)
 			);
 		}
 		self.tokens.push(Token::decimal(self.start + from, digits, places));
+		Result::Ok(())
 	}
 
-	method& escaped(at: usize) -> u8 {
+	method& escaped(at: usize) -> Result<u8, Diagnostic> {
 		if at >= self.text.len {
-			self.fail(at, "the file ends inside a literal");
+			return Result::Err(self.refusal(at, "the file ends inside a literal"));
 		}
 		if self.text[at] != '\\' {
-			return self.text[at];
+			return Result::Ok(self.text[at]);
 		}
 		if at + 1 >= self.text.len {
-			self.fail(at, "unfinished escape");
+			return Result::Err(self.refusal(at, "unfinished escape"));
 		}
 		let code = ESCAPES.find(self.text[at + 1]);
 		if code is None {
-			self.fail(
-				at,
-				"a `\\` starts an escape, and this is not one of `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\\{` and `\\\}`; a raw string in backticks takes a `\\` as it is",
+			return Result::Err(
+				self.refusal(
+					at,
+					"a `\\` starts an escape, and this is not one of `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\\{` and `\\\}`; a raw string in backticks takes a `\\` as it is",
+				)
 			);
 		}
-		ESCAPED[code as Some]
+		Result::Ok(ESCAPED[code as Some])
 	}
 
 	method& escape_length(at: usize) -> usize {
@@ -220,15 +233,17 @@ impl Lexer {
 
 	/// What a scan for the end of a literal or of a hole found, or the error for the one
 	/// that nothing closes: where it opened and what would close it.
-	method& closed(found: Result<usize, usize>) -> usize {
+	method& closed(found: Result<usize, usize>) -> Result<usize, Diagnostic> {
 		if found is Ok {
-			return found as Ok;
+			return Result::Ok(found as Ok);
 		}
 		let open = found as Err;
 		if self.text[open] == '{' {
-			self.fail(
-				open,
-				"this `\{` opens a hole that no `\}` closes; write `\\\{` for a brace that is text",
+			return Result::Err(
+				self.refusal(
+					open,
+					"this `\{` opens a hole that no `\}` closes; write `\\\{` for a brace that is text",
+				)
 			);
 		}
 		let quote = self.text[open];
@@ -242,19 +257,21 @@ impl Lexer {
 		} else {
 			"; a `\"` inside it is written `\\\"`"
 		};
-		self.fail(
-			open,
-			"nothing closes this {kind}: it opens with {name} and runs until the same comes again{rest}".into(),
-		)
+		return Result::Err(
+			self.refusal(
+				open,
+				"nothing closes this {kind}: it opens with {name} and runs until the same comes again{rest}".into(),
+			)
+		);
 	}
 
 	/// The text of the literal from `open` to `close`. One of three delimiters that a line
 	/// end follows starts on the next line and ends before the line of its closing
 	/// delimiter, which stands alone there behind the margin every line loses.
-	method& block(open: usize, width: usize, close: usize) -> TextBlock {
+	method& block(open: usize, width: usize, close: usize) -> Result<TextBlock, Diagnostic> {
 		let from = open + width + line_end_length(self.text, open + width, close);
 		if width != 3 || from == open + width {
-			return TextBlock { from: open + width, end: close, margin: "" };
+			return Result::Ok(TextBlock { from: open + width, end: close, margin: "" });
 		}
 		let margin = close;
 		while margin > from && (self.text[margin - 1] == ' ' || self.text[margin - 1] == '\t') {
@@ -262,9 +279,11 @@ impl Lexer {
 		}
 		if self.text[margin - 1] != '\n' {
 			let name = delimiter_name(self.text[open], width);
-			self.fail(
-				close,
-				"a literal that starts on the line after {name} ends with {name} on a line of its own, and the tabs before them there come off every line; to end the text here, start it on the opening line".into(),
+			return Result::Err(
+				self.refusal(
+					close,
+					"a literal that starts on the line after {name} ends with {name} on a line of its own, and the tabs before them there come off every line; to end the text here, start it on the opening line".into(),
+				)
 			);
 		}
 		let end = if margin == from {
@@ -274,42 +293,48 @@ impl Lexer {
 		} else {
 			margin - 1
 		};
-		TextBlock { from: from, end: end, margin: self.text.try_slice(margin, close).or_panic() }
+		Result::Ok(TextBlock {
+			from: from,
+			end: end,
+			margin: self.text.try_slice(margin, close).or_panic(),
+		})
 	}
 
 	/// Where the text of the line of `block` that starts at `at` starts: past the margin,
 	/// or at the end of a line that holds nothing.
-	method& line(block: &TextBlock, at: usize) -> usize {
+	method& line(block: &TextBlock, at: usize) -> Result<usize, Diagnostic> {
 		if at >= block.end {
-			return at;
+			return Result::Ok(at);
 		}
 		if self.text.try_slice(at, block.end).or_panic().starts_with(block.margin) {
-			return at + block.margin.len;
+			return Result::Ok(at + block.margin.len);
 		}
 		let blank = at;
 		while blank < block.end && (self.text[blank] == ' ' || self.text[blank] == '\t') {
 			blank += 1;
 		}
 		if blank < block.end && line_end_length(self.text, blank, block.end) == 0 {
-			self.fail(
-				at,
-				"this line starts left of the closing delimiter of its literal, and the tabs before that delimiter come off every line; indent this line as far, or move the closing delimiter left",
+			return Result::Err(
+				self.refusal(
+					at,
+					"this line starts left of the closing delimiter of its literal, and the tabs before that delimiter come off every line; indent this line as far, or move the closing delimiter left",
+				)
 			);
 		}
-		blank
+		Result::Ok(blank)
 	}
 
-	mut method& literal(open: usize, to: usize) -> usize {
+	mut method& literal(open: usize, to: usize) -> Result<usize, Diagnostic> {
 		let raw = self.text[open] == '`';
 		let width = delimiter_width(self.text, open, to);
-		let close = self.closed(literal_close(self.text, open, to));
-		let block = self.block(open, width, close);
+		let close = self.closed(literal_close(self.text, open, to))?;
+		let block = self.block(open, width, close)?;
 		let piece = String::new();
 		let holes = false;
-		let at = self.line(&block, block.from);
+		let at = self.line(&block, block.from)?;
 		while at < block.end {
 			if self.text[at] == '{' && !raw {
-				let end = self.closed(hole_end(self.text, at, block.end));
+				let end = self.closed(hole_end(self.text, at, block.end))?;
 				if !holes {
 					self.mark(FORMAT_OPEN, open, "");
 					holes = true;
@@ -317,14 +342,14 @@ impl Lexer {
 				self.mark(QUOTE, at, piece.leak());
 				piece = String::new();
 				self.mark(HOLE_OPEN, at, "");
-				self.range(at + 1, end);
+				self.range(at + 1, end)?;
 				self.mark(HOLE_CLOSE, end, "");
 				at = end + 1;
 			} else {
-				piece.push(if raw { self.text[at] } else { self.escaped(at) });
+				piece.push(if raw { self.text[at] } else { self.escaped(at)? });
 				at += if raw { 1 } else { self.escape_length(at) };
 				if self.text[at - 1] == '\n' {
-					at = self.line(&block, at);
+					at = self.line(&block, at)?;
 				}
 			}
 		}
@@ -332,17 +357,17 @@ impl Lexer {
 		if holes {
 			self.mark(FORMAT_CLOSE, close + width - 1, "");
 		}
-		close + width
+		Result::Ok(close + width)
 	}
 
-	mut method& character(open: usize) -> usize {
-		let byte = self.escaped(open + 1);
+	mut method& character(open: usize) -> Result<usize, Diagnostic> {
+		let byte = self.escaped(open + 1)?;
 		let close = open + 1 + self.escape_length(open + 1);
 		if close >= self.text.len || self.text[close] != '\'' {
-			self.fail(open, "a character literal holds one byte");
+			return Result::Err(self.refusal(open, "a character literal holds one byte"));
 		}
 		self.tokens.push(Token::numeral(self.start + open, Integer128::from(byte.into_u64())));
-		close + 1
+		Result::Ok(close + 1)
 	}
 }
 

@@ -407,9 +407,10 @@ impl Evaluator {
 	mut method& actual(at: usize) -> Value {
 		if !self.tentative {
 			if self.carrying != 0 {
+				let payload = self.types.show(self.parameter(self.signature(self.carrying), 0));
 				self.fail(
 					at,
-					"the payload of `{self.titled(self.carrying)}`, a `{self.types.show(self.parameter(self.signature(self.carrying), 0))}`, is made at runtime, so a constant cannot hold it".into(),
+					"the payload of `{self.titled(self.carrying)}`, a `{payload}`, is made at runtime, so a constant cannot hold it".into(),
 				);
 			}
 			self.fail(at, "this runs at runtime, so it cannot be used at compile time");
@@ -556,7 +557,7 @@ impl Evaluator {
 			tokens: Vec<Token>::new(),
 			docs: Vec<DocComment>::new(),
 		};
-		lexer.all();
+		self.modules.sources.or_stop<()>(lexer.all());
 		let parser = Parser {
 			sources: &self.modules.sources,
 			tree: &mut self.tree,
@@ -578,7 +579,7 @@ impl Evaluator {
 		};
 		let first = self.tree.nodes.len;
 		let declared = self.tree.declarations.len;
-		let items = parser.file();
+		let items = self.modules.sources.or_stop<usize>(parser.file());
 		desugar(&mut self.tree, declared);
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
 		let scope = self.scopes.open(0, table);
@@ -1868,9 +1869,10 @@ impl Evaluator {
 				&& self.types.all.try_index((trait as Some).id()).or_panic().kind == TypeInfo::TRAIT
 			{
 				if !self.implements(id, (trait as Some).id()) {
+					let because = self.because(id, (trait as Some).id());
 					return self.error(
 						at,
-						"`{self.types.show(id)}` does not implement `{name}`{self.because(id, (trait as Some).id())}".into(),
+						"`{self.types.show(id)}` does not implement `{name}`{because}".into(),
 					);
 				}
 				return Value::Module(self.instance((trait as Some).id(), id));
@@ -1880,10 +1882,8 @@ impl Evaluator {
 			}
 			inner = self.scopes.all.try_index(inner).or_panic().parent;
 		}
-		self.error(
-			at,
-			"`{self.types.show(id)}` has no member `{name}`{self.elsewhere(id, name)}".into(),
-		)
+		let elsewhere = self.elsewhere(id, name);
+		self.error(at, "`{self.types.show(id)}` has no member `{name}`{elsewhere}".into())
 	}
 
 	mut method& rivals(id: usize, name: str) -> String {
@@ -1942,11 +1942,8 @@ impl Evaluator {
 					if listed.len() != 0 {
 						listed.push_str(", ");
 					}
-					listed.push_str(
-						String::from(
-							"`{self.types.show(self.type_at(self.tree.item(group, 0), scope))}`"
-						).as_str()
-					);
+					let shown = self.types.show(self.type_at(self.tree.item(group, 0), scope));
+					listed.push_str(String::from("`{shown}`").as_str());
 				}
 			}
 		}
@@ -2328,9 +2325,11 @@ impl Evaluator {
 			if self.types.all.try_index(wanted).or_panic().kind == TypeInfo::TRAIT
 				&& !self.implements(value as Type, wanted)
 			{
+				let because = self.because(value as Type, wanted);
+				let spelled = self.bound_spelling(bound, scope);
 				self.error(
 					at,
-					"`{name}` has `where {self.bound_spelling(bound, scope)}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`{self.because(value as Type, wanted)}".into(),
+					"`{name}` has `where {spelled}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`{because}".into(),
 				);
 				return;
 			}
@@ -3629,7 +3628,8 @@ impl Evaluator {
 			let why = if value is Type && hole {
 				self.unformatted(value as Type, wanted)
 			} else if value is Type && self.uncovered(value as Type, wanted).len() != 0 {
-				": {self.uncovered(value as Type, wanted)}".into()
+				let uncovered = self.uncovered(value as Type, wanted);
+				": {uncovered}".into()
 			} else if once {
 				"; its body moves a local out of the closure, so it is called once".into()
 			} else if self.cloning(wanted) && self.made_by(value) != "" {
@@ -5119,11 +5119,13 @@ impl Evaluator {
 		if node.kind == UNARY && Unary::of(&node).operator == NOT {
 			let asked = self.tree.nodes.try_index(Unary::of(&node).operand).or_panic();
 			if asked.kind == CALL {
-				return ": `{self.asked_call(Call::of(asked), scope)}` is true".into();
+				let call = self.asked_call(Call::of(asked), scope);
+				return ": `{call}` is true".into();
 			}
 		}
 		if node.kind == CALL {
-			return ": `{self.asked_call(Call::of(&node), scope)}` is false".into();
+			let call = self.asked_call(Call::of(&node), scope);
+			return ": `{call}` is false".into();
 		}
 		if node.kind != BINARY {
 			return "";
@@ -7474,7 +7476,8 @@ impl Evaluator {
 		let header = if claim == 0 {
 			"its `impl`".into()
 		} else {
-			"its `impl {self.types.show(self.type_at(claim, scope))}`".into()
+			let claimed = self.types.show(self.type_at(claim, scope));
+			"its `impl {claimed}`".into()
 		};
 		let reason = String::new();
 		let next: usize = 1;
@@ -8325,9 +8328,10 @@ impl Evaluator {
 			found = function_id(self.sought(of, access.name, scope, at));
 		}
 		if found is None {
+			let elsewhere = self.elsewhere(of, access.name);
 			return self.error(
 				at,
-				"`{self.types.show(of)}` has no method `{access.name}`{self.elsewhere(of, access.name)}".into(),
+				"`{self.types.show(of)}` has no method `{access.name}`{elsewhere}".into(),
 			);
 		}
 		self.pending.push(receiver);
