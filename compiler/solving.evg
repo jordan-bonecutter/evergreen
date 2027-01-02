@@ -57,6 +57,7 @@ type Solving = struct {
 	supposing: bool;
 	answers: HashMap<usize, Span>;
 	callings: Vec<Calling>;
+	texts: HashMap<usize, usize>;
 	lent: Vec<usize>;
 	drafted: Option<Calling>;
 	last: Option<Calling>;
@@ -96,6 +97,7 @@ impl Solving {
 			supposing: false,
 			answers: HashMap<usize, Span>::new(),
 			callings: Vec<Calling>::new(),
+			texts: HashMap<usize, usize>::new(),
 			lent: Vec<usize>::new(),
 			drafted: Option::None(),
 			last: Option::None(),
@@ -1051,6 +1053,9 @@ impl Solving {
 			if active != 0 && (self.stated || typing.part(make, Declaration::PLAIN) != 0) {
 				self.unfolded(typing, active, held, binary.left);
 			}
+			if !self.stated && typing.part(make, Declaration::PLAIN) == 0 {
+				self.asked(typing, subject as Some, make, at);
+			}
 		}
 		if subject is Some
 			&& typing.kind(typing.bare((subject as Some).ty.into_usize())) == TypeInfo::UNION
@@ -1454,6 +1459,7 @@ impl Solving {
 			self.adrift = true;
 		} else if typing.pointee((held as Some).ty.into_usize()) == 0 {
 			typing.renewed(Named::of(&onto).name, Borrow::of(&found).operand);
+			self.turned(typing, Named::of(&onto).name, typing.evaluator.at(node));
 		}
 	}
 
@@ -1550,6 +1556,9 @@ impl Solving {
 		let ty = typing.materialized(value, if own == 0 { Self::raw(expected) } else { own });
 		if value is Function && ty != 0 && !Self::told(typing, function_named(value.id())?) {
 			return Option::Some(Self::unsolved());
+		}
+		if value is List && ty != 0 {
+			self.spelt(typing, ty, typing.evaluator.at(node));
 		}
 		Option::Some(Self::solved(ty))
 	}
@@ -1830,12 +1839,18 @@ impl Solving {
 		let given = if target is None {
 			Self::unsolved()
 		} else if value.kind == BINARY && Binary::of(&value).left == assign.target {
-			self.operated(
+			self.last = Option::None();
+			let made = self.operated(
 				typing,
 				target as Some,
 				Binary::of(&value),
 				typing.evaluator.at(assign.value),
-			)
+			);
+			if made is Some && self.last is Some {
+				self.note(assign.value, self.last as Some);
+			}
+			self.last = Option::None();
+			made
 		} else {
 			self.expr(typing, assign.value, Self::type_of(target))
 		};
@@ -1848,6 +1863,7 @@ impl Solving {
 			self.adrift = true;
 		} else if typing.pointee((target as Some).ty.into_usize()) == 0 {
 			typing.renewed(Named::of(&onto).name, assign.target);
+			self.turned(typing, Named::of(&onto).name, typing.evaluator.at(assign.target));
 		}
 	}
 
@@ -1984,7 +2000,7 @@ impl Solving {
 			signature = typing.tied_to(method.into_usize(), signature, &texts, at);
 		}
 		let given = self.gathered(typing, method, signature, call.arguments, first, at);
-		if !tying && !out_of_sight(typing.evaluator, self.scope, method.into_usize()) {
+		if !out_of_sight(typing.evaluator, self.scope, method.into_usize()) {
 			self.last = self.drafted;
 		}
 		given
@@ -3110,6 +3126,15 @@ impl Solving {
 			self.passed.push(*wants.try_index(i).or_panic());
 			self.passed.push(*given.try_index(i).or_panic());
 		}
+		for i in 0..if plain { count } else { 0 } {
+			self.lent_out(
+				typing,
+				made.into_usize(),
+				signature,
+				first + i,
+				typing.evaluator.binding(arguments, i).value,
+			);
+		}
 		for i in 0..given.len {
 			passed.push(
 				typing.passed_as(given[i], typing.evaluator.parameter(signature, first + i), false)
@@ -3227,6 +3252,71 @@ impl Solving {
 	/// Whether a node of the kind `kind` is one whose own call is recorded for the lowering: a call, an operator, a cast that reads a payload, and an index.
 	fn calls(kind: usize) -> bool {
 		kind == CALL || kind == BINARY || kind == UNARY || kind == CAST || kind == INDEX
+	}
+
+	/// Records the function that makes a `ty` out of text written in the program, for the lowering to call where such text is a `ty`: the `from_string` of the type, or of the one it is made from with `where`.
+	mut method& spelt(typing: &mut Typing, ty: usize, at: usize) {
+		let made = ty;
+		while typing.evaluator.refined(made) != 0 {
+			made = typing.evaluator.refined(made);
+		}
+		let convert = typing.member_fn(made, "from_string", at);
+		if convert != 0 {
+			self.texts.insert(made, convert);
+		}
+	}
+
+	/// Refuses replacing the local `name` inside a loop it was declared before when a type names it: what the type named on one turn is gone on the next.
+	method& turned(typing: &mut Typing, name: str, at: usize) {
+		if self.stated || self.probing || self.loops.len == 0 {
+			return;
+		}
+		let tracked = false;
+		for i in 0..typing.evaluator.heads.len {
+			tracked = tracked || typing.evaluator.heads[i].hash == name.hash();
+		}
+		let rank = self.rank(name);
+		if tracked && rank is Some && (rank as Some) < *self.loops.last() {
+			typing.evaluator.fail(
+				at,
+				"a type names `{name}`, which this replaces on each turn of the loop".into(),
+			);
+		}
+	}
+
+	/// Records the two calls `subject is Name` makes where the variant `make` is told by a number: the call that asks the subject which variant it holds, and the comparison of what that gives with the variant's own number.
+	mut method& asked(typing: &mut Typing, subject: Typed, make: usize, at: usize) {
+		let teller = function_named(typing.part(make, Declaration::TELLER));
+		if teller is None || typing.depends((teller as Some).into_usize()) {
+			return;
+		}
+		let signature = Self::signed(typing, teller as Some);
+		let first = Self::aimed(typing, subject, teller as Some, 0);
+		let given = typing.evaluator.refined(signature.result);
+		let same = self.operator(
+			typing,
+			EQ,
+			if given == 0 { signature.result } else { given },
+			typing.known.word,
+			at,
+		);
+		if first is None || same is None || signature.result == 0 {
+			return;
+		}
+		let node = typing.evaluator.spot;
+		self.note(
+			node,
+			Calling {
+				function: (teller as Some).into_usize(),
+				signature: signature,
+				first: self.lent.len,
+				count: 1,
+				swapped: false,
+				negation: 0,
+			},
+		);
+		self.lent.push((first as Some).into_usize());
+		self.note(node, same as Some);
 	}
 
 	/// Records `calling` as the next call the node `node` makes: the first is the node's own, and a loop's are its test and its step in the order they run.

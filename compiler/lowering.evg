@@ -599,19 +599,20 @@ impl Lowering {
 		declared.len != 0
 	}
 
-	mut method& tested(binary: Binary, at: usize) -> Operand {
+	mut method& tested(node: usize, binary: Binary, at: usize) -> Operand {
 		let subject = self.expr(binary.left, 0);
 		if self.typing.kind(self.typing.bare(subject.ty)) == TypeInfo::UNION {
 			return self.zeroed(subject, self.written_value(binary.right), at);
 		}
 		self.variant_test(
+			node,
 			subject,
 			Named::of(&self.typing.evaluator.tree.expect(binary.right, NAME)).name,
 			at,
 		)
 	}
 
-	mut method& variant_test(subject: Operand, name: str, at: usize) -> Operand {
+	mut method& variant_test(node: usize, subject: Operand, name: str, at: usize) -> Operand {
 		let make = self.typing.tested_variant(subject.ty, name, at);
 		if self.draft.ghost || self.typing.part(make, Declaration::PLAIN) != 0 {
 			let given = Vec<Operand>::new();
@@ -623,14 +624,25 @@ impl Lowering {
 			}
 			return holds;
 		}
-		let teller = self.typing.part(make, Declaration::TELLER);
-		self.aim(teller, subject, 1, 0, at);
-		let told = self.call(teller, 1, at);
 		let number = self.typing.evaluator.eval(
 			self.typing.evaluator.tree.item(self.typing.parts(make), Declaration::NUMBER),
 			self.typing.evaluator.functions.try_index(make).or_panic().scope,
 		);
 		let word = self.typing.known.word;
+		let test = self.solving.answer(node, 0);
+		let same = self.solving.answer(node, 1);
+		if node != 0 && test is Some && same is Some && self.unfolding.len == 0 {
+			let held = self.taken_from(test as Some, subject, at);
+			return self.operated(
+				same as Some,
+				self.field(held, "", false, at),
+				self.materialize(number, word, at),
+				at,
+			);
+		}
+		let teller = self.typing.part(make, Declaration::TELLER);
+		self.aim(teller, subject, 1, 0, at);
+		let told = self.call(teller, 1, at);
 		self.operate(EQ, self.field(told, "", false, at), self.materialize(number, word, at), at)
 	}
 
@@ -5396,7 +5408,13 @@ impl Lowering {
 	}
 
 	mut method& text(bytes: str, ty: usize, at: usize) -> Operand {
-		let convert = self.typing.member_fn(ty, "from_string", at);
+		let told = self.solving.texts.get(&ty);
+		let known = told is Some && !self.draft.ghost && self.unfolding.len == 0;
+		let convert = if known {
+			*(told as Some)
+		} else {
+			self.typing.member_fn(ty, "from_string", at)
+		};
 		if convert == 0 {
 			self.fail(at, "`{self.typing.show(ty)}` cannot be written as a string".into());
 		}
@@ -5415,6 +5433,7 @@ impl Lowering {
 			.try_index(self.typing.evaluator.functions.try_index(convert).or_panic().declaration)
 			.or_panic();
 		self.granted = self.typing.evaluator.tree.count(declaration.requires) == 0;
+		self.read = known;
 		let made = self.call(convert, 2, at);
 		self.granted = false;
 		made
@@ -6989,7 +7008,7 @@ impl Lowering {
 
 	mut method& binary(node: usize, binary: Binary, expected: usize, at: usize) -> Operand {
 		if binary.operator == IS {
-			return self.tested(binary, at);
+			return self.tested(node, binary, at);
 		}
 		if self.draft.ghost {
 			let first = self.typing.leftmost(binary.left);
@@ -10031,30 +10050,6 @@ impl Lowering {
 		let held = self.local(name);
 		if held is Some && self.typing.pointee((held as Some).ty) == 0 {
 			self.typing.renewed(name, node);
-			self.looped(name, at);
-		}
-	}
-
-	mut method& looped(name: str, at: usize) {
-		if self.draft.loops.len == 0 || self.typing.evaluator.heads.len == 0 {
-			return;
-		}
-		let tracked = false;
-		for i in 0..self.typing.evaluator.heads.len {
-			tracked = tracked || self.typing.evaluator.heads[i].hash == name.hash();
-		}
-		let i = self.draft.locals.len;
-		while tracked && i != self.hidden {
-			i -= 1;
-			if self.draft.locals.try_index(i).or_panic().name == name {
-				if i < self.draft.loops.last().locals {
-					self.fail(
-						at,
-						"a type names `{name}`, which this replaces on each turn of the loop".into(),
-					);
-				}
-				return;
-			}
 		}
 	}
 
@@ -10065,6 +10060,15 @@ impl Lowering {
 		}
 		let binary = Binary::of(&value);
 		let operand = self.partner(target.ty, binary.right, binary.operator);
+		let answer = self.solving.answer(assign.value, 0);
+		if answer is Some && !self.draft.ghost && self.unfolding.len == 0 {
+			return self.operated(
+				answer as Some,
+				target,
+				operand,
+				self.typing.evaluator.at(assign.value),
+			);
+		}
 		self.operate(binary.operator, target, operand, self.typing.evaluator.at(assign.value))
 	}
 
@@ -10245,7 +10249,7 @@ impl Lowering {
 		let items = self.settled(iterable, at);
 		let facts = self.enter_loop();
 		let next = self.send(items, "next", at);
-		let more = self.variant_test(next, "Some", at);
+		let more = self.variant_test(0, next, "Some", at);
 		let forms = self.exit_unless(more, at);
 		let item = self.payload(
 			next,
