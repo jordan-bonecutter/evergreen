@@ -14,25 +14,17 @@ const RECEIVE_TIMEOUT = 20;
 const SEND_TIMEOUT = 21;
 const IN_PROGRESS = 115;
 const EXPIRED = 11;
+const PEER_CREDENTIALS = 17;
+const BAD_DESCRIPTOR = 9;
 
 fn socket(family: isize, kind: isize, protocol: isize) -> isize
 	by {trustme}
 	= register_op(system_call(198), operands: [X0, X1, X2], result: X0);
 
-fn connect(socket: isize, address: &array(u8, 16), length: usize) -> isize
-	where length == 16
+fn connect(socket: isize, address: &array(u8, 110), length: usize) -> isize
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(203), operands: [X0, X1, X2], result: X0);
-
-fn accept(socket: isize, address: &mut array(u8, 16), length: &mut u32) -> isize
-	where *length <= 16
-	by {trustme}
-	= register_op(
-		mov_ri(X3, 0) ++ system_call(242),
-		operands: [X0, X1, X2],
-		result: X0,
-		clobbers: [X3],
-	);
 
 fn sendto(
 	socket: isize,
@@ -59,28 +51,28 @@ fn recvfrom(
 	by {trustme}
 	= register_op(system_call(207), operands: [X0, X1, X2, X3, X4, X5], result: X0);
 
-fn sendto_internet(
+fn sendto_address(
 	socket: isize,
 	buffer: &array_head(u8, n: ideal count),
 	count: usize,
 	flags: isize,
-	address: &array(u8, 16),
+	address: &array(u8, 110),
 	length: usize,
 ) -> isize
-	where length == 16
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(206), operands: [X0, X1, X2, X3, X4, X5], result: X0);
 
 /// recvfrom with TRUNCATE (MSG_TRUNC): at most `count` bytes land in `buffer`, the sender's
 /// address in `address`, and the result is the datagram's whole size, which may pass `count`.
-fn recvfrom_internet(
+fn recvfrom_address(
 	socket: isize,
 	buffer: &mut array_head(u8, n: ideal count),
 	count: usize,
-	address: &mut array(u8, 16),
+	address: &mut array(u8, 110),
 	length: &mut u32,
 ) -> isize
-	where *length <= 16
+	where *length <= 110
 	by {trustme}
 	= register_op(
 		mov_ri(X3, TRUNCATE) ++ system_call(207),
@@ -93,8 +85,8 @@ fn shutdown(socket: isize, how: isize) -> isize
 	by {trustme}
 	= register_op(system_call(210), operands: [X0, X1], result: X0);
 
-fn bind(socket: isize, address: &array(u8, 16), length: usize) -> isize
-	where length == 16
+fn bind(socket: isize, address: &array(u8, 110), length: usize) -> isize
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(200), operands: [X0, X1, X2], result: X0);
 
@@ -102,8 +94,8 @@ fn listen(socket: isize, backlog: isize) -> isize
 	by {trustme}
 	= register_op(system_call(201), operands: [X0, X1], result: X0);
 
-fn getsockname(socket: isize, address: &mut array(u8, 16), length: &mut u32) -> isize
-	where *length <= 16
+fn getsockname(socket: isize, address: &mut array(u8, 110), length: &mut u32) -> isize
+	where *length <= 110
 	by {trustme}
 	= register_op(system_call(204), operands: [X0, X1, X2], result: X0);
 
@@ -119,7 +111,7 @@ fn set_timeout(
 	value: &array(i64, 2),
 	length: usize,
 ) -> isize
-	where length == 16
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(208), operands: [X0, X1, X2, X3, X4], result: X0);
 
@@ -136,13 +128,24 @@ fn getsockopt(
 
 const LOCAL = 1;
 
-fn connect_local(socket: isize, address: &array(u8, 110), length: usize) -> isize
-	where length == 110
-	by {trustme}
-	= register_op(system_call(203), operands: [X0, X1, X2], result: X0);
-
 fn recvmsg(socket: isize, message: &mut MessageHeader, flags: isize) -> isize
 	= register_op(system_call(212), operands: [X0, X1, X2], result: X0);
 
 fn sendmsg(socket: isize, message: &MessageHeader, flags: isize) -> isize
 	= register_op(system_call(211), operands: [X0, X1, X2], result: X0);
+
+fn socketpair(family: isize, kind: isize, protocol: isize, pair: &mut array(i32, 2)) -> isize
+	by {trustme}
+	= register_op(system_call(199), operands: [X0, X1, X2, X3], result: X0);
+
+/// getsockopt for an option whose value is three 32-bit numbers, as the peer's credentials are.
+fn get_triple(
+	socket: isize,
+	level: isize,
+	option: isize,
+	value: &mut array(u32, 3),
+	length: &mut u32,
+) -> isize
+	where *length == 12
+	by {trustme}
+	= register_op(system_call(209), operands: [X0, X1, X2, X3, X4], result: X0);

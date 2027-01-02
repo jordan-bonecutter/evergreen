@@ -1,48 +1,36 @@
 use std::{
-	ops::close::abandon,
 	async::context::Context,
 	epoll::{stream::Stream, watched::Watched},
 	io::io_error::IoError,
-	net::{socket::{Socket, decode}, socket_addr_v4::SocketAddrV4},
+	net::{address::Address, socket::{Socket, accept_on}, socket_addr_v4::SocketAddrV4},
 	result::Result,
 };
-use platform::epoll::{NON_BLOCKING, accept4};
+use platform::epoll::NON_BLOCKING;
 
-type Listener = struct {
+/// A listening socket on the epoll reactor, of any family: `Listener` alone listens on an IPv4
+/// address, `Listener<UnixAddr>` on a Unix one.
+type Listener<A: Address = SocketAddrV4> = struct {
 	watched: Watched;
 };
 
-impl Listener {
-	fn bind(address: SocketAddrV4) -> Result<Listener, IoError> {
-		let socket = Socket::stream()?;
+impl<A> Listener<A> {
+	fn bind(address: A) -> Result<Listener<A>, IoError> {
+		let socket = Socket::stream<A>()?;
 		let failed = socket.listen(address);
-		if failed is Some {
-			abandon(socket);
-			return Result::Err(failed as Some);
-		}
-		Watched::new(socket).map(fn(watched: Watched) -> Listener { Self { watched: watched } })
+		Result::Ok(Self { watched: Watched::new(socket.kept_unless(failed)?)? })
 	}
 
-	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		self.watched.socket.local_addr()
+	method& local_addr() -> Result<A, IoError> {
+		self.watched.socket.local_addr<A>()
 	}
 
-	mut method& accept(context: &mut Context) -> Option<Result<Stream, IoError>> {
-		let bytes: array(u8, 16) = [0; 16];
-		let length: u32 = 16;
-		let descriptor = accept4(
-			self.watched.socket.descriptor,
-			&mut bytes,
-			&mut length,
-			NON_BLOCKING,
-		);
-		let accepted = if descriptor >= 0 {
-			Result<Stream, IoError>::Ok(
-				Stream::new(Socket { descriptor: descriptor }, decode(&bytes))
-			)
-		} else {
-			Result::Err(IoError::of(descriptor))
-		};
+	mut method& accept(context: &mut Context) -> Option<Result<Stream<A>, IoError>> {
+		let accepted = accept_on<A>(self.watched.socket.descriptor, NON_BLOCKING).map(fn(
+			accepted: (Socket, A)
+		) -> Stream<A> {
+			let (socket, peer) = accepted;
+			Stream<A>::new(socket, peer)
+		});
 		self.watched.settle(context, accepted)
 	}
 }

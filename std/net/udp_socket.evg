@@ -1,5 +1,4 @@
 use std::{
-	ops::close::abandon,
 	io::io_error::IoError,
 	net::{received::Received, socket::Socket, socket_addr_v4::SocketAddrV4, tcp_stream::expired},
 	result::Result,
@@ -15,17 +14,13 @@ type UdpSocket = struct {
 
 impl UdpSocket {
 	fn bind(address: SocketAddrV4) -> Result<UdpSocket, IoError> {
-		let socket = Socket::datagram()?;
+		let socket = Socket::datagram<SocketAddrV4>()?;
 		let failed = socket.bind(address);
-		if failed is Some {
-			abandon(socket);
-			return Result::Err(failed as Some);
-		}
-		Result::Ok(Self { socket: socket })
+		Result::Ok(Self { socket: socket.kept_unless(failed)? })
 	}
 
 	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		self.socket.local_addr()
+		self.socket.local_addr<SocketAddrV4>()
 	}
 
 	method& connect(peer: SocketAddrV4) -> Option<IoError> {
@@ -44,7 +39,7 @@ impl UdpSocket {
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
 	) -> Result<Received, IoError> {
-		expired<Received>(self.socket.receive_from(into, room))
+		expired<Received>(self.socket.receive_from<SocketAddrV4>(into, room))
 	}
 
 	method& send(bytes: str) -> Result<usize, IoError> {

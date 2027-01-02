@@ -1,7 +1,7 @@
 use platform::system::close;
 use std::{
 	io::io_error::IoError,
-	net::{received::Received, socket::*, socket_addr_v4::SocketAddrV4},
+	net::{address::Address, credentials::Credentials, received::Received, socket::*},
 	result::Result,
 };
 
@@ -19,12 +19,16 @@ impl Descriptor {
 		Self { descriptor: socket.released() }
 	}
 
-	method& connect(address: SocketAddrV4) -> Option<IoError> {
-		connect_on(self.descriptor, address)
+	method& connect<A: Address>(address: A) -> Option<IoError> {
+		connect_on(self.descriptor, &address)
 	}
 
-	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		local_addr_on(self.descriptor)
+	method& local_addr<A: Address>() -> Result<A, IoError> {
+		local_addr_on<A>(self.descriptor)
+	}
+
+	method& peer_credentials() -> Result<Credentials, IoError> {
+		peer_credentials_on(self.descriptor)
 	}
 
 	method& receive(
@@ -38,15 +42,15 @@ impl Descriptor {
 		send_on(self.descriptor, bytes)
 	}
 
-	method& receive_from(
+	method& receive_from<A: Address>(
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
-	) -> Result<Received, IoError> {
-		receive_from_on(self.descriptor, into, room)
+	) -> Result<Received<A>, IoError> {
+		receive_from_on<A>(self.descriptor, into, room)
 	}
 
-	method& send_to(bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
-		send_to_on(self.descriptor, bytes, to)
+	method& send_to<A: Address>(bytes: str, to: A) -> Result<usize, IoError> {
+		send_to_on(self.descriptor, bytes, &to)
 	}
 
 	method& stop_writing() -> Option<IoError> {

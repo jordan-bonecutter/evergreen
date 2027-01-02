@@ -14,24 +14,32 @@ source "$root/tests/shared/freestanding.sh"
 "$compiler" "$here/udp.evg" --check -o "$out/udp"
 "$compiler" "$here/udp.evg" --platform android/x86_64 --check -o "$out/udp.android"
 "$compiler" "$here/udp.evg" --machine aarch64 --platform android/aarch64 --check -o "$out/udp.arm"
+"$compiler" "$here/unix.evg" --check -o "$out/unix"
+"$compiler" "$here/unix.evg" --platform android/x86_64 --check -o "$out/unix.android"
+"$compiler" "$here/unix.evg" --machine aarch64 --platform android/aarch64 --check -o "$out/unix.arm"
 "$compiler" "$here/lookup.evg" --machine x86_64/shared --platform android/x86_64/shared --check -o "$out/liblookup.android.so"
 "$compiler" "$here/lookup.evg" --machine aarch64/shared --platform android/aarch64/shared --check -o "$out/liblookup.arm64.so"
 fresh() {
+	local expected=$1
+	shift
 	rm -rf "$out/work"
 	mkdir "$out/work"
-	(cd "$out/work" && "$@") | cmp - "$here/net.out"
+	(cd "$out/work" && "$@") | cmp - "$here/$expected"
 }
-fresh "$out/net"
-fresh "$out/net.android"
+fresh net.out "$out/net"
+fresh net.out "$out/net.android"
+fresh unix.out "$out/unix"
+fresh unix.out "$out/unix.android"
 "$out/udp" | cmp - "$here/udp.out"
 "$out/udp.android" | cmp - "$here/udp.out"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 if [ -n "$arm" ]; then
-	fresh "$arm" "$out/net.arm"
+	fresh net.out "$arm" "$out/net.arm"
+	fresh unix.out "$arm" "$out/unix.arm"
 	"$arm" "$out/udp.arm" | cmp - "$here/udp.out"
-	echo "net ok: files, timeouts, headers and UDP on x86_64 and aarch64"
+	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64 and aarch64"
 else
-	echo "net ok: files, timeouts, headers and UDP on x86_64; aarch64 compiles, not run: no qemu-aarch64"
+	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64; aarch64 compiles, not run: no qemu-aarch64"
 fi
 if command -v readelf > /dev/null; then
 	for object in "$out/liblookup.android.so" "$out/liblookup.arm64.so"; do

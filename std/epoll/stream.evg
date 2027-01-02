@@ -1,41 +1,61 @@
 use platform::{
 	epoll::{NON_BLOCKING, NO_DELAY, SET_STATUS, TCP_LEVEL, fcntl},
-	sockets::{setsockopt, IN_PROGRESS},
+	sockets::{setsockopt, INTERNET, IN_PROGRESS},
 };
 use std::{
 	async::context::Context,
 	io::{buf_reader::BufReader, io_error::IoError, read::Read, write::Write},
 	epoll::watched::Watched,
-	net::{socket::Socket, socket_addr_v4::SocketAddrV4},
+	net::{
+		address::Address,
+		credentials::Credentials,
+		socket::{Socket, connect_on},
+		socket_addr_v4::SocketAddrV4,
+		unix_addr::UnixAddr,
+	},
 	result::Result,
 };
 
-type Stream = struct {
+/// A connected socket on the epoll reactor, of any family: `Stream` alone is TCP over IPv4,
+/// `Stream<UnixAddr>` a Unix stream. A read or write the kernel would block on is an `Err` whose
+/// `would_block()` is true, never a wait; the end of the peer's bytes is a read of `Ok(0)`.
+type Stream<A: Address = SocketAddrV4> = struct {
 	watched: Watched;
-	peer: SocketAddrV4;
+	peer: A;
 };
 
-impl Stream {
-	fn new(socket: Socket, peer: SocketAddrV4) -> Self {
-		let on: i32 = 1;
-		setsockopt(socket.descriptor, TCP_LEVEL, NO_DELAY, &on, 4);
+impl<A> Stream<A> {
+	/// Takes a socket that is already non-blocking. A TCP one sends each write at once.
+	fn new(socket: Socket, peer: A) -> Self {
+		if A::family() == INTERNET {
+			let on: i32 = 1;
+			setsockopt(socket.descriptor, TCP_LEVEL, NO_DELAY, &on, 4);
+		}
 		Self { watched: Watched::of(socket), peer: peer }
 	}
 
-	fn connect(address: SocketAddrV4) -> Result<Stream, IoError> {
-		let made = Socket::stream()?;
-		let stream = Self::new(made, address);
-		let failed = IoError::check(
-			fcntl(stream.watched.socket.descriptor, SET_STATUS, NON_BLOCKING)
-		);
-		if failed is Some {
-			return Result::Err(failed as Some);
-		}
-		failed = stream.watched.socket.connect(address);
-		if failed is Some && (failed as Some).code != IN_PROGRESS {
-			return Result::Err(failed as Some);
-		}
-		Result::Ok(stream)
+	/// Starts connecting and does not wait: a TCP refusal shows at the first write. A Unix
+	/// socket connects or is refused here, and a listener whose backlog is full is an `Err` whose
+	/// `would_block()` is true, with nothing started.
+	fn connect(address: A) -> Result<Stream<A>, IoError> {
+		let socket = Socket::stream<A>()?;
+		let failed = IoError::check(fcntl(socket.descriptor, SET_STATUS, NON_BLOCKING));
+		let socket = socket.kept_unless(failed)?;
+		let started = connect_on(socket.descriptor, &address);
+		let refused = if started is Some && (started as Some).code == IN_PROGRESS {
+			Option<IoError>::None()
+		} else {
+			started
+		};
+		Result::Ok(Self::new(socket.kept_unless(refused)?, address))
+	}
+
+	mut method& receive(
+		context: &mut Context,
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Option<Result<usize, IoError>> {
+		self.watched.receive(context, into, room)
 	}
 
 	mut method& send(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>> {
@@ -47,7 +67,15 @@ impl Stream {
 	}
 }
 
-impl Read for Stream {
+impl Stream<UnixAddr> {
+	/// The process, user and group at the other end, as the kernel recorded them when the two
+	/// were joined.
+	method& peer_credentials() -> Result<Credentials, IoError> {
+		self.watched.socket.peer_credentials()
+	}
+}
+
+impl<A> Read for Stream<A> {
 	mut method& read(
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
@@ -56,14 +84,14 @@ impl Read for Stream {
 	}
 }
 
-impl Write for Stream {
+impl<A> Write for Stream<A> {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		self.watched.socket.send(bytes)
 	}
 }
 
-fn poll_fill(
-	reader: &mut BufReader<Stream>,
+fn poll_fill<A: Address>(
+	reader: &mut BufReader<Stream<A>>,
 	context: &mut Context,
 ) -> Option<Result<usize, IoError>> {
 	let filled = reader.fill();

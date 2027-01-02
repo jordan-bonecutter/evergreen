@@ -1,0 +1,23 @@
+const ADDRESS_ROOM = 110;
+
+/// A socket address as the kernel reads and writes it: the family's number in the first two
+/// bytes, then what that family keeps, `length` bytes in all. The largest one, a Unix path, fills
+/// the room.
+type RawAddress = struct {
+	bytes: array(u8, 110);
+	length: u32;
+} where {
+	fact fits = self.length <= ADDRESS_ROOM;
+};
+
+impl RawAddress {
+	/// What the kernel wrote into `bytes`, where it reported `length` bytes: a report past the
+	/// room means it cut the address to fit.
+	fn written(bytes: array(u8, 110), length: u32) -> Self {
+		Self { bytes: bytes, length: length.min(ADDRESS_ROOM) }
+	}
+
+	method& family() -> isize {
+		self.bytes[0].into_isize() | self.bytes[1].into_isize() << 8
+	}
+}

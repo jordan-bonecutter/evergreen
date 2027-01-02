@@ -1,4 +1,8 @@
-use std::{audio::{Channels, Rate, pulse::command::Command}, io::io_error::IoError};
+use std::{
+	audio::{Channels, Rate, pulse::command::Command},
+	io::io_error::IoError,
+	net::unix_addr_error::UnixAddrError,
+};
 
 /// What the server's error codes 1 to 26 mean, from PulseAudio's `pa_error_code`.
 const MEANINGS: array(str, 26) = [
@@ -35,6 +39,7 @@ const MEANINGS: array(str, 26) = [
 /// the stream's.
 type PulseError = pattern {
 	NoServer,
+	BadPath((String, UnixAddrError)),
 	Connect((String, IoError)),
 	Send(IoError),
 	Receive(IoError),
@@ -58,6 +63,9 @@ impl Format for PulseError {
 		match self {
 			NoServer => to.push_str(
 				"XDG_RUNTIME_DIR is not set, so there is no sound server to find: name its socket with `.socket(path)`"
+			),
+			BadPath(tried) => to.push_str(
+				String::from("the sound server's socket cannot be at {tried.0}: {tried.1}").as_str()
 			),
 			Connect(tried) => to.push_str(
 				String::from("{tried.0}: {tried.1} (is PulseAudio or PipeWire running?)").as_str()

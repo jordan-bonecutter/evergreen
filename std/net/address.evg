@@ -1,0 +1,39 @@
+use platform::sockets::INTERNET;
+use std::net::{ipv4::Ipv4, raw_address::RawAddress, socket_addr_v4::SocketAddrV4};
+
+/// A family of socket addresses: its number, and how one of its addresses is laid out for the
+/// kernel. A `Socket` binds, connects and names its peers by any type that implements it.
+trait Address: Copy {
+	fn family() -> isize;
+
+	method& encode() -> RawAddress;
+
+	/// The address the kernel wrote. One of another family, or cut short, reads as that family's
+	/// empty address rather than as an error: the kernel writes only the family it was asked for.
+	fn decode(raw: &RawAddress) -> Self;
+}
+
+impl Address for SocketAddrV4 {
+	fn family() -> isize {
+		INTERNET
+	}
+
+	method& encode() -> RawAddress {
+		let bytes: array(u8, 110) = [0; 110];
+		let ip = self.ip.octets;
+		bytes[0] = INTERNET;
+		bytes[2] = (self.port >> 8).into_u8_trunc();
+		bytes[3] = self.port.into_u8_trunc();
+		bytes[4] = ip[0];
+		bytes[5] = ip[1];
+		bytes[6] = ip[2];
+		bytes[7] = ip[3];
+		RawAddress { bytes: bytes, length: 16 }
+	}
+
+	fn decode(raw: &RawAddress) -> Self {
+		let bytes = raw.bytes;
+		let port = ((bytes[2].into_u16()) << 8) | bytes[3].into_u16();
+		Self { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
+	}
+}

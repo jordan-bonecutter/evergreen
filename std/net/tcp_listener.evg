@@ -1,5 +1,4 @@
 use std::{
-	ops::close::abandon,
 	io::io_error::IoError,
 	net::{socket::Socket, socket_addr_v4::SocketAddrV4, tcp_stream::TcpStream},
 	result::Result,
@@ -11,22 +10,17 @@ type TcpListener = struct {
 
 impl TcpListener {
 	fn bind(address: SocketAddrV4) -> Result<TcpListener, IoError> {
-		let socket = Socket::stream()?;
+		let socket = Socket::stream<SocketAddrV4>()?;
 		let failed = socket.listen(address);
-		if failed is Some {
-			abandon(socket);
-			return Result::Err(failed as Some);
-		}
-		Result::Ok(Self { socket: socket })
+		Result::Ok(Self { socket: socket.kept_unless(failed)? })
 	}
 
 	method& accept() -> Result<TcpStream, IoError> {
-		let peer = SocketAddrV4::loopback(0);
-		let socket = self.socket.accept(&mut peer)?;
+		let (socket, peer) = self.socket.accept<SocketAddrV4>()?;
 		Result::Ok(TcpStream { socket: socket, peer: peer })
 	}
 
 	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		self.socket.local_addr()
+		self.socket.local_addr<SocketAddrV4>()
 	}
 }

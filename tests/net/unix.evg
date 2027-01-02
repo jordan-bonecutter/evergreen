@@ -1,0 +1,385 @@
+use std::{
+	async::{either::Either, future::Future, repeat::repeat, step::Step},
+	epoll::{
+		accept::accept, driven::Driven, fill::fill, listener::Listener, stream::Stream,
+		write_all::write_all,
+	},
+	fs::remove,
+	io::{buf_reader::BufReader, io_error::IoError, read::Read, write::Write},
+	net::{
+		unix_addr::UnixAddr, unix_addr_error::UnixAddrError, unix_datagram::UnixDatagram,
+		unix_listener::UnixListener, unix_stream::UnixStream,
+	},
+	random::fill_random,
+	time::{duration::Nanoseconds, instant::Instant},
+};
+
+const PATIENCE: i64 = 200000000;
+const CLIENTS = 3;
+const BUFFER = 256;
+
+fn refused(what: str, made: Result<UnixAddr, UnixAddrError>) {
+	match made {
+		Ok(address) => print("{what} is an address: {address}\n"),
+		Err(error) => print("{what} is refused: {error}\n"),
+	}
+}
+
+fn long(count: usize) -> String {
+	let text = String::new();
+	for at in 0..count {
+		text.push('p');
+	}
+	text
+}
+
+fn addresses() {
+	let path = UnixAddr::path("/run/some.sock").expect("a path is an address");
+	let name = UnixAddr::abstract_name("some.name").expect("a name is an address");
+	print(
+		"a path prints as {path}, an abstract name as {name}, no address as {UnixAddr::unnamed()}\n"
+	);
+	print(
+		"the path reads back {path.as_path().or("")}, as a name {path.as_abstract_name() is Some}; the name reads back {name.as_abstract_name().or("")}, as a path {name.as_path() is Some}\n"
+	);
+	print(
+		"equal to itself {path == path}, to the name {path == name}, unnamed {path.is_unnamed()} {UnixAddr::unnamed().is_unnamed()}\n"
+	);
+	refused("a path of 107 bytes", UnixAddr::path(long(107).as_str()).map(hidden));
+	refused("a path of 108 bytes", UnixAddr::path(long(108).as_str()));
+	refused("a name of 108 bytes", UnixAddr::abstract_name(long(108).as_str()));
+	refused("an empty path", UnixAddr::path(""));
+	refused("a path holding a zero byte", UnixAddr::path("a\0b"));
+	refused("an empty name", UnixAddr::abstract_name(""));
+}
+
+fn hidden(address: UnixAddr) -> UnixAddr {
+	UnixAddr::path("(107 bytes)").expect("a short path is an address")
+}
+
+fn heard(stream: &mut UnixStream) -> String {
+	let room: array(u8, 256) = [0; 256];
+	let count = stream.read(&mut room[0..BUFFER], BUFFER).or(0).min(BUFFER);
+	"{str { data: &room[0..count], len: count }}".into()
+}
+
+fn binds(address: UnixAddr) -> bool {
+	match UnixListener::bind(address) {
+		Ok(listener) => {
+			listener.close().expect("a second listener closes");
+			true
+		}
+		Err(error) => false,
+	}
+}
+
+fn paths() {
+	let address = UnixAddr::path("listening.sock").expect("a path is an address");
+	let listener = UnixListener::bind(address).expect("a listener binds to a path");
+	print("bound to {listener.local_addr().expect("a bound listener has an address")}\n");
+	print("a second listener at the path is refused {!binds(address)}\n");
+	let client = UnixStream::connect(address).expect("a client connects to the path");
+	let served = listener.accept().expect("the client is accepted");
+	print(
+		"the client's peer is {client.peer}, the server's is {served.peer}, the client is bound to {client.local_addr().expect("a stream has an address")}\n"
+	);
+	let here = client.peer_credentials().expect("the client reads who serves it");
+	let there = served.peer_credentials().expect("the server reads who connected");
+	print(
+		"both ends are this process {here.process == there.process && here.process != 0}, user {here.user == there.user}, group {here.group == there.group}\n"
+	);
+	print("the client wrote {client.write("over a path").or(0)} bytes, ");
+	print("the server read `{heard(&mut served)}`\n");
+	print("the server wrote {served.write("and back").or(0)} bytes, ");
+	print("the client read `{heard(&mut client)}`\n");
+	print("the client stops writing {client.stop_writing() is None}, ");
+	let room: array(u8, 16) = [0; 16];
+	print("and the server reads the end as {served.read(&mut room[0..16], 16).or(99)} bytes\n");
+	print(
+		"timeout set {client.set_read_timeout(Option<Nanoseconds>::Some(Nanoseconds { count: PATIENCE })) is None}, "
+	);
+	let since = Instant::now();
+	let silent = client.read(&mut room[0..16], 16);
+	print(
+		"a read from a silent peer times out {silent is Err && (silent as Err).timed_out() && since.elapsed().count >= PATIENCE * 3 / 4}\n"
+	);
+	served.close().expect("the accepted stream closes");
+	let broken = client.write("to nobody");
+	print(
+		"a write to a closed peer is an error {broken is Err}, not a timeout {!(broken is Err && (broken as Err).timed_out())}, and the process lives\n"
+	);
+	client.close().expect("the client closes");
+	listener.close().expect("the listener closes");
+	let late = UnixStream::connect(address);
+	match late {
+		Ok(stream) => {
+			print("a path nobody listens at CONNECTED\n");
+			stream.close().expect("a stream that should not be closes");
+		}
+		Err(error) => print(
+			"the path outlives its listener, and a connect to it is refused {!error.not_found()}\n"
+		),
+	}
+	print("the path is removed {remove("listening.sock") is Ok}, ");
+	match UnixStream::connect(address) {
+		Ok(stream) => {
+			print("and a missing path CONNECTED\n");
+			stream.close().expect("a stream that should not be closes");
+		}
+		Err(error) => print("and a connect to it is not found {error.not_found()}\n"),
+	}
+}
+
+fn unique(what: str) -> String {
+	let bytes: array(u8, 8) = [0; 8];
+	if !fill_random(&mut bytes[0..8], 8) {
+		panic("no random bytes for a socket name");
+	}
+	"evergreen.{what}.{u64::read_le(&bytes[0..8])}".into()
+}
+
+fn reaches(what: str, address: UnixAddr) {
+	match UnixStream::connect(address) {
+		Ok(stream) => {
+			print("{what} reaches the listener\n");
+			stream.close().expect("a connected client closes");
+		}
+		Err(error) => print("{what} is refused\n"),
+	}
+}
+
+fn names() {
+	let text = unique("name");
+	let name = UnixAddr::abstract_name(text.as_str()).expect("a name is an address");
+	let listener = UnixListener::bind(name).expect("a listener binds to an abstract name");
+	print(
+		"bound to the name {listener.local_addr().expect("a bound listener has an address") == name}\n"
+	);
+	reaches("a client naming the same bytes", name);
+	listener
+		.accept()
+		.expect("the client that reached it is accepted")
+		.close()
+		.expect("its stream closes");
+	let longer: String = "{text}\0".into();
+	reaches(
+		"a client naming one zero byte more",
+		UnixAddr::abstract_name(longer.as_str()).expect("a name is an address"),
+	);
+	reaches(
+		"a client naming one byte less",
+		UnixAddr::abstract_name(text.as_str().try_slice(0, text.len() - 1).or("")).expect(
+			"a name is an address"
+		),
+	);
+	let waiting = Vec<UnixStream>::new();
+	for at in 0..CLIENTS {
+		let client = UnixStream::connect(name).expect("a client connects while others wait");
+		client.write(String::from("client {at}").as_str());
+		waiting.push(client);
+	}
+	let served = Vec<UnixStream>::new();
+	for at in 0..CLIENTS {
+		served.push(listener.accept().expect("a waiting client is accepted"));
+	}
+	print("{served.len} clients are connected at once:");
+	for at in 0..served.len {
+		print(" `{heard(&mut served[at])}`");
+	}
+	print("\n");
+	served.close().expect("the accepted streams close");
+	waiting.close().expect("the clients close");
+	listener.close().expect("the named listener closes");
+	reaches("a client after the listener closed, the name gone with it,", name);
+	let (left, right) = UnixStream::pair().expect("a pair of streams");
+	print("a pair: one wrote {left.write("paired").or(0)} bytes, ");
+	print(
+		"the other read `{heard(&mut right)}`, bound to {right.local_addr().expect("a stream has an address")}\n"
+	);
+	left.close().expect("one of the pair closes");
+	right.close().expect("the other of the pair closes");
+}
+
+fn datagrams() {
+	let left_at = UnixAddr::path("left.sock").expect("a path is an address");
+	let right_at = UnixAddr::abstract_name(unique("datagram").as_str()).expect(
+		"a name is an address"
+	);
+	let left = UnixDatagram::bind(left_at).expect("a datagram socket binds to a path");
+	let right = UnixDatagram::bind(right_at).expect("a datagram socket binds to a name");
+	let room: array(u8, 16) = [0; 16];
+	print("sent {left.send_to("ping", right_at).or(0)} bytes\n");
+	let got = right.receive_from(&mut room[0..16], 16).expect("ping arrives");
+	print("received {got.length} of {got.whole} bytes from {got.from}\n");
+	print("connected {right.connect(got.from) is None}, sent {right.send("pong").or(0)} bytes\n");
+	got = left.receive_from(&mut room[0..16], 16).expect("pong arrives");
+	print("the reply came from the named socket {got.from == right_at}\n");
+	print("sent {left.send_to(long(100).as_str(), right_at).or(0)} bytes\n");
+	got = right.receive_from(&mut room[0..16], 16).expect("the long datagram arrives");
+	print("kept {got.length} of {got.whole} bytes, truncated {got.truncated()}\n");
+	let nowhere = UnixDatagram::unbound().expect("a datagram socket bound nowhere");
+	print("a socket bound nowhere sent {nowhere.send_to("anonymous", left_at).or(0)} bytes\n");
+	got = left.receive_from(&mut room[0..16], 16).expect("the anonymous datagram arrives");
+	print("received {got.length} bytes from {got.from}\n");
+	print(
+		"timeout set {left.set_read_timeout(Option<Nanoseconds>::Some(Nanoseconds { count: PATIENCE })) is None}, "
+	);
+	let since = Instant::now();
+	let silent = left.receive_from(&mut room[0..16], 16);
+	print(
+		"a receive with no sender times out {silent is Err && (silent as Err).timed_out() && since.elapsed().count >= PATIENCE * 3 / 4}\n"
+	);
+	nowhere.close().expect("the socket bound nowhere closes");
+	left.close().expect("the left socket closes");
+	right.close().expect("the right socket closes");
+	print("the path is removed {remove("left.sock") is Ok}\n");
+	let (one, other) = UnixDatagram::pair().expect("a pair of datagram sockets");
+	print(
+		"a pair: one sent {one.send("paired").or(0)} bytes, the other received {other.receive(&mut room[0..16], 16).or(0)}\n"
+	);
+	one.close().expect("one of the pair closes");
+	other.close().expect("the other of the pair closes");
+}
+
+fn told(what: str, done: Result<usize, IoError>) {
+	match done {
+		Ok(count) => print("{what} gives {count} bytes\n"),
+		Err(error) => print("{what} is an error, would block {error.would_block()}\n"),
+	}
+}
+
+fn waiting() {
+	let name = UnixAddr::abstract_name(unique("waiting").as_str()).expect("a name is an address");
+	let listener = UnixListener::bind(name).expect("a listener binds to an abstract name");
+	let stream = Stream<UnixAddr>::connect(name).expect("a connect that does not wait");
+	let served = listener.accept().expect("the client is accepted");
+	let room: array(u8, 16) = [0; 16];
+	let here = stream.peer_credentials().expect("the client reads who serves it");
+	let there = served.peer_credentials().expect("the server reads who connected");
+	print(
+		"a stream that does not wait knows its peer is this process {here.process == there.process}\n"
+	);
+	told("a read with nothing sent", stream.read(&mut room[0..16], 16));
+	served.write("here");
+	told("a read after the peer wrote", stream.read(&mut room[0..16], 16));
+	let chunk = long(65536);
+	let sent = Result<usize, IoError>::Ok(0);
+	let rounds: usize = 0;
+	while sent is Ok && rounds < 4096 {
+		sent = stream.write(chunk.as_str());
+		rounds += 1;
+	}
+	told("a write to a peer that never reads", sent);
+	served.close().expect("the accepted stream closes");
+	told("a write after the peer closed", stream.write("to nobody"));
+	listener.close().expect("the listener closes");
+	let quiet = UnixListener::bind(name).expect("the name binds again");
+	let other = Stream<UnixAddr>::connect(name).expect("a second connect that does not wait");
+	let served = quiet.accept().expect("the second client is accepted");
+	served.close().expect("the second accepted stream closes");
+	told("a read after the peer closed", other.read(&mut room[0..16], 16));
+	quiet.close().expect("the second listener closes");
+	match Stream<UnixAddr>::connect(name) {
+		Ok(stream) => print("a connect to a name nobody holds CONNECTED\n"),
+		Err(error) => print(
+			"a connect to a name nobody holds is refused at once, would block {error.would_block()}\n"
+		),
+	}
+}
+
+fn serving(state: (Listener<UnixAddr>, usize)) -> impl Future {
+	let (listener, served) = state;
+	accept(listener).then(fn(
+		accepted: (Listener<UnixAddr>, Result<Stream<UnixAddr>, IoError>)
+	) -> infer {
+		let (listener, stream) = accepted;
+		let reader = BufReader<Stream<UnixAddr>>::new(
+			stream.expect("a client is accepted"),
+			BUFFER,
+		);
+		fill(reader).then(fn(
+			filled: (BufReader<Stream<UnixAddr>>, Result<usize, IoError>)
+		) -> infer {
+			let (reader, count) = filled;
+			let answer: String = "hello, {reader.buffered()}".into();
+			write_all(reader, answer).map(fn(
+				written: (BufReader<Stream<UnixAddr>>, Option<IoError>)
+			) -> infer {
+				if served + 1 < CLIENTS {
+					return Step<(Listener<UnixAddr>, usize), usize>::Again((listener, served + 1));
+				}
+				Step<(Listener<UnixAddr>, usize), usize>::Done(served + 1)
+			})
+		})
+	})
+}
+
+fn served(listener: Listener<UnixAddr>) -> impl Future {
+	let none: usize = 0;
+	repeat((listener, none), serving)
+}
+
+fn asking(stream: Stream<UnixAddr>) -> impl Future {
+	let reader = BufReader<Stream<UnixAddr>>::new(stream, BUFFER);
+	write_all(reader, "a client".into()).then(fn(
+		written: (BufReader<Stream<UnixAddr>>, Option<IoError>)
+	) -> infer {
+		let (reader, failed) = written;
+		fill(reader).map(fn(
+			filled: (BufReader<Stream<UnixAddr>>, Result<usize, IoError>)
+		) -> infer {
+			let (reader, count) = filled;
+			let answer: String = "{reader.buffered()}".into();
+			answer
+		})
+	})
+}
+
+fn conversed<S: Future, C: Future>(server: S, clients: Vec<C>)
+	where S::Out == usize && C::Out == String
+{
+	let driven = Driven<Either<S, C>>::new().expect("an epoll executor starts");
+	driven.spawn(Either<S, C>::Left(server));
+	while clients.len > 0 {
+		driven.spawn(Either<S, C>::Right(clients.pop()));
+	}
+	let answered: usize = 0;
+	let finished = driven.executor.next();
+	while finished is Some {
+		match finished as Some {
+			Left(count) => print("the server answered {count} clients on one thread\n"),
+			Right(answer) => {
+				if answer.as_str() == "hello, a client" {
+					answered += 1;
+				}
+			}
+		}
+		finished = driven.executor.next();
+	}
+	print("{answered} clients read `hello, a client`\n");
+	driven.close().expect("the executor's timer closes");
+}
+
+fn conversation() {
+	let name = UnixAddr::abstract_name(unique("async").as_str()).expect("a name is an address");
+	let listener = Listener<UnixAddr>::bind(name).expect("an async listener binds to a name");
+	print(
+		"an async listener is bound to the name {listener.local_addr().expect("a bound listener has an address") == name}\n"
+	);
+	let clients = Vec<returnof(asking)>::new();
+	for at in 0..CLIENTS {
+		clients.push(
+			asking(Stream<UnixAddr>::connect(name).expect("a connect that does not wait"))
+		);
+	}
+	conversed(served(listener), clients);
+}
+
+fn main() {
+	addresses();
+	paths();
+	names();
+	datagrams();
+	waiting();
+	conversation();
+}

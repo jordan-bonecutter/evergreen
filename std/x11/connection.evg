@@ -2,7 +2,7 @@ use platform::{sockets::recvfrom, system::variable};
 use std::{
 	ops::close::abandon,
 	fs::read_file,
-	net::{local::connect, socket::Socket},
+	net::{socket::Socket, unix_addr::UnixAddr},
 	result::Result,
 	x11::{
 		address::Address,
@@ -93,7 +93,13 @@ impl Connection {
 			return Result::Err(X11Error::UnknownDisplay((display as Some).into()));
 		}
 		let address = found as Some;
-		let socket = match connect(address.path.as_str()) {
+		let named = match UnixAddr::path(address.path.as_str()) {
+			Ok(named) => named,
+			Err(error) => {
+				return Result::Err(X11Error::BadPath((address.path.clone(), error)));
+			}
+		};
+		let socket = match Socket::connected(named) {
 			Ok(socket) => socket,
 			Err(error) => {
 				return Result::Err(X11Error::Unreachable((address.path.clone(), error)));

@@ -1,0 +1,142 @@
+use platform::sockets::LOCAL;
+use std::{
+	net::{address::Address, raw_address::RawAddress, unix_addr_error::UnixAddrError},
+	ops::eq::Eq,
+	result::Result,
+};
+
+const NAME_ROOM = 108;
+const LONGEST_NAME = 107;
+
+/// The address of a Unix socket: a path in the file system, an abstract name that lives only in
+/// the kernel (Linux and Android), or nothing, for a socket bound nowhere. `bytes[0..len]` is
+/// what the kernel keeps: a path's bytes, or a zero byte and then an abstract name.
+type UnixAddr = struct {
+	bytes: array(u8, 108);
+	len: usize;
+} where {
+	fact fits = self.len <= NAME_ROOM;
+};
+
+impl UnixAddr {
+	fn unnamed() -> Self {
+		Self { bytes: [0; 108], len: 0 }
+	}
+
+	/// The socket at `path`, which is at most 107 bytes, not empty and holds no zero byte.
+	fn path(path: str) -> Result<UnixAddr, UnixAddrError> {
+		if path.len == 0 {
+			return Result::Err(UnixAddrError::Empty());
+		}
+		if path.len > LONGEST_NAME {
+			return Result::Err(UnixAddrError::TooLong(path.len));
+		}
+		if path.find(0) is Some {
+			return Result::Err(UnixAddrError::HoldsZero());
+		}
+		let bytes: array(u8, 108) = [0; 108];
+		for at in 0..path.len {
+			bytes[at] = path.data[at];
+		}
+		Result::Ok(Self { bytes: bytes, len: path.len })
+	}
+
+	/// The socket named `name` in the kernel's abstract names, which no file holds and which is
+	/// gone when its last socket closes. Any bytes at all, at most 107 of them.
+	fn abstract_name(name: str) -> Result<UnixAddr, UnixAddrError> {
+		if name.len > LONGEST_NAME {
+			return Result::Err(UnixAddrError::TooLong(name.len));
+		}
+		let bytes: array(u8, 108) = [0; 108];
+		for at in 0..name.len {
+			bytes[at + 1] = name.data[at];
+		}
+		Result::Ok(Self { bytes: bytes, len: name.len + 1 })
+	}
+
+	method& is_unnamed() -> bool {
+		self.len == 0
+	}
+
+	method& is_path() -> bool ensures result => self.len != 0 {
+		self.len != 0 && self.bytes[0] != 0
+	}
+
+	method& as_path() -> Option<str> {
+		if !self.is_path() {
+			return Option::None();
+		}
+		Option::Some(str { data: &self.bytes[0..self.len], len: self.len })
+	}
+
+	method& as_abstract_name() -> Option<str> {
+		if self.len == 0 || self.is_path() {
+			return Option::None();
+		}
+		Option::Some(str { data: &self.bytes[1..self.len], len: self.len - 1 })
+	}
+}
+
+impl Address for UnixAddr {
+	fn family() -> isize {
+		LOCAL
+	}
+
+	/// A path is sent with the zero byte that ends it wherever there is room for one.
+	method& encode() -> RawAddress {
+		let bytes: array(u8, 110) = [0; 110];
+		bytes[0] = LOCAL;
+		for at in 0..self.len {
+			bytes[at + 2] = self.bytes[at];
+		}
+		let ended = self.is_path() && self.len < NAME_ROOM;
+		RawAddress { bytes: bytes, length: (self.len + 2 + ended.into_usize()).into_u32() }
+	}
+
+	fn decode(raw: &RawAddress) -> Self {
+		let length = raw.length.into_usize();
+		if raw.family() != LOCAL || length <= 2 {
+			return Self::unnamed();
+		}
+		let len = length - 2;
+		let bytes: array(u8, 108) = [0; 108];
+		for at in 0..len {
+			bytes[at] = raw.bytes[at + 2];
+		}
+		if bytes[0] == 0 {
+			return Self { bytes: bytes, len: len };
+		}
+		let end = str { data: &bytes[0..len], len: len }.find(0);
+		Self { bytes: bytes, len: if end is Some { end as Some } else { len } }
+	}
+}
+
+impl Eq for UnixAddr {
+	method& eq(other: Self) -> bool {
+		if self.len != other.len {
+			return false;
+		}
+		for at in 0..self.len {
+			if self.bytes[at] != other.bytes[at] {
+				return false;
+			}
+		}
+		true
+	}
+}
+
+impl Format for UnixAddr {
+	/// A path as it is, an abstract name after `@`, as `ss` and `lsof` show one, and `(unnamed)`.
+	method& format<S: Sink>(to: &mut S) {
+		match self.as_path() {
+			Some(path) => to.push_str(path),
+			None => match self.as_abstract_name() {
+				Some(name) => {
+					to.push_str("@");
+					to.push_str(name);
+				}
+				None => to.push_str("(unnamed)"),
+			},
+		}
+	}
+}

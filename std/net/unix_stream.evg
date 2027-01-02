@@ -1,0 +1,70 @@
+use std::{
+	io::{io_error::IoError, read::Read, write::Write},
+	net::{credentials::Credentials, socket::Socket, tcp_stream::expired, unix_addr::UnixAddr},
+	result::Result,
+	time::duration::Nanoseconds,
+};
+use platform::sockets::{RECEIVE_TIMEOUT, SEND_TIMEOUT, STREAM};
+
+/// A connected Unix stream socket. `peer` is the address the other end is bound to: the one
+/// connected to, and for an accepted or paired stream usually `UnixAddr::unnamed()`, since a
+/// client seldom binds.
+type UnixStream = struct {
+	socket: Socket;
+	peer: UnixAddr;
+};
+
+impl UnixStream {
+	/// Connects, waiting while the listener's backlog is full.
+	fn connect(address: UnixAddr) -> Result<UnixStream, IoError> {
+		Result::Ok(Self { socket: Socket::connected(address)?, peer: address })
+	}
+
+	/// Two streams joined to each other, bound nowhere.
+	fn pair() -> Result<(UnixStream, UnixStream), IoError> {
+		let (left, right) = Socket::pair(STREAM)?;
+		Result::Ok(
+			(
+				Self { socket: left, peer: UnixAddr::unnamed() },
+				Self { socket: right, peer: UnixAddr::unnamed() },
+			)
+		)
+	}
+
+	method& local_addr() -> Result<UnixAddr, IoError> {
+		self.socket.local_addr<UnixAddr>()
+	}
+
+	/// The process, user and group that connected or was connected to, as the kernel recorded
+	/// them then.
+	method& peer_credentials() -> Result<Credentials, IoError> {
+		self.socket.peer_credentials()
+	}
+
+	method& set_read_timeout(patience: Option<Nanoseconds>) -> Option<IoError> {
+		self.socket.limit(RECEIVE_TIMEOUT, patience)
+	}
+
+	method& set_write_timeout(patience: Option<Nanoseconds>) -> Option<IoError> {
+		self.socket.limit(SEND_TIMEOUT, patience)
+	}
+
+	method& stop_writing() -> Option<IoError> {
+		self.socket.stop_writing()
+	}
+}
+
+impl Read for UnixStream {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		expired<usize>(self.socket.receive(into, room))
+	}
+}
+
+impl Write for UnixStream {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		expired<usize>(self.socket.send(bytes))
+	}
+}

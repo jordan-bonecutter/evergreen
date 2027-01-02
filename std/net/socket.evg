@@ -1,8 +1,15 @@
-use platform::{epoll::{NON_BLOCKING, SET_STATUS, fcntl}, sockets::*, system::{TIMED_OUT, close}};
+use platform::{
+	epoll::{NON_BLOCKING, SET_STATUS, accept4, fcntl},
+	sockets::*,
+	system::{TIMED_OUT, close},
+};
 use std::{
 	async::{source::Source, task::Task, system_reactor::SystemReactor},
 	io::io_error::IoError,
-	net::{ipv4::Ipv4, received::Received, socket_addr_v4::SocketAddrV4},
+	net::{
+		address::Address, credentials::Credentials, raw_address::RawAddress, received::Received,
+	},
+	ops::close::abandon,
 	result::Result,
 	time::{duration::Nanoseconds, instant::Instant},
 };
@@ -15,46 +22,45 @@ type Socket = struct {
 	fact open = self.descriptor >= 0;
 };
 
-fn encode(address: SocketAddrV4) -> array(u8, 16) {
-	let ip = address.ip.octets;
-	[
-		INTERNET,
-		0,
-		(address.port >> 8).into_u8_trunc(),
-		address.port.into_u8_trunc(),
-		ip[0],
-		ip[1],
-		ip[2],
-		ip[3],
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-	]
+fn connect_on<A: Address>(descriptor: isize, address: &A) -> Option<IoError> {
+	let raw = address.encode();
+	IoError::check(connect(descriptor, &raw.bytes, raw.length.into_usize()))
 }
 
-fn decode(bytes: &array(u8, 16)) -> SocketAddrV4 {
-	let port = ((bytes[2].into_u16()) << 8) | bytes[3].into_u16();
-	SocketAddrV4 { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
+fn bind_on<A: Address>(descriptor: isize, address: &A) -> Option<IoError> {
+	let raw = address.encode();
+	IoError::check(bind(descriptor, &raw.bytes, raw.length.into_usize()))
 }
 
-fn connect_on(descriptor: isize, address: SocketAddrV4) -> Option<IoError> {
-	let bytes = encode(address);
-	IoError::check(connect(descriptor, &bytes, 16))
+fn listen_on(descriptor: isize) -> Option<IoError> {
+	IoError::check(listen(descriptor, BACKLOG))
 }
 
-fn local_addr_on(descriptor: isize) -> Result<SocketAddrV4, IoError> {
-	let bytes: array(u8, 16) = [0; 16];
-	let length: u32 = 16;
-	let status = getsockname(descriptor, &mut bytes, &mut length);
-	if status < 0 {
-		return Result::Err(IoError::of(status));
+/// Accepts a connection, its status flags being `flags`: the socket, and who connected.
+fn accept_on<A: Address>(descriptor: isize, flags: isize) -> Result<(Socket, A), IoError> {
+	let bytes: array(u8, 110) = [0; 110];
+	let length: u32 = 110;
+	let accepted = accept4(descriptor, &mut bytes, &mut length, flags);
+	if accepted < 0 {
+		return Result::Err(IoError::of(accepted));
 	}
-	Result::Ok(decode(&bytes))
+	Result::Ok((Socket { descriptor: accepted }, A::decode(&RawAddress::written(bytes, length))))
+}
+
+fn local_addr_on<A: Address>(descriptor: isize) -> Result<A, IoError> {
+	let bytes: array(u8, 110) = [0; 110];
+	let length: u32 = 110;
+	IoError::status(getsockname(descriptor, &mut bytes, &mut length))?;
+	Result::Ok(A::decode(&RawAddress::written(bytes, length)))
+}
+
+fn peer_credentials_on(descriptor: isize) -> Result<Credentials, IoError> {
+	let triple: array(u32, 3) = [0; 3];
+	let length: u32 = 12;
+	IoError::status(
+		get_triple(descriptor, SOCKET_LEVEL, PEER_CREDENTIALS, &mut triple, &mut length)
+	)?;
+	Result::Ok(Credentials { process: triple[0], user: triple[1], group: triple[2] })
 }
 
 fn receive_on(
@@ -77,24 +83,35 @@ fn send_on(descriptor: isize, bytes: str) -> Result<usize, IoError> {
 	Result::Ok(count.into_usize())
 }
 
-fn receive_from_on(
+fn receive_from_on<A: Address>(
 	descriptor: isize,
 	into: &mut array_head(u8, n: ideal room),
 	room: usize,
-) -> Result<Received, IoError> {
-	let bytes: array(u8, 16) = [0; 16];
-	let length: u32 = 16;
-	let whole = recvfrom_internet(descriptor, into, room, &mut bytes, &mut length);
+) -> Result<Received<A>, IoError> {
+	let bytes: array(u8, 110) = [0; 110];
+	let length: u32 = 110;
+	let whole = recvfrom_address(descriptor, into, room, &mut bytes, &mut length);
 	if whole < 0 {
 		return Result::Err(IoError::of(whole));
 	}
 	let size = whole.into_usize();
-	Result::Ok(Received { length: size.min(room), whole: size, from: decode(&bytes) })
+	Result::Ok(Received<A> {
+		length: size.min(room),
+		whole: size,
+		from: A::decode(&RawAddress::written(bytes, length)),
+	})
 }
 
-fn send_to_on(descriptor: isize, bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
-	let address = encode(to);
-	let count = sendto_internet(descriptor, bytes.data, bytes.len, 0, &address, 16);
+fn send_to_on<A: Address>(descriptor: isize, bytes: str, to: &A) -> Result<usize, IoError> {
+	let address = to.encode();
+	let count = sendto_address(
+		descriptor,
+		bytes.data,
+		bytes.len,
+		NO_SIGNAL,
+		&address.bytes,
+		address.length.into_usize(),
+	);
 	if count < 0 {
 		return Result::Err(IoError::of(count));
 	}
@@ -106,56 +123,82 @@ fn stop_writing_on(descriptor: isize) -> Option<IoError> {
 }
 
 impl Socket {
-	fn stream() -> Result<Socket, IoError> {
-		Self::of_kind(STREAM)
+	fn stream<A: Address>() -> Result<Socket, IoError> {
+		Self::of_kind(A::family(), STREAM)
 	}
 
-	fn datagram() -> Result<Socket, IoError> {
-		Self::of_kind(DATAGRAM)
+	fn datagram<A: Address>() -> Result<Socket, IoError> {
+		Self::of_kind(A::family(), DATAGRAM)
 	}
 
-	fn of_kind(kind: isize) -> Result<Socket, IoError> {
-		let descriptor = socket(INTERNET, kind, 0);
+	fn of_kind(family: isize, kind: isize) -> Result<Socket, IoError> {
+		let descriptor = socket(family, kind, 0);
 		if descriptor < 0 {
 			return Result::Err(IoError::of(descriptor));
 		}
 		Result::Ok(Self { descriptor: descriptor })
 	}
 
-	method& bind(address: SocketAddrV4) -> Option<IoError> {
-		let bytes = encode(address);
-		IoError::check(bind(self.descriptor, &bytes, 16))
+	/// A stream socket connected to `address`.
+	fn connected<A: Address>(address: A) -> Result<Socket, IoError> {
+		let socket = Self::stream<A>()?;
+		let failed = socket.connect(address);
+		socket.kept_unless(failed)
 	}
 
-	method& listen(address: SocketAddrV4) -> Option<IoError> {
-		let bytes = encode(address);
+	/// Two Unix sockets of `kind` joined to each other and bound nowhere.
+	fn pair(kind: isize) -> Result<(Socket, Socket), IoError> {
+		let pair: array(i32, 2) = [0; 2];
+		IoError::status(socketpair(LOCAL, kind, 0, &mut pair))?;
+		if pair[0] < 0 || pair[1] < 0 {
+			return Result::Err(IoError::of(-BAD_DESCRIPTOR));
+		}
+		Result::Ok(
+			(Self { descriptor: pair[0].into_isize() }, Self { descriptor: pair[1].into_isize() })
+		)
+	}
+
+	/// The socket when nothing failed, and otherwise the failure, the socket closed behind it.
+	method kept_unless(failed: Option<IoError>) -> Result<Socket, IoError> {
+		if failed is Some {
+			abandon(self);
+			return Result::Err(failed as Some);
+		}
+		Result::Ok(self)
+	}
+
+	method& bind<A: Address>(address: A) -> Option<IoError> {
+		bind_on(self.descriptor, &address)
+	}
+
+	method& listen<A: Address>(address: A) -> Option<IoError> {
 		let on: i32 = 1;
-		let status = setsockopt(self.descriptor, SOCKET_LEVEL, REUSE_ADDRESS, &on, 4);
-		if status >= 0 {
-			status = bind(self.descriptor, &bytes, 16);
+		let failed = IoError::check(
+			setsockopt(self.descriptor, SOCKET_LEVEL, REUSE_ADDRESS, &on, 4)
+		);
+		if failed is Some {
+			return failed;
 		}
-		if status >= 0 {
-			status = listen(self.descriptor, BACKLOG);
+		failed = bind_on(self.descriptor, &address);
+		if failed is Some {
+			return failed;
 		}
-		IoError::check(status)
+		listen_on(self.descriptor)
 	}
 
-	method& connect(address: SocketAddrV4) -> Option<IoError> {
-		connect_on(self.descriptor, address)
+	method& connect<A: Address>(address: A) -> Option<IoError> {
+		connect_on(self.descriptor, &address)
 	}
 
-	method& connect_within(address: SocketAddrV4, patience: Nanoseconds) -> Option<IoError> {
-		let bytes = encode(address);
+	method& connect_within<A: Address>(address: A, patience: Nanoseconds) -> Option<IoError> {
 		let failed = IoError::check(fcntl(self.descriptor, SET_STATUS, NON_BLOCKING));
 		if failed is Some {
 			return failed;
 		}
-		let status = connect(self.descriptor, &bytes, 16);
-		failed = if status == -IN_PROGRESS {
-			self.settled(patience)
-		} else {
-			IoError::check(status)
-		};
+		failed = connect_on(self.descriptor, &address);
+		if failed is Some && (failed as Some).code == IN_PROGRESS {
+			failed = self.settled(patience);
+		}
 		if failed is Some {
 			return failed;
 		}
@@ -202,19 +245,18 @@ impl Socket {
 		IoError::check(set_timeout(self.descriptor, SOCKET_LEVEL, option, &time, 16))
 	}
 
-	method& accept(peer: &mut SocketAddrV4) -> Result<Socket, IoError> {
-		let bytes: array(u8, 16) = [0; 16];
-		let length: u32 = 16;
-		let descriptor = accept(self.descriptor, &mut bytes, &mut length);
-		if descriptor < 0 {
-			return Result::Err(IoError::of(descriptor));
-		}
-		*peer = decode(&bytes);
-		Result::Ok(Self { descriptor: descriptor })
+	method& accept<A: Address>() -> Result<(Socket, A), IoError> {
+		accept_on<A>(self.descriptor, 0)
 	}
 
-	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		local_addr_on(self.descriptor)
+	method& local_addr<A: Address>() -> Result<A, IoError> {
+		local_addr_on<A>(self.descriptor)
+	}
+
+	/// Who holds the other end of a Unix socket, as the kernel recorded it when the two were
+	/// joined.
+	method& peer_credentials() -> Result<Credentials, IoError> {
+		peer_credentials_on(self.descriptor)
 	}
 
 	method& receive(
@@ -228,15 +270,15 @@ impl Socket {
 		send_on(self.descriptor, bytes)
 	}
 
-	method& receive_from(
+	method& receive_from<A: Address>(
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
-	) -> Result<Received, IoError> {
-		receive_from_on(self.descriptor, into, room)
+	) -> Result<Received<A>, IoError> {
+		receive_from_on<A>(self.descriptor, into, room)
 	}
 
-	method& send_to(bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
-		send_to_on(self.descriptor, bytes, to)
+	method& send_to<A: Address>(bytes: str, to: A) -> Result<usize, IoError> {
+		send_to_on(self.descriptor, bytes, &to)
 	}
 
 	/// The descriptor, handed to an owner that ends it itself; nothing closes it here.

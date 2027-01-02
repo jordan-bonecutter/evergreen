@@ -2,8 +2,10 @@ use platform::{epoll::{NON_BLOCKING, SET_STATUS, fcntl}, system::{close, variabl
 use std::{
 	io::io_error::IoError,
 	net::{
-		local::{Descriptors, connect, receive_with_descriptors, send_with_descriptors},
+		local::{Descriptors, receive_with_descriptors, send_with_descriptors},
 		socket::Socket,
+		unix_addr::UnixAddr,
+		unix_addr_error::UnixAddrError,
 	},
 	result::Result,
 	wayland::{
@@ -40,15 +42,14 @@ fn path() -> Option<String> {
 
 impl Connection {
 	fn open() -> Result<Connection, WaylandError> {
-		let found = path();
-		if found is None {
-			return Result::Err(WaylandError::NoDisplay());
-		}
-		let connected = connect((found as Some).as_str());
-		match connected {
-			Ok(socket) => Result::Ok(Self::over(socket)),
-			Err(error) => Result::Err(WaylandError::NoDisplay()),
-		}
+		let found = path().ok_or(WaylandError::NoDisplay())?;
+		let named = UnixAddr::path(found.as_str()).map_error(fn(
+			error: UnixAddrError
+		) -> WaylandError { WaylandError::NoDisplay() })?;
+		let socket = Socket::connected(named).map_error(fn(error: IoError) -> WaylandError {
+			WaylandError::NoDisplay()
+		})?;
+		Result::Ok(Self::over(socket))
 	}
 
 	fn over(socket: Socket) -> Self {

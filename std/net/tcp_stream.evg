@@ -1,5 +1,4 @@
 use std::{
-	ops::close::abandon,
 	io::{io_error::IoError, read::Read, write::Write},
 	net::{socket::Socket, socket_addr_v4::SocketAddrV4},
 	result::Result,
@@ -22,23 +21,13 @@ fn expired<T>(done: Result<T, IoError>) -> Result<T, IoError> {
 
 impl TcpStream {
 	fn connect(address: SocketAddrV4) -> Result<TcpStream, IoError> {
-		let socket = Socket::stream()?;
-		let failed = socket.connect(address);
-		if failed is Some {
-			abandon(socket);
-			return Result::Err(failed as Some);
-		}
-		Result::Ok(Self { socket: socket, peer: address })
+		Result::Ok(Self { socket: Socket::connected(address)?, peer: address })
 	}
 
 	fn connect_timeout(address: SocketAddrV4, patience: Nanoseconds) -> Result<TcpStream, IoError> {
-		let socket = Socket::stream()?;
+		let socket = Socket::stream<SocketAddrV4>()?;
 		let failed = socket.connect_within(address, patience);
-		if failed is Some {
-			abandon(socket);
-			return Result::Err(failed as Some);
-		}
-		Result::Ok(Self { socket: socket, peer: address })
+		Result::Ok(Self { socket: socket.kept_unless(failed)?, peer: address })
 	}
 
 	method& set_read_timeout(patience: Option<Nanoseconds>) -> Option<IoError> {

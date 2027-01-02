@@ -2,30 +2,31 @@ use std::{
 	async::{context::Context, future::Future},
 	io::{buf_reader::BufReader, io_error::IoError},
 	epoll::{outbox::Outbox, stream::Stream},
+	net::{address::Address, socket_addr_v4::SocketAddrV4},
 };
 
-type WriteAll = struct {
-	reader: Option<BufReader<Stream>>;
+type WriteAll<A: Address = SocketAddrV4> = struct {
+	reader: Option<BufReader<Stream<A>>>;
 	outbox: Outbox;
 };
 
-impl Future for WriteAll {
-	type Out = (BufReader<Stream>, Option<IoError>);
+impl<A> Future for WriteAll<A> {
+	type Out = (BufReader<Stream<A>>, Option<IoError>);
 
-	mut method& poll(context: &mut Context) -> Option<(BufReader<Stream>, Option<IoError>)> {
+	mut method& poll(context: &mut Context) -> Option<(BufReader<Stream<A>>, Option<IoError>)> {
 		if self.reader is None {
 			return Option::None();
 		}
 		let reader = self.reader.take();
 		let flushed = self.outbox.flush(&mut reader.source, context);
 		if flushed is None {
-			self.reader = Option<BufReader<Stream>>::Some(reader);
+			self.reader = Option<BufReader<Stream<A>>>::Some(reader);
 			return Option::None();
 		}
 		Option::Some((reader, flushed as Some))
 	}
 }
 
-fn write_all(reader: BufReader<Stream>, bytes: String) -> WriteAll {
-	WriteAll { reader: Option<BufReader<Stream>>::Some(reader), outbox: Outbox::new(bytes) }
+fn write_all<A: Address>(reader: BufReader<Stream<A>>, bytes: String) -> WriteAll<A> {
+	WriteAll<A> { reader: Option<BufReader<Stream<A>>>::Some(reader), outbox: Outbox::new(bytes) }
 }

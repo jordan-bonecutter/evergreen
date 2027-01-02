@@ -1,0 +1,28 @@
+use std::{
+	io::io_error::IoError,
+	net::{socket::Socket, unix_addr::UnixAddr, unix_stream::UnixStream},
+	result::Result,
+};
+
+/// A Unix socket that listens at a path or an abstract name. A path stays in the file system
+/// after the listener closes, and binding to one that is there is an `Err`: remove it first.
+type UnixListener = struct {
+	socket: Socket;
+};
+
+impl UnixListener {
+	fn bind(address: UnixAddr) -> Result<UnixListener, IoError> {
+		let socket = Socket::stream<UnixAddr>()?;
+		let failed = socket.listen(address);
+		Result::Ok(Self { socket: socket.kept_unless(failed)? })
+	}
+
+	method& accept() -> Result<UnixStream, IoError> {
+		let (socket, peer) = self.socket.accept<UnixAddr>()?;
+		Result::Ok(UnixStream { socket: socket, peer: peer })
+	}
+
+	method& local_addr() -> Result<UnixAddr, IoError> {
+		self.socket.local_addr<UnixAddr>()
+	}
+}

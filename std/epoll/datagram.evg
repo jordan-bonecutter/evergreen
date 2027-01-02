@@ -1,46 +1,41 @@
 use std::{
-	ops::close::abandon,
 	async::context::Context,
 	epoll::watched::Watched,
 	io::io_error::IoError,
-	net::{received::Received, socket::Socket, socket_addr_v4::SocketAddrV4},
+	net::{address::Address, received::Received, socket::Socket, socket_addr_v4::SocketAddrV4},
 	result::Result,
 };
 
-/// A UDP socket on the epoll reactor: a send or receive that would block waits for the socket
-/// instead.
-type Datagram = struct {
+/// A datagram socket on the epoll reactor: a send or receive that would block waits for the
+/// socket instead. `Datagram` alone is UDP over IPv4, `Datagram<UnixAddr>` a Unix one.
+type Datagram<A: Address = SocketAddrV4> = struct {
 	watched: Watched;
 };
 
-impl Datagram {
-	fn bind(address: SocketAddrV4) -> Result<Datagram, IoError> {
-		let socket = Socket::datagram()?;
+impl<A> Datagram<A> {
+	fn bind(address: A) -> Result<Datagram<A>, IoError> {
+		let socket = Socket::datagram<A>()?;
 		let failed = socket.bind(address);
-		if failed is Some {
-			abandon(socket);
-			return Result::Err(failed as Some);
-		}
-		Watched::new(socket).map(fn(watched: Watched) -> Datagram { Self { watched: watched } })
+		Result::Ok(Self { watched: Watched::new(socket.kept_unless(failed)?)? })
 	}
 
-	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		self.watched.socket.local_addr()
+	method& local_addr() -> Result<A, IoError> {
+		self.watched.socket.local_addr<A>()
 	}
 
 	mut method& receive_from(
 		context: &mut Context,
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
-	) -> Option<Result<Received, IoError>> {
-		let received = self.watched.socket.receive_from(into, room);
+	) -> Option<Result<Received<A>, IoError>> {
+		let received = self.watched.socket.receive_from<A>(into, room);
 		self.watched.settle(context, received)
 	}
 
 	mut method& send_to(
 		context: &mut Context,
 		bytes: str,
-		to: SocketAddrV4,
+		to: A,
 	) -> Option<Result<usize, IoError>> {
 		let sent = self.watched.socket.send_to(bytes, to);
 		self.watched.settle(context, sent)

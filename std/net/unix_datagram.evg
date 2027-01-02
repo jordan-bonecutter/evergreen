@@ -1,0 +1,67 @@
+use std::{
+	io::io_error::IoError,
+	net::{received::Received, socket::Socket, tcp_stream::expired, unix_addr::UnixAddr},
+	result::Result,
+	time::duration::Nanoseconds,
+};
+use platform::sockets::{DATAGRAM, RECEIVE_TIMEOUT};
+
+/// A Unix datagram socket: each send is one datagram, each receive one datagram and the address
+/// its sender is bound to, `UnixAddr::unnamed()` for a sender bound nowhere, which cannot be
+/// answered. `connect` fixes the peer so `send` and `receive` need no address.
+type UnixDatagram = struct {
+	socket: Socket;
+};
+
+impl UnixDatagram {
+	fn bind(address: UnixAddr) -> Result<UnixDatagram, IoError> {
+		let socket = Socket::datagram<UnixAddr>()?;
+		let failed = socket.bind(address);
+		Result::Ok(Self { socket: socket.kept_unless(failed)? })
+	}
+
+	/// A socket bound nowhere: it sends, and receives only once connected.
+	fn unbound() -> Result<UnixDatagram, IoError> {
+		Result::Ok(Self { socket: Socket::datagram<UnixAddr>()? })
+	}
+
+	/// Two sockets joined to each other, bound nowhere.
+	fn pair() -> Result<(UnixDatagram, UnixDatagram), IoError> {
+		let (left, right) = Socket::pair(DATAGRAM)?;
+		Result::Ok((Self { socket: left }, Self { socket: right }))
+	}
+
+	method& local_addr() -> Result<UnixAddr, IoError> {
+		self.socket.local_addr<UnixAddr>()
+	}
+
+	method& connect(peer: UnixAddr) -> Option<IoError> {
+		self.socket.connect(peer)
+	}
+
+	method& set_read_timeout(patience: Option<Nanoseconds>) -> Option<IoError> {
+		self.socket.limit(RECEIVE_TIMEOUT, patience)
+	}
+
+	method& send_to(bytes: str, to: UnixAddr) -> Result<usize, IoError> {
+		self.socket.send_to(bytes, to)
+	}
+
+	method& receive_from(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<Received<UnixAddr>, IoError> {
+		expired<Received<UnixAddr>>(self.socket.receive_from<UnixAddr>(into, room))
+	}
+
+	method& send(bytes: str) -> Result<usize, IoError> {
+		self.socket.send(bytes)
+	}
+
+	method& receive(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		expired<usize>(self.socket.receive(into, room))
+	}
+}

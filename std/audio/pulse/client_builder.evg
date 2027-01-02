@@ -5,7 +5,7 @@ use std::{
 		session::Session,
 	},
 	fs::read_file,
-	net::{local::connect, socket::Socket},
+	net::{socket::Socket, unix_addr::UnixAddr},
 	result::Result,
 };
 
@@ -77,8 +77,13 @@ impl ClientBuilder {
 
 	method& connect() -> Result<(String, Socket), PulseError> {
 		let path = self.path()?;
-		let opened = connect(path.as_str());
-		match opened {
+		let named = match UnixAddr::path(path.as_str()) {
+			Ok(named) => named,
+			Err(error) => {
+				return Result::Err(PulseError::BadPath((path, error)));
+			}
+		};
+		match Socket::connected(named) {
 			Ok(socket) => Result::Ok((path, socket)),
 			Err(error) => Result::Err(PulseError::Connect((path, error))),
 		}
