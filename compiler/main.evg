@@ -1,7 +1,8 @@
 use {
 	backend, bundle::attach, check::Check, repeats::reuse, sinks::sink, starter::start_module,
+	verb::Verb,
 	sweep::sweep, routine_name::routine_names, symbols::symbolize, divisions::reduce,
-	emitted::Emitted, evaluator::Evaluator, flags::decide, getter::get_module, fmt::tool,
+	emitted::Emitted, evaluator::Evaluator, flags::decide, getter::get_module,
 	forward::forward, chains::thread, c_entries::bounded_entries, inline::Inline, locals::localize,
 	pieces::spread, lowering::Lowering, joins::settle, selects::choose, stack_backend,
 	unwritten::unwritten, trace::trace, verifier::Verifier, words::part,
@@ -14,24 +15,71 @@ use requirements::{module_cache, required};
 use roots::{Roots, lone_entry, program_root};
 use launch::{entered, pointer_size};
 use platform::system::{exit, variable};
-use std::{fs::{read_more, write_executable}, env::try_argument, process::{Fork, PipeEnds, fork}};
+use std::{
+	env::{arguments, command_line::CommandLine},
+	fs::{read_more, write_executable},
+	process::{Fork, PipeEnds, fork},
+	result::Result,
+};
 
 const ATTEMPTS = 64;
 
-fn main() {
-	if try_argument(1).is_some_and(fn(verb: str) -> bool { verb == "fmt" }) {
-		tool::run();
+fn main() -> Result<(), String> {
+	match Verb::read(CommandLine::of(arguments()))? {
+		Format(formatting) => formatting.run(),
+		Start => start_module(),
+		Get(asked) => get_module(asked).context("evg get"),
+		Build(options) => {
+			if !built(&options) {
+				exit(1);
+			}
+			Result::Ok(())
+		}
 	}
-	if try_argument(1).is_some_and(fn(verb: str) -> bool { verb == "mod" }) {
-		start_module();
-	}
-	if try_argument(1).is_some_and(fn(verb: str) -> bool { verb == "get" }) {
-		get_module();
-	}
-	let options = Options::read();
+}
+
+/// Compiles the program `options` names; whether nothing in it was refused.
+///
+/// A proof that fails ends a compile, so each compile is tried in a copy of this process:
+/// when a try blames a function, its error is printed and the next try skips that function,
+/// so one run reports every function that fails and not the first alone. The tries end when
+/// one passes, blames nothing new, or says again what the last said.
+fn built(options: &Options) -> bool {
 	let skips = Vec<usize>::new();
 	let printed = Vec<String>::new();
 	while true {
+		let try = Try::of(options, &skips);
+		if printed.len == 0 || (!try.passed && try.blamed is Some && !printed.contains(&try.said)) {
+			eprint(try.said.as_str());
+			printed.push(try.said.clone());
+		}
+		if try.passed {
+			return skips.len == 0;
+		}
+		if try.blamed is None
+			|| skips.contains(&(try.blamed as Some))
+			|| skips.len == ATTEMPTS
+			|| printed.last().as_str() != try.said.as_str()
+		{
+			if skips.len != 0 {
+				eprint("further checks were not run after this error\n");
+			}
+			return false;
+		}
+		skips.push(try.blamed as Some);
+	}
+}
+
+/// One compile run in a copy of the process: whether it passed, what it wrote to standard
+/// error, and the function it blamed, which it marks on a line of its own.
+type Try = struct {
+	passed: bool;
+	blamed: Option<usize>;
+	said: String;
+};
+
+impl Try {
+	fn of(options: &Options, skips: &Vec<usize>) -> Self {
 		let ends = PipeEnds::new().expect("a pipe for the errors of a try");
 		let copy = match fork().expect("a copy of the compiler to try in") {
 			Child(snapshot) => {
@@ -53,27 +101,7 @@ fn main() {
 		let blamed = Option<usize>::None();
 		let said = String::new();
 		split(text.as_str(), &mut blamed, &mut said);
-		if printed.len == 0 || (!passed && blamed is Some && !printed.contains(&said)) {
-			eprint(said.as_str());
-			printed.push(said.clone());
-		}
-		if passed {
-			if skips.len != 0 {
-				exit(1);
-			}
-			return;
-		}
-		if blamed is None
-			|| skips.contains(&(blamed as Some))
-			|| skips.len == ATTEMPTS
-			|| printed.last().as_str() != said.as_str()
-		{
-			if skips.len != 0 {
-				eprint("further checks were not run after this error\n");
-			}
-			exit(1);
-		}
-		skips.push(blamed.or_panic());
+		Self { passed: passed, blamed: blamed, said: said }
 	}
 }
 
@@ -106,18 +134,18 @@ fn digits(marked: str) -> usize {
 	value
 }
 
-fn compile(options: Options, skips: Vec<usize>) {
+fn compile(options: &Options, skips: &Vec<usize>) {
 	let carried = options.carried();
 	let evaluator = Evaluator::new(
 		Roots::new(
-			options.homes,
+			options.homes.clone(),
 			options.machine,
 			options.platform,
 			program_root(options.input),
 			if options.library { "" } else { lone_entry(options.input) },
 			options.library,
 			"",
-			options.bundle,
+			options.bundle.clone(),
 		)
 	);
 	let refused = evaluator.modules.roots.refusal();

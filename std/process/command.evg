@@ -3,7 +3,9 @@ use platform::{
 	spawn::spawn,
 	system::{CLOSE_ON_EXEC, READ, close, open, duplicate_above, pipe2},
 };
-use std::{io::io_error::IoError, result::Result, str::terminated::terminated};
+use std::{
+	io::io_error::IoError, mem::slice::Slice, result::Result, str::terminated::terminated,
+};
 
 const INVALID = -22;
 
@@ -107,6 +109,19 @@ impl Command {
 	method arg<M: Into<String>>(argument: M) -> Self {
 		self.names.push("{argument.into()}\0".into());
 		self
+	}
+
+	/// This command with each of `arguments` after those it has.
+	method args(arguments: Slice<str>) -> Self {
+		for i in 0..arguments.len {
+			self.names.push("{*arguments.index(i)}\0".into());
+		}
+		self
+	}
+
+	/// Runs the program to its end and gives all it wrote and how it ended.
+	method& output() -> Result<Output, IoError> {
+		Output::of(self.spawn()?)
 	}
 
 	method& spawn() -> Result<Child, IoError> {

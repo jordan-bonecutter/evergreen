@@ -1,34 +1,20 @@
-use {platform::system::exit, requirements::MOD_FILE};
-use std::{env::try_argument, fs::{is_file, write_file}};
+use requirements::MOD_FILE;
+use std::{fs::{is_file, write_file}, result::Result};
 
 const STARTER = "use std::result::Result;\n\nfn main() -> Result<(), String> \{\n\tResult<(), String>::Ok(())\n\}\n";
 
-fn start_module() -> never {
-	if !try_argument(2).is_some_and(fn(verb: str) -> bool { verb == "init" })
-		|| try_argument(3) is Some
-	{
-		refuse("usage: evergreen mod init");
-	}
+/// `evergreen mod init`: writes whichever of `main.evg` and `evg.mod` the folder lacks.
+fn start_module() -> Result<(), String> {
 	if is_file("main.evg") && is_file(MOD_FILE) {
-		refuse("main.evg and evg.mod already exist");
+		return Result::Err("main.evg and evg.mod already exist");
 	}
-	if !is_file("main.evg") {
-		created("main.evg", STARTER);
-	}
-	if !is_file(MOD_FILE) {
-		created(MOD_FILE, "");
-	}
-	exit(0)
+	created("main.evg", STARTER)?;
+	created(MOD_FILE, "")
 }
 
-fn refuse(message: str) -> never {
-	eprint("{message}\n");
-	exit(1)
-}
-
-fn created(path: str, text: str) {
-	let done = write_file(path, text);
-	if done is Err {
-		refuse(String::from("cannot write {path}: {(done as Err)}").as_str());
+fn created(path: str, text: str) -> Result<(), String> {
+	if is_file(path) {
+		return Result::Ok(());
 	}
+	write_file(path, text).context("cannot write {path}")
 }

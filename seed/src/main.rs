@@ -10,7 +10,7 @@ mod register;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use eval::{Eval, Roots, Value};
+use eval::{Eval, Kind, Roots, Value};
 use fault::{Res, Span, fail, locate};
 
 struct Options {
@@ -64,7 +64,16 @@ fn compile(eval: &mut Eval, input: &Path) -> Res<Vec<u8>> {
         eval.package(&dir, nowhere)?;
     }
     let Some(Value::Fn(main)) = eval.member(module, "main", nowhere)? else { return fail(nowhere, "the program has no `fn main`") };
-    let program = lower::lower(eval, main)?;
+    let result = eval.signature(main)?.result;
+    let entry = if matches!(eval.kind(result), Kind::Unit | Kind::Never) {
+        main
+    } else {
+        let item = eval.intern(Kind::Item(main));
+        let Value::Fn(finish) = eval.resolve(&["std", "process", "finish", "finish"], nowhere)? else { return fail(nowhere, "std::process::finish has no `fn finish`") };
+        let Value::Fn(entry) = eval.call(finish, vec![Value::Type(item)], nowhere)? else { return fail(nowhere, "`finish` cannot enter `main`") };
+        entry
+    };
+    let program = lower::lower(eval, entry)?;
     register::emit(eval, &program)
 }
 

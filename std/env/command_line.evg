@@ -1,0 +1,110 @@
+use std::{env::Arguments, result::Result};
+
+/// The words a program was run with, after its own name, read piece by piece into whatever
+/// the program keeps its options in. Each of `flag`, `value`, `values` and `word` removes
+/// what it reads, so `rest` gives the words nothing asked for, and refuses an option among
+/// them as one the program does not have. `program` is how the program itself was named.
+type CommandLine = struct {
+	program: str;
+	words: Vec<str>;
+};
+
+impl CommandLine {
+	/// The words of `arguments` after the first, which is how the program was named.
+	fn of(arguments: Arguments) -> Self {
+		let words = Vec<str>::new();
+		for index in 1..arguments.len {
+			words.push(arguments.argument(index));
+		}
+		Self { program: if arguments.len != 0 { arguments.argument(0) } else { "" }, words: words }
+	}
+
+	/// Where the word `name` first is.
+	method& position(name: str) -> Option<usize>
+		ensures result is Some => (result as Some) < self.words.len
+	{
+		for at in 0..self.words.len {
+			if self.words[at] == name {
+				return Option::Some(at);
+			}
+		}
+		Option::None()
+	}
+
+	/// Whether the option `name` was given, as `--check`.
+	mut method& flag(name: str) -> bool {
+		let found = false;
+		let at: usize = 0;
+		while at < self.words.len {
+			if self.words[at] == name {
+				self.words.remove(at);
+				found = true;
+			} else {
+				at += 1;
+			}
+		}
+		found
+	}
+
+	/// The word given after the option `name`, as `a.out` after `-o`: the last, when `name`
+	/// is given more than once, and none when it is not given.
+	mut method& value(name: str) -> Result<Option<str>, String> {
+		let all = self.values(name)?;
+		Result::Ok(if all.len == 0 { Option::None() } else { Option::Some(all[all.len - 1]) })
+	}
+
+	/// The word given after each `name`, in the order given.
+	mut method& values(name: str) -> Result<Vec<str>, String> {
+		let found = Vec<str>::new();
+		let at: usize = 0;
+		while at < self.words.len {
+			if self.words[at] != name {
+				at += 1;
+				continue;
+			}
+			self.words.remove(at);
+			if at >= self.words.len {
+				return Result::Err("`{name}` needs a value".into());
+			}
+			found.push(self.words.remove(at));
+		}
+		Result::Ok(found)
+	}
+
+	/// The word after the option `name` when `fits` says it is that option's value, and the
+	/// empty word when `name` is given without one: an option whose value may be left out.
+	mut method& value_if<F: Call<str, bool>>(name: str, fits: F) -> Option<str> {
+		let found = self.position(name);
+		if found is None {
+			return Option::None();
+		}
+		let at = found as Some;
+		self.words.remove(at);
+		if at < self.words.len && fits(self.words[at]) {
+			return Option::Some(self.words.remove(at));
+		}
+		Option::Some("")
+	}
+
+	/// The first word left, as the verb `fmt` of `evergreen fmt --check`; none when no word
+	/// is left.
+	mut method& word() -> Option<str> {
+		self.words.try_remove(0)
+	}
+
+	/// The first word left without removing it.
+	method& first() -> Option<str> {
+		if self.words.len == 0 { Option::None() } else { Option::Some(self.words[0]) }
+	}
+
+	/// The words nothing read, in order; an option among them is one the program has not.
+	method rest() -> Result<Vec<str>, String> {
+		for at in 0..self.words.len {
+			let word = self.words[at];
+			if word.len > 1 && word.starts_with("-") {
+				return Result::Err("unknown option `{word}`".into());
+			}
+		}
+		Result::Ok(self.words)
+	}
+}

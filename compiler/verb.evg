@@ -1,0 +1,41 @@
+use {fmt::tool::Formatting, options::{Options, USAGE, is_unknown}};
+use std::{env::command_line::CommandLine, result::Result};
+
+/// What the compiler was run to do, with what that needs: the one reading of its command line.
+type Verb = pattern {
+	Build(Options),
+	Format(Formatting),
+	Start,
+	Get(str),
+};
+
+impl Verb {
+	fn read(line: CommandLine) -> Result<Self, String> {
+		let verb = line.first().or("");
+		if verb == "fmt" {
+			line.word();
+			return Result::Ok(Self::Format(Formatting::read(line)?));
+		}
+		if verb == "mod" {
+			line.word();
+			if line.word().or("") != "init" || line.first() is Some {
+				return Result::Err("usage: evergreen mod init");
+			}
+			return Result::Ok(Self::Start());
+		}
+		if verb == "get" {
+			line.word();
+			let asked = line.word();
+			if asked is None || line.first() is Some {
+				return Result::Err("usage: evg get <url>[@version]");
+			}
+			return Result::Ok(Self::Get(asked as Some));
+		}
+		if verb == "build" {
+			line.word();
+		} else if verb.len != 0 && is_unknown(verb) {
+			return Result::Err("unknown command `{verb}`\n{USAGE}".into());
+		}
+		Result::Ok(Self::Build(Options::read(line)?))
+	}
+}

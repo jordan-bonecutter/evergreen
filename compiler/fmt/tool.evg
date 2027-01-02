@@ -1,56 +1,62 @@
-use {fmt::formatter::formatted, platform::system::exit};
-use std::{env::arguments, fs::{read_all, read_file, write_file}};
+use fmt::formatter::formatted;
+use std::{env::command_line::CommandLine, fs::{read_all, read_file, write_file}, result::Result};
 
-fn run() -> never {
-	let check = false;
-	let paths = Vec<str>::new();
-	let all = arguments();
-	for index in 2..all.len {
-		let word = all.argument(index);
-		if word == "--check" {
-			check = true;
-		} else {
-			paths.push(word);
-		}
+/// `evergreen fmt [--check] [file.evg...]`: the files to format where they are, or standard
+/// input when there are none; with `check`, nothing is written and a file that would change
+/// is named instead.
+type Formatting = struct {
+	check: bool;
+	paths: Vec<str>;
+};
+
+impl Formatting {
+	fn read(line: CommandLine) -> Result<Self, String> {
+		let check = line.flag("--check");
+		Result::Ok(Self { check: check, paths: line.rest()? })
 	}
-	if paths.len == 0 {
-		let input = read_all(0);
-		if input is Err {
-			fail("cannot read standard input: {(input as Err)}".into());
+
+	/// Formats what was asked for; an `Err` says what could not be read or written, or with
+	/// `check` how much is not formatted.
+	method& run() -> Result<(), String> {
+		if self.paths.len == 0 {
+			return self.piped();
 		}
-		let text = input as Ok;
-		let result = formatted("<stdin>", text.as_str());
-		if check {
-			exit(if result.as_str() == text.as_str() { 0 } else { 1 });
-		}
-		print(result);
-		exit(0);
-	}
-	let changed = false;
-	for i in 0..paths.len {
-		let path = *(paths.try_index(i) as Some);
-		let read = read_file(path);
-		if read is Err {
-			fail("cannot read {path}: {(read as Err)}".into());
-		}
-		let text = read as Ok;
-		let result = formatted(path, text.as_str());
-		if result.as_str() != text.as_str() {
-			changed = true;
-			if check {
-				print("{path}\n");
-			} else {
-				let written = write_file(path, result.as_str());
-				if written is Err {
-					fail("cannot write {path}: {(written as Err)}".into());
-				}
+		let changed: usize = 0;
+		for i in 0..self.paths.len {
+			if self.file(self.paths[i])? {
+				changed += 1;
 			}
 		}
+		if self.check && changed != 0 {
+			return Result::Err("{changed} of {self.paths.len} files are not formatted".into());
+		}
+		Result::Ok(())
 	}
-	exit(if check && changed { 1 } else { 0 })
-}
 
-fn fail(message: String) -> never {
-	eprint("evergreen fmt: {message}\n");
-	exit(1)
+	/// Formats standard input onto standard output.
+	method& piped() -> Result<(), String> {
+		let text = read_all(0).context("evergreen fmt: cannot read standard input")?;
+		let result = formatted("<stdin>", text.as_str());
+		if !self.check {
+			print(result);
+		} else if result.as_str() != text.as_str() {
+			return Result::Err("standard input is not formatted");
+		}
+		Result::Ok(())
+	}
+
+	/// Formats the file at `path`; whether that changes it.
+	method& file(path: str) -> Result<bool, String> {
+		let text = read_file(path).context("evergreen fmt: cannot read {path}")?;
+		let result = formatted(path, text.as_str());
+		if result.as_str() == text.as_str() {
+			return Result::Ok(false);
+		}
+		if self.check {
+			print("{path}\n");
+		} else {
+			write_file(path, result.as_str()).context("evergreen fmt: cannot write {path}")?;
+		}
+		Result::Ok(true)
+	}
 }

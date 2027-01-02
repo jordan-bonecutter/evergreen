@@ -1,0 +1,56 @@
+use {requirement::Requirement, requirements::{MOD_FILE, requirements_in}};
+use std::{fs::{read_file, write_file}, io::io_error::IoError, result::Result};
+
+/// The text of `evg.mod`, which names each module the program requires on a line of its own.
+type ModFile = struct {
+	text: String;
+};
+
+impl ModFile {
+	/// The `evg.mod` of the folder the compiler runs in; one that cannot be read requires
+	/// nothing.
+	fn read() -> Self {
+		Self { text: read_file(MOD_FILE).or(String::new()) }
+	}
+
+	/// The name the file gives the module fetched from `url`, when it requires one.
+	method& named(url: str) -> Option<str> {
+		let known = requirements_in(self.text.as_str());
+		for i in 0..known.len {
+			if known[i].url == url {
+				return Option::Some(known[i].name);
+			}
+		}
+		Option::None()
+	}
+
+	/// The file with `requirement` in place of the line that names its module or its url, or
+	/// after the last line when none does.
+	method& requiring(requirement: &Requirement) -> Self {
+		let written = String::new();
+		let placed = false;
+		for line in self.text.as_str().lines() {
+			let known = Requirement::of(line);
+			if known is Some
+				&& ((known as Some).name == requirement.name
+					|| (known as Some).url == requirement.url)
+			{
+				if !placed {
+					written.push_str(requirement.line().as_str());
+					placed = true;
+				}
+			} else if line.len != 0 {
+				written.push_str(line);
+				written.push('\n');
+			}
+		}
+		if !placed {
+			written.push_str(requirement.line().as_str());
+		}
+		Self { text: written }
+	}
+
+	method& write() -> Result<(), IoError> {
+		write_file(MOD_FILE, self.text.as_str())
+	}
+}
