@@ -397,6 +397,22 @@ impl Typing {
 		self.evaluator.renew(name, event, turn)
 	}
 
+	/// The expression the place at `node` is a part of: `x` of `x.a[i]`, `f()` of `f().a`, and
+	/// the expression itself when it is no field or item of another.
+	method& whole_of(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == FIELD {
+			return self.whole_of(Access::of(&found).base);
+		}
+		if found.kind == INDEX {
+			return self.whole_of(Index::of(&found).base);
+		}
+		if found.kind == CAST {
+			return self.whole_of(Cast::of(&found).value);
+		}
+		node
+	}
+
 	/// The name at the root of the place the expression at `node` is: `x` of `x.a.b`, `&x.a` and
 	/// `*x`. Empty when it is not a place under a name.
 	method& root_of(node: usize) -> str {

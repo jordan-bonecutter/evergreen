@@ -1743,6 +1743,25 @@ impl Solving {
 
 	/// `target = value`: the value is asked to be what the target is. `x += y` is the operator's
 	/// method between what `x` is and `y`.
+	/// Whether the expression at `node`, found to be `typed`, is a place that is still there
+	/// after the statement: a name, what `*p` reaches, a part of either, or a part of a made
+	/// value that a pointer in it reaches. A made value itself is not one, and neither is a
+	/// part of one that lies in it. Where the type is not yet known, a part is taken to last.
+	method& lasts(typing: &Typing, node: usize, typed: Option<Typed>) -> bool {
+		let whole = typing.whole_of(node);
+		let found = *typing.evaluator.tree.nodes.try_index(whole).or_panic();
+		if found.kind == NAME
+			|| found.kind == PATH
+			|| (found.kind == UNARY && Unary::of(&found).operator == DEREF)
+		{
+			return true;
+		}
+		if whole == node {
+			return false;
+		}
+		typed is None || (typed as Some).indirect
+	}
+
 	mut method& assign(typing: &mut Typing, assign: Assign) {
 		self.aimed = !self.stated
 			&& typing.evaluator.tree.nodes.try_index(assign.target).or_panic().kind == FIELD;
@@ -1750,6 +1769,12 @@ impl Solving {
 		let target = self.expr(typing, assign.target, Self::any());
 		self.target = 0;
 		self.aimed = false;
+		if !self.stated && !self.probing && !self.lasts(typing, assign.target, target) {
+			typing.evaluator.fail(
+				typing.evaluator.at(assign.target),
+				"this is a value made here, which is gone when the statement ends, so assigning to it changes nothing: what is assigned is a name, a field or an item of one, or what a pointer reaches",
+			);
+		}
 		if replace(bool)(&mut self.supposing, false) {
 			self.said(typing, assign.value, type_named(typing.integer));
 			return;
