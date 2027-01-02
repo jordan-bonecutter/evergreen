@@ -209,18 +209,28 @@ arm32_day() {
 }
 arm32_tests() {
 	local source name day
-	for source in tests/*.evg; do
-		name=$(basename "$source" .evg)
+	mkdir -p build/arm32/check
+	for source in tests/*.evg tests/check/*.evg; do
+		name=${source#tests/}
+		name=${name%.evg}
 		cached "arm32/$name" "file tests/$name.out" "tool qemu-arm" "tool qemu-arm-static" -- arm32 "$name" "$1"
 	done
 	for day in aoc/2025/day[0-9][0-9]; do
 		cached "arm32/$(basename "$day")" "glob $day/*.answers" "glob $day/*.txt" "tool qemu-arm" "tool qemu-arm-static" -- arm32_day "$day" "$1"
 	done
-	./build/stage2 compiler/main.evg --machine arm32 --platform arm32-linux --check -o build/arm32/evergreen
+}
+compiler32() {
+	./build/stage2 compiler/main.evg --machine arm32 --platform arm32-linux --check -o build/arm32/evergreen &&
+		"$1" build/arm32/evergreen compiler/main.evg --root "$PWD" --bundle build/library.bundle --stamp $2 -o build/arm32/stage2 &&
+		cmp build/arm32/stage2 build/stage2
+}
+arm32_compiler() {
 	if [ -n "$1" ]; then
-		echo "arm32 tests and days pass, and the compiler compiles for arm32"
+		cached arm32/compiler "file build/stage2" "tool qemu-arm" "tool qemu-arm-static" -- compiler32 "$1" "$2"
+		echo "arm32 tests pass and the arm32 compiler builds the same x86_64 compiler"
 	else
-		echo "arm32 tests, days and the compiler compile; not run: no qemu-arm"
+		./build/stage2 compiler/main.evg --machine arm32 --platform arm32-linux --check -o build/arm32/evergreen
+		echo "arm32 tests compile; not run: no qemu-arm"
 	fi
 }
 compiler() {
@@ -270,6 +280,7 @@ else
 	echo "x86_64/v3 tests skipped: this processor has no $lacking"
 fi
 lane arm_compiler "$arm" "$commit"
+lane arm32_compiler "$arm32" "$commit"
 lane suite tests/library.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	lane example "$example"

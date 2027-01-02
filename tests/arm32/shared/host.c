@@ -77,6 +77,9 @@ int main(int argc, char **argv) {
 	unsigned (*tally)(unsigned) = entry(argc, argv, "tally");
 	double (*through)(void *, void *, void *, void *, double, float) = entry(argc, argv, "through");
 	say("blend %.1f halve %.1f\n", blend(1, 1.5, 3, 0.25f), (double)halve(9));
+	long (*many)(long, long, long, long, long, long, long, long, long, long) = entry(argc, argv, "many");
+	double (*mixed)(long, double, long, float, double, double, float, double, double, double, float, double) = entry(argc, argv, "mixed");
+	say("many %d mixed %.1f\n", (int)many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), mixed(3, 1.5, 2, 0.5f, 1, 2, 3, 4, 5, 6, 0.5f, 0.25));
 	unsigned long long wide = joined(0x12345678, 0x9abcdef0);
 	say("joined %d %d\n", (int)(wide >> 32 == 0x12345678), (int)((unsigned)wide == 0x9abcdef0));
 	say("depth %d tally %d\n", (int)depth(1000), (int)tally(100));

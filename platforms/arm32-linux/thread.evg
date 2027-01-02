@@ -1,0 +1,129 @@
+use machine::{asm::*, register::*};
+use platform::{elf::INITIAL_STACK, started::Started, system::{mmap, stack_start, storage}};
+use std::{
+	heap::{storage::SHELVES, shelf::Shelf},
+	alloc::out_of_memory,
+	functional::call_once::CallOnce,
+	io::panic,
+	mem::replace,
+	option::Option,
+};
+
+const THREAD_STACK = 1 << 23;
+const GUARD = 4096;
+const HOME_BYTES = 0x410;
+const THREAD = 0x350F00;
+const ABOVE = 0x208;
+
+/// `clone`, for a thread that goes on in the frame it was started from: the frame and the
+/// `ABOVE` bytes over it are copied to the top of the new stack, and the child alone takes the
+/// copy as its frame and `R5` as its storage. `R0` is the flags, `R1` the top of the new
+/// stack, `R2` and `R4` where the kernel writes and later clears the thread's number.
+ideal fn cloning() -> list(Byte) {
+	let copy = word(0xE7900000 | (SP.code << 16) | (LR.code << 12) | R3.code)
+		++ word(0xE7800000 | (R1.code << 16) | (LR.code << 12) | R3.code)
+		++ add_ri(R3, R3, 4)
+		++ three(COMPARE, R0, R3, R6);
+	add_ri(R6, FP, ABOVE)
+		++ three(SUB, R6, R6, SP)
+		++ three(SUB, R1, R1, R6)
+		++ mov_ri(R3, 0)
+		++ copy
+		++ jump_on(BELOW, -copy.len() - 4)
+		++ three(SUB, R6, FP, SP)
+		++ three(ADD, R6, R1, R6)
+		++ mov_ri(R3, 0)
+		++ system_call(120)
+		++ compare_constant(R0, 0)
+		++ move_if(EQUAL, FP, R6)
+		++ move_if(EQUAL, R10, R5)
+}
+
+fn raw_clone(flags: usize, stack: usize, parent: usize, child: usize, home: usize) -> isize
+	= register_op(cloning(), operands: [R0, R1, R2, R4, R5], result: R0, clobbers: [R1, R3, R6]);
+
+fn raw_leave() -> never = register_op(mov_ri(R0, 0) ++ system_call(1), operands: []);
+
+fn raw_wait(word: usize, seen: usize) -> isize
+	= register_op(
+		mov_ri(R1, 0) ++ mov_ri(R3, 0) ++ system_call(240),
+		operands: [R0, R2],
+		result: R0,
+		clobbers: [R1, R3],
+	);
+
+fn raw_protect(address: usize, length: usize, protection: isize) -> isize
+	= register_op(system_call(125), operands: [R0, R1, R2], result: R0);
+
+fn raw_unmap(address: usize, length: usize) -> isize
+	= register_op(system_call(91), operands: [R0, R1], result: R0);
+
+fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (RA, RB)
+	where !shares(A) && !shares(B)
+	by {trustme}
+{
+	let mapped = mmap(0, THREAD_STACK, 3, 0x20022, -1, 0);
+	if mapped < 0 {
+		out_of_memory();
+	}
+	let low = mapped.into_usize();
+	raw_protect(low, GUARD, 0);
+	let heap = low + THREAD_STACK - HOME_BYTES;
+	*forge(&mut usize, heap + INITIAL_STACK) = stack_start();
+	let started = Started<RA, A> {
+		tid: 0,
+		task: Option<A>::Some(task),
+		result: Option<RA>::None(),
+	};
+	let home = &mut started as usize;
+	let tid = raw_clone(THREAD, heap, home, home, heap);
+	if tid == 0 {
+		run<RA, A>(forge(&mut Started<RA, A>, home));
+		raw_leave();
+	}
+	if tid < 0 {
+		panic("cannot start a thread\n");
+	}
+	let mine = here.call(());
+	wait(forge(&volatile u32, home));
+	let other = forge(&mut array(usize, 64), heap);
+	for index in SHELVES..64 {
+		let from = &mut other[index] as &mut Shelf;
+		let into = &mut storage()[index] as &mut Shelf;
+		while !from.is_empty() {
+			into.push(from.pop() as Ok);
+		}
+	}
+	raw_unmap(low, THREAD_STACK);
+	(finished<RA, A>(forge(&mut Started<RA, A>, home)), mine)
+}
+
+#[no_inline]
+fn finished<RA, A>(started: &mut Started<RA, A>) -> RA {
+	replace(Option<RA>)(&mut started.result, Option<RA>::None()).expect(
+		"a thread ended without its result"
+	)
+}
+
+#[no_inline]
+fn run<RA, A: CallOnce<(), RA>>(started: &mut Started<RA, A>) {
+	let task = replace(Option<A>)(&mut started.task, Option<A>::None());
+	if task is Some {
+		started.result = Option<RA>::Some((task as Some).call(()));
+	}
+}
+
+#[no_inline]
+fn wait(word: &volatile u32) {
+	while true {
+		let seen = *word;
+		if seen == 0 {
+			return;
+		}
+		futex_wait(word, seen);
+	}
+}
+
+fn futex_wait(word: &volatile u32, seen: u32) by {trustme} {
+	raw_wait(word as usize, seen.into_usize());
+}

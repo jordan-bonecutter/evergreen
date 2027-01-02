@@ -1,0 +1,110 @@
+use machine::{asm::*, register::*};
+
+ideal fn swapping() -> list(Byte) {
+	let attempt = load_exclusive(R0, R3)
+		++ three(COMPARE, R0, R0, R1)
+		++ jump_on(UNEQUAL, 16)
+		++ store_exclusive(IP, R2, R3)
+		++ compare_constant(IP, 0);
+	BARRIER ++ attempt ++ jump_on(UNEQUAL, -attempt.len() - 4) ++ BARRIER
+}
+
+fn raw_compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
+	= register_op(swapping(), operands: [R3, R1, R2], result: R0);
+
+/// Writes `new_value` where `x` holds `old_value`, in one instant, and gives what `x` held.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it; and all of them, on every word, fall in one order that every thread
+/// agrees on. ARMv7 orders nothing by itself, so each operation here stands between two full
+/// barriers (`dmb ish`), and one that writes is a loop of `ldrex` and `strex` that starts again
+/// when another processor wrote the word in between.
+fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
+	ensures atomic(
+		result == old(*x)
+			&& (old(*x) == old_value => *x == new_value)
+			&& (old(*x) != old_value => *x == old(*x))
+	)
+	by {trustme}
+{
+	raw_compare_and_swap(x, old_value, new_value)
+}
+
+fn raw_atomic_store(x: &volatile usize, value: usize)
+	= register_op(BARRIER ++ access(false, R1, R0, 0, 4) ++ BARRIER, operands: [R0, R1]);
+
+/// Writes `value` in one instant.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it; and all of them, on every word, fall in one order that every thread
+/// agrees on. ARMv7 orders nothing by itself, so each operation here stands between two full
+/// barriers (`dmb ish`), and one that writes is a loop of `ldrex` and `strex` that starts again
+/// when another processor wrote the word in between.
+fn atomic_store(x: &volatile usize, value: usize) ensures atomic(*x == value) by {trustme} {
+	raw_atomic_store(x, value);
+}
+
+fn raw_atomic_load(x: &volatile usize) -> usize
+	= register_op(BARRIER ++ access(true, R0, R1, 0, 4) ++ BARRIER, operands: [R1], result: R0);
+
+/// Reads `x` in one instant.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it; and all of them, on every word, fall in one order that every thread
+/// agrees on. ARMv7 orders nothing by itself, so each operation here stands between two full
+/// barriers (`dmb ish`), and one that writes is a loop of `ldrex` and `strex` that starts again
+/// when another processor wrote the word in between.
+fn atomic_load(x: &volatile usize) -> usize
+	ensures atomic(result == old(*x) && *x == old(*x))
+	by {trustme}
+{
+	raw_atomic_load(x)
+}
+
+ideal fn adding(opcode: Integer) -> list(Byte) {
+	let attempt = load_exclusive(R0, R3)
+		++ three(opcode, IP, R0, R1)
+		++ store_exclusive(LR, IP, R3)
+		++ compare_constant(LR, 0);
+	BARRIER ++ attempt ++ jump_on(UNEQUAL, -attempt.len() - 4) ++ BARRIER
+}
+
+fn raw_fetch_add(x: &volatile usize, value: usize) -> usize
+	= register_op(adding(ADD), operands: [R3, R1], result: R0);
+
+/// Adds `value` in one instant and gives what `x` held; the sum is promised only where it fits.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it; and all of them, on every word, fall in one order that every thread
+/// agrees on. ARMv7 orders nothing by itself, so each operation here stands between two full
+/// barriers (`dmb ish`), and one that writes is a loop of `ldrex` and `strex` that starts again
+/// when another processor wrote the word in between.
+fn fetch_add(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (old(*x) + value <= usize::MAX => *x == old(*x) + value))
+	by {trustme}
+{
+	raw_fetch_add(x, value)
+}
+
+fn raw_fetch_sub(x: &volatile usize, value: usize) -> usize
+	= register_op(adding(SUB), operands: [R3, R1], result: R0);
+
+/// Takes `value` away in one instant and gives what `x` held; the difference is promised only
+/// where it is not negative.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it; and all of them, on every word, fall in one order that every thread
+/// agrees on. ARMv7 orders nothing by itself, so each operation here stands between two full
+/// barriers (`dmb ish`), and one that writes is a loop of `ldrex` and `strex` that starts again
+/// when another processor wrote the word in between.
+fn fetch_sub(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (value <= old(*x) => *x == old(*x) - value))
+	by {trustme}
+{
+	raw_fetch_sub(x, value)
+}

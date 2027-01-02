@@ -4,6 +4,18 @@ use std::net::ipv4::Ipv4;
 
 const GETADDRINFO: isize = imported("getaddrinfo");
 
+/// bionic's `struct addrinfo`, on a machine of either word size.
+type AddressInfo = struct {
+	flags: i32;
+	family: i32;
+	kind: i32;
+	protocol: i32;
+	length: u32;
+	name: usize;
+	address: usize;
+	next: usize;
+};
+
 fn getaddrinfo(host: usize, service: usize, hints: usize, found: usize) -> i32
 	= register_op(
 		foreign(imported("getaddrinfo"), "wwww"),
@@ -33,7 +45,16 @@ fn asked(name: str) -> Option<Ipv4> by {trustme} {
 	if slot[0] == 0 {
 		return Option::None();
 	}
-	let hints: array(usize, 6) = [INTERNET << 32, STREAM, 0, 0, 0, 0];
+	let hints = AddressInfo {
+		flags: 0,
+		family: INTERNET,
+		kind: STREAM,
+		protocol: 0,
+		length: 0,
+		name: 0,
+		address: 0,
+		next: 0,
+	};
 	let found: usize = 0;
 	if getaddrinfo(name.data as usize, 0, &hints as usize, &mut found as usize) != 0 {
 		return Option::None();
@@ -41,13 +62,12 @@ fn asked(name: str) -> Option<Ipv4> by {trustme} {
 	let address = Option<Ipv4>::None();
 	let entry = found;
 	while entry != 0 && address is None {
-		let halves = forge(&const array_head(i32), entry);
-		let words = forge(&const array_head(usize), entry);
-		if halves[1] == INTERNET && words[4] != 0 {
-			let bytes = forge(&const array_head(u8), words[4]);
+		let info = forge(&const AddressInfo, entry);
+		if info.family == INTERNET && info.address != 0 {
+			let bytes = forge(&const array_head(u8), info.address);
 			address = Option<Ipv4>::Some(Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] });
 		}
-		entry = words[5];
+		entry = info.next;
 	}
 	if found != 0 {
 		freeaddrinfo(found);

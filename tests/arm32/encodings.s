@@ -462,3 +462,8 @@ beq #8
 strb r3, [r2], #1
 subs r9, r9, #1
 bne #-16
+dmb ish
+ldrex r0, [r3]
+ldrex r9, [r8]
+strex r12, r2, [r3]
+strex lr, r12, [r9]

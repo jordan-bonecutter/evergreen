@@ -64,6 +64,7 @@ library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$ZONEINFO"
 library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$ZONEINFO"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 library x86_64 x86_64-windows "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library arm32 arm32-linux "$WEB|$JNI|$WIDE|$OBJC"
 shadowed() {
 	local platform
 	for platform in $(printf '%s\n' "${platforms[@]}" | sort -u); do
@@ -99,6 +100,12 @@ for machine in aarch64 wasm32; do
 		exit 1
 	fi
 done
+differing=$(awk -F'\t' 'NR == FNR { seen[$1] = $2; next } ($1 in seen) && seen[$1] != $2 { print $1 }' \
+	<(contracts x86_64) <(contracts arm32))
+if [ -n "$differing" ] || ! diff <(contracts x86_64 | clauses | uniq) <(contracts arm32 | clauses | uniq); then
+	echo "FAIL library/contracts: the trusted number contracts of x86_64 and arm32 differ${differing:+ at }$differing"
+	exit 1
+fi
 cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
 untyped() {
 	root=build/untyped

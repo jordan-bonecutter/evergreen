@@ -1,0 +1,45 @@
+use machine::{asm::*, register::*};
+
+/// Asks the kernel to kill this process (`SIGKILL`) when the thread that forked it ends,
+/// however it ends. A parent that ended before the call is not noticed: compare `parent_id`
+/// with it after.
+fn die_with_parent() -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(R0, 1) ++ mov_ri(R1, 9) ++ system_call(172),
+		operands: [],
+		result: R0,
+		clobbers: [R1],
+	);
+
+/// This process's number.
+fn process_id() -> isize by {trustme} = register_op(system_call(20), operands: [], result: R0);
+
+/// The number of the process that is this one's parent now.
+fn parent_id() -> isize by {trustme} = register_op(system_call(64), operands: [], result: R0);
+
+fn raw_limit_addresses(limits: &array(u64, 2)) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(R0, 0) ++ mov_ri(R1, 9) ++ mov_ri(R3, 0) ++ system_call(369),
+		operands: [R2],
+		result: R0,
+		clobbers: [R1, R3],
+	);
+
+/// Lets this process, and each it forks, map at most `bytes` of memory: past that the kernel
+/// refuses it more, as when memory has run out.
+fn limit_memory(bytes: u64) -> isize {
+	raw_limit_addresses(&[bytes, bytes])
+}
+
+/// Runs this process after others when the processors are busy: `nice` from 0 to 19, the
+/// highest giving way the most.
+fn give_way(nice: isize) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(R0, 0) ++ mov_ri(R1, 0) ++ system_call(97),
+		operands: [R2],
+		result: R0,
+		clobbers: [R1],
+	);

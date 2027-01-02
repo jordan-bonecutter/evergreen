@@ -531,8 +531,21 @@ an argument on the stack takes cells of a word.
 - The vectors are the software lanes of wasm32, shared from
   `machines/parts/word_lanes/`.
 
-`tests/arm32/encodings.sh` holds every encoder to `llvm-mc`, and `verify.sh`
-runs every test under `qemu-arm` when it is installed.
+- An atomic operation (`platforms/parts/threads_arm32/atomic.evg`) stands
+  between two `dmb ish`, and one that writes is a loop of `ldrex` and `strex`.
+  A thread (`platforms/arm32-linux/thread.evg`) is `clone` into a copy of the
+  frame that started it, as on x86_64; where x86_64 finds a thread's storage
+  through `fs`, arm32 gives the child its own `R10`.
+
+`tests/arm32/encodings.sh` holds every encoder to `llvm-mc`. When `qemu-arm`
+is installed `verify.sh` runs every test, `tests/check` (threads, channels,
+mutexes) and every day of `aoc/2025` for arm32, and has the compiler built
+for arm32 compile the compiler to the bytes the x86_64 one gives;
+`tests/library.sh` verifies for `arm32-linux` every library file it verifies
+for `x86_64-linux`. Not there: a program linked for the system's `ld.so`
+(`platform::library`, EGL and GBM), which on a 32-bit ARM Linux would call C
+with floats in VFP registers, a convention `machines/arm32/shared` does not
+have; and Android's `NativeActivity`, whose glue counts in 8-byte words.
 
 ### A shared object
 

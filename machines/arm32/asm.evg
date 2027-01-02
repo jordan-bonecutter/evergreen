@@ -49,6 +49,8 @@ const ALWAYS: Integer = 14;
 
 const SYSTEM_CALL: list(Byte) = [0x00, 0x00, 0x00, 0xEF];
 const TRAP: list(Byte) = [0xF0, 0x00, 0xF0, 0xE7];
+/// `dmb ish`: every write before it is seen by every processor before any after it.
+const BARRIER: list(Byte) = [0x5B, 0xF0, 0x7F, 0xF5];
 const PUSH_FRAME: list(Byte) = [0x00, 0x48, 0x2D, 0xE9];
 const POP_FRAME: list(Byte) = [0x00, 0x88, 0xBD, 0xE8];
 
@@ -284,6 +286,20 @@ ideal fn set(condition: Integer, to: Register) -> list(Byte) {
 
 ideal fn move_if(condition: Integer, to: Register, from: Register) -> list(Byte) {
 	operate(condition, MOVE, to, R0, from.code)
+}
+
+/// `ldrex`: reads the word at `base` and marks it as this processor's to write.
+ideal fn load_exclusive(to: Register, base: Register) -> list(Byte) {
+	word(0xE1900F9F | (base.code << 16) | (to.code << 12))
+}
+
+/// `strex`: writes `value` at `base` if no processor wrote there since this one's
+/// `load_exclusive`, and leaves 0 in `failed` if it did write, 1 if not.
+ideal fn store_exclusive(failed: Register, value: Register, base: Register) -> list(Byte) {
+	if failed.code == value.code || failed.code == base.code {
+		fail("`strex` tells whether it wrote in a register of its own");
+	}
+	word(0xE1800F90 | (base.code << 16) | (failed.code << 12) | value.code)
 }
 
 /// A system call keeps `R7`, which carries its number, as the kernel keeps every register but

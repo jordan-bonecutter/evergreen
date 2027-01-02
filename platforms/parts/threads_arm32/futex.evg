@@ -1,0 +1,34 @@
+use machine::{asm::*, register::*};
+
+const SLEEP = 0x80;
+const WAKE = 0x81;
+const EVERYONE: usize = 0x7FFFFFFF;
+
+fn raw_sleep(word: usize, seen: usize) -> isize
+	= register_op(
+		mov_ri(R1, SLEEP) ++ mov_ri(R3, 0) ++ system_call(240),
+		operands: [R0, R2],
+		result: R0,
+		clobbers: [R1, R3],
+	);
+
+fn raw_wake(word: usize, most: usize) -> isize
+	= register_op(
+		mov_ri(R1, WAKE) ++ system_call(240),
+		operands: [R0, R2],
+		result: R0,
+		clobbers: [R1],
+	);
+
+/// Sleeps while `word` holds `seen`, until a `futex_wake` of it. It may return early, so its
+/// caller asks again whatever it waits for: it promises nothing. The kernel compares and falls
+/// asleep in one step as `futex_wake` sees it, so a change made before the wake is never slept
+/// through.
+fn futex_sleep(word: &volatile usize, seen: usize) by {trustme} {
+	raw_sleep(word as usize, seen);
+}
+
+/// Wakes up to `most` of this process's threads asleep on `word`, which it only reads.
+fn futex_wake(word: &volatile usize, most: usize) by {trustme} {
+	raw_wake(word as usize, most);
+}
