@@ -5,6 +5,7 @@ use {
 	value::Value,
 };
 use function_id::{FunctionId, function_named};
+use handing::Handing;
 use std::{collections::map::HashMap, mem::replace};
 use trait_homes::out_of_sight;
 use type_id::{TypeId, type_named};
@@ -32,6 +33,7 @@ type Solving = struct {
 	declared: Vec<Option<TypeId>>;
 	seen: HashMap<usize, bool>;
 	pending: Vec<usize>;
+	depth: usize;
 	scope: usize;
 	result: Option<TypeId>;
 	open: bool;
@@ -64,6 +66,8 @@ type Solving = struct {
 };
 
 impl Solving {
+	const DEEPEST = 400;
+
 	fn new() -> Self {
 		Self {
 			found: HashMap<usize, Typed>::new(),
@@ -72,6 +76,7 @@ impl Solving {
 			declared: Vec<Option<TypeId>>::new(),
 			seen: HashMap<usize, bool>::new(),
 			pending: Vec<usize>::new(),
+			depth: 0,
 			scope: 0,
 			result: Option::None(),
 			open: false,
@@ -1061,6 +1066,10 @@ impl Solving {
 			&& typing.kind(typing.bare((subject as Some).ty.into_usize())) == TypeInfo::UNION
 		{
 			self.written_value(typing, binary.right);
+			let same = self.operator(typing, EQ, typing.known.word, typing.known.word, at);
+			if same is Some && !self.stated {
+				self.note(typing.evaluator.spot, same as Some);
+			}
 		}
 		Self::solved(typing.known.boolean)
 	}
@@ -1388,6 +1397,13 @@ impl Solving {
 		}
 		let spot = replace(usize)(&mut typing.evaluator.spot, node);
 		self.last = Option::None();
+		self.depth += 1;
+		if self.depth > Self::DEEPEST {
+			typing.evaluator.fail(
+				typing.evaluator.at(node),
+				"this is nested more than {Self::DEEPEST} levels deep".into(),
+			);
+		}
 		let solved = if self.stated {
 			self.claimed(typing, node, expected)
 		} else {
@@ -1412,6 +1428,7 @@ impl Solving {
 		}
 		self.last = Option::None();
 		self.drafted = Option::None();
+		self.depth -= 1;
 		self.rest(typing, node);
 		solved
 	}
@@ -1621,6 +1638,7 @@ impl Solving {
 		}
 		if found.kind == FORMATTED {
 			if self.ideal(typing, Formatted::of(&found).literal) is Some {
+				self.spelt(typing, typing.known.text, typing.evaluator.at(node));
 				return Self::solved(typing.known.text);
 			}
 			return self.expr(typing, Formatted::of(&found).written, expected);
@@ -1667,7 +1685,7 @@ impl Solving {
 		}
 		if found.kind == EACH {
 			let each = Each::of(&found);
-			let item = self.item(typing, each.iterable, typing.evaluator.at(node));
+			let item = self.item(typing, node, each.iterable, typing.evaluator.at(node));
 			if item is None {
 				self.pass(typing, each.iterable);
 			}
@@ -2075,6 +2093,16 @@ impl Solving {
 		if first is None || signature.result == 0 {
 			return Self::unsolved();
 		}
+		self.drafted = Option::Some(Calling {
+			function: function.into_usize(),
+			signature: signature,
+			first: self.lent.len,
+			count: given.len,
+			swapped: false,
+			negation: 0,
+			shape: if wanted == 2 { Calling::PACKED } else { Calling::SPREAD },
+		});
+		self.lent.extend(&given);
 		Self::solved(typing.returned(function.into_usize(), signature, &given))
 	}
 
@@ -2112,7 +2140,20 @@ impl Solving {
 			}
 			signature = typing.tied_to(run.into_usize(), signature, &texts, at);
 		}
-		self.gathered(typing, run, signature, given, first, at)
+		let gathered = self.gathered(typing, run, signature, given, first, at);
+		if gathered is Some && self.drafted is Some {
+			let drafted = self.drafted as Some;
+			self.last = Option::Some(Calling {
+				function: drafted.function,
+				signature: drafted.signature,
+				first: drafted.first,
+				count: drafted.count,
+				swapped: false,
+				negation: 0,
+				shape: if given == Tree::EMPTY { Calling::UNPASSED } else { drafted.shape },
+			});
+		}
+		gathered
 	}
 
 	/// What a type calls the place the expression at `node` is, empty when it is not a place
@@ -2215,6 +2256,7 @@ impl Solving {
 			count: given.len,
 			swapped: false,
 			negation: 0,
+			shape: Calling::EACH,
 		});
 		self.lent.extend(&given);
 		Self::solved(typing.returned(function.into_usize(), signature, &given))
@@ -2283,6 +2325,7 @@ impl Solving {
 			count: 1,
 			swapped: false,
 			negation: 0,
+			shape: Calling::EACH,
 		});
 		self.lent.push(first.into_usize());
 		Self::solved(typing.returned(method.into_usize(), signature, &given))
@@ -2539,7 +2582,7 @@ impl Solving {
 		if typing.pointee(found) == 0 || typing.evaluator.unsealed(found) != 0 {
 			return Self::unsolved();
 		}
-		if !typing.depends(id) && !out_of_sight(typing.evaluator, self.scope, id) {
+		if !out_of_sight(typing.evaluator, self.scope, id) {
 			self.last = Option::Some(Calling {
 				function: id,
 				signature: signature,
@@ -2547,6 +2590,7 @@ impl Solving {
 				count: 2,
 				swapped: false,
 				negation: 0,
+				shape: Calling::EACH,
 			});
 			self.lent.extend(&given);
 		}
@@ -2883,9 +2927,7 @@ impl Solving {
 			signature = typing.tied_to(id, signature, &texts, at);
 		}
 		let given = self.called(typing, function, signature, list, Self::any());
-		if !tying {
-			self.last = self.drafted;
-		}
+		self.last = self.drafted;
 		given
 	}
 
@@ -2960,7 +3002,11 @@ impl Solving {
 			}
 			let signature = Self::signed(typing, method);
 			let first = Self::aimed(typing, holder, method, Self::raw(expected));
-			return self.gathered(typing, method, signature, call.arguments, first, at);
+			let given = self.gathered(typing, method, signature, call.arguments, first, at);
+			if !out_of_sight(typing.evaluator, self.scope, sent) {
+				self.last = self.drafted;
+			}
+			return given;
 		}
 		let function = function_named(item?)?;
 		let id = function.into_usize();
@@ -3104,12 +3150,20 @@ impl Solving {
 		let function = function_named(typing.evaluator.deduce(id, scope, at));
 		typing.evaluator.scopes.close(scope, mark);
 		let made = function?;
-		if typing.is_ideal(made.into_usize()) || typing.depends(made.into_usize()) {
+		let tying = typing.evaluator.ideals != 0 && typing.depends(made.into_usize());
+		if typing.is_ideal(made.into_usize())
+			|| (typing.depends(made.into_usize())
+				&& (!tying || self.adrift || !plain || first != 0))
+		{
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, made);
 		if signature.parameters.count != given.len + first || signature.result == 0 {
 			return Self::unsolved();
+		}
+		if tying {
+			let texts = self.spellings(typing, made.into_usize(), arguments);
+			signature = typing.tied_to(made.into_usize(), signature, &texts, at);
 		}
 		self.argued = arguments;
 		let passed = Vec<usize>::new();
@@ -3139,6 +3193,23 @@ impl Solving {
 			passed.push(
 				typing.passed_as(given[i], typing.evaluator.parameter(signature, first + i), false)
 			);
+		}
+		if plain && !self.stated {
+			self.last = Option::Some(Calling {
+				function: made.into_usize(),
+				signature: signature,
+				first: self.lent.len,
+				count: first + count,
+				swapped: false,
+				negation: 0,
+				shape: Calling::EACH,
+			});
+			if first == 1 {
+				self.lent.push(*passed.try_index(0).or_panic());
+			}
+			for i in 0..count {
+				self.lent.push(*given.try_index(i).or_panic());
+			}
 		}
 		Self::solved(typing.returned(made.into_usize(), signature, &passed))
 	}
@@ -3246,6 +3317,7 @@ impl Solving {
 			} else {
 				0
 			},
+			shape: Calling::EACH,
 		})
 	}
 
@@ -3313,10 +3385,63 @@ impl Solving {
 				count: 1,
 				swapped: false,
 				negation: 0,
+				shape: Calling::EACH,
 			},
 		);
 		self.lent.push((first as Some).into_usize());
 		self.note(node, same as Some);
+	}
+
+	/// How a function signed `signature` that stands for `target` hands its arguments on.
+	fn handed(typing: &mut Typing, target: usize, signature: Signature) -> Handing {
+		let have = typing.evaluator.signature(target);
+		let taken = have.parameters.count;
+		let count = signature.parameters.count;
+		let passed = Vec<usize>::new();
+		let first: usize = if count == 0 { 0 } else { typing.evaluator.parameter(signature, 0) };
+		let own: usize = if taken != 0
+			&& count != 0
+			&& (typing.evaluator.parameter(have, 0) == first
+				|| typing.pointee(typing.evaluator.parameter(have, 0)) == first
+				|| typing.pointee(first) == typing.evaluator.parameter(have, 0))
+		{
+			1
+		} else {
+			0
+		};
+		if taken != 0 && taken == count && typing.veiled(first) {
+			for i in 0..taken {
+				passed.push(typing.evaluator.parameter(have, i));
+			}
+			return Handing {
+				target: target,
+				have: have,
+				shape: Handing::UNVEILED,
+				own: own,
+				passed: passed,
+			};
+		}
+		if count != 2 || taken == own + 1 {
+			for position in 0..taken {
+				let i = count - taken + position;
+				let given = typing.evaluator.parameter(signature, i);
+				let taking = typing.evaluator.parameter(have, position);
+				passed.push(
+					if i < own || typing.pointee(given) == taking { taking } else { given }
+				);
+			}
+			return Handing {
+				target: target,
+				have: have,
+				shape: Handing::EACH,
+				own: own,
+				passed: passed,
+			};
+		}
+		if own == 1 {
+			passed.push(typing.evaluator.parameter(have, 0));
+		}
+		Handing { target: target, have: have, shape: Handing::SPREAD, own: own, passed: passed }
 	}
 
 	/// Records `calling` as the next call the node `node` makes: the first is the node's own, and a loop's are its test and its step in the order they run.
@@ -3442,6 +3567,7 @@ impl Solving {
 							count: 0,
 							swapped: false,
 							negation: 0,
+							shape: Calling::EACH,
 						});
 					}
 					return self.granted(typing, method, signature);
@@ -3456,6 +3582,7 @@ impl Solving {
 						count: 1,
 						swapped: false,
 						negation: 0,
+						shape: Calling::EACH,
 					});
 					self.lent.extend(&passed);
 				}
@@ -3592,16 +3719,24 @@ impl Solving {
 
 	/// What the variable of `for x in items` holds: the payload of the `Some` that `next` gives
 	/// when it is sent to the items, or to what `iter` gives of them when they have no `next`.
-	mut method& item(typing: &mut Typing, iterable: usize, at: usize) -> Option<Typed> {
+	mut method& item(
+		typing: &mut Typing,
+		node: usize,
+		iterable: usize,
+		at: usize,
+	) -> Option<Typed> {
 		let items = self.expr(typing, iterable, Self::any())?;
 		let ty = items.ty.into_usize();
+		let made: Option<Calling> = Option::None();
 		if typing.find(ty, "next", self.scope, at) == 0
 			&& typing.find(ty, "iter", self.scope, at) != 0
 		{
 			items = self.sent(typing, items, "iter", at)?;
+			made = self.drafted;
 		}
 		let held = self.bound(typing, items.ty.into_usize())?;
 		let next = self.sent(typing, held, "next", at)?.ty.into_usize();
+		let asked = self.drafted;
 		let make = typing.variant(typing.bare(next), "Some", at);
 		if make == 0 {
 			return Self::unsolved();
@@ -3616,6 +3751,24 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let given = self.plain(typing, method)?.ty.into_usize();
+		if asked is Some {
+			self.note(node, asked as Some);
+			self.note(
+				node,
+				Calling {
+					function: method.into_usize(),
+					signature: Self::signed(typing, method),
+					first: self.lent.len,
+					count: 0,
+					swapped: false,
+					negation: 0,
+					shape: Calling::EACH,
+				},
+			);
+			if made is Some {
+				self.note(node, made as Some);
+			}
+		}
 		self.bound(typing, given)
 	}
 
