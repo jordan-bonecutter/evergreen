@@ -1,0 +1,63 @@
+/// The orders coefficients are coded in: for each of the three scans (diagonal, horizontal,
+/// vertical) the sixteen places of a 4x4 block as `y * 4 + x`, and the sub-blocks of a block of
+/// 1, 2, 4 or 8 of them a side as `y * 8 + x`.
+type Scans = struct {
+	places: array(u8, 48);
+	blocks: array(u8, 768);
+};
+
+fn diagonal(side: usize, out: &mut array(u8, 64), wide: usize) {
+	let at: usize = 0;
+	for sum in 0..2 * side {
+		for x in 0..side {
+			if x <= sum && sum - x < side && at < 64 {
+				out[at] = ((sum - x) * wide + x).into_u8_trunc();
+				at += 1;
+			}
+		}
+	}
+}
+
+fn order(scan: usize, side: usize, wide: usize) -> array(u8, 64) {
+	let out: array(u8, 64) = [0; 64];
+	if scan == 0 {
+		diagonal(side, &mut out, wide);
+		return out;
+	}
+	for first in 0..side.min(8) {
+		for second in 0..side.min(8) {
+			let place = if scan == 1 { first * wide + second } else { second * wide + first };
+			out[(first * side.min(8) + second) & 63] = place.into_u8_trunc();
+		}
+	}
+	out
+}
+
+impl Scans {
+	fn new() -> Scans {
+		let made = Scans { places: [0; 48], blocks: [0; 768] };
+		for scan in 0..3 {
+			let places = order(scan, 4, 4);
+			for at in 0..16 {
+				made.places[scan * 16 + at] = places[at];
+			}
+			for size in 0..4 {
+				let blocks = order(scan, 1 << size, 8);
+				for at in 0..64 {
+					made.blocks[(scan * 4 + size) * 64 + at] = blocks[at];
+				}
+			}
+		}
+		made
+	}
+
+	/// The place `y * 4 + x` of coefficient `at` of a sub-block in `scan`.
+	method& place(scan: usize, at: usize) -> usize ensures result < 16 {
+		self.places[(scan.min(2) * 16 + at.min(15))].into_usize() & 15
+	}
+
+	/// The sub-block `y * 8 + x` coded at step `at` of a block `1 << size` sub-blocks a side.
+	method& block(scan: usize, size: usize, at: usize) -> usize ensures result < 64 {
+		self.blocks[(scan.min(2) * 4 + size.min(3)) * 64 + at.min(63)].into_usize() & 63
+	}
+}

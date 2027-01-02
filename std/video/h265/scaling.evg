@@ -1,0 +1,109 @@
+use std::video::{h264::stream::Stream, h265::scans::order};
+
+const INTRA: array(u8, 64) = [
+	16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 16, 17, 16, 17, 18, 17, 18, 18, 17, 18, 21, 19, 20,
+	21, 20, 19, 21, 24, 22, 22, 24, 24, 22, 22, 24, 25, 25, 27, 30, 27, 25, 25, 29, 31, 35, 35, 31,
+	29, 36, 41, 44, 41, 36, 47, 54, 54, 47, 65, 70, 65, 88, 88, 115,
+];
+const INTER: array(u8, 64) = [
+	16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 20, 20, 20,
+	20, 20, 20, 20, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 28, 28, 28, 28, 28,
+	28, 33, 33, 33, 33, 33, 41, 41, 41, 41, 54, 54, 54, 71, 71, 91,
+];
+
+/// The scaling lists of a sequence or picture: for each of the four block sizes and six kinds
+/// a list of 64 factors as `y * 8 + x` (16 as `y * 4 + x` for 4x4 blocks), and the factor of the
+/// first coefficient of the 16x16 and 32x32 ones.
+type Scaling = struct {
+	lists: array(u8, 1536);
+	firsts: array(u8, 24);
+};
+
+impl Scaling {
+	fn standard() -> Scaling {
+		let made = Scaling { lists: [16; 1536], firsts: [16; 24] };
+		let intra = INTRA;
+		let inter = INTER;
+		let places = order(0, 8, 8);
+		for size in 1..4 {
+			for matrix in 0..6 {
+				for at in 0..64 {
+					let place = places[at].into_usize() & 63;
+					made.lists[(size * 6 + matrix) * 64 + place] = if matrix < 3 {
+						intra[at]
+					} else {
+						inter[at]
+					};
+				}
+			}
+		}
+		made
+	}
+
+	mut method& copy(size: usize, matrix: usize, from: usize) {
+		let to = (size.min(3) * 6 + matrix.min(5)) * 64;
+		let source = (size.min(3) * 6 + from.min(5)) * 64;
+		for at in 0..64 {
+			self.lists[to + at] = self.lists[source + at];
+		}
+		self.firsts[size.min(3) * 6 + matrix.min(5)] = self.firsts[size.min(3) * 6 + from.min(5)];
+	}
+
+	fn parse(stream: &mut Stream) -> Scaling {
+		let standard = Scaling::standard();
+		let made = Scaling::standard();
+		let small = order(0, 4, 4);
+		let large = order(0, 8, 8);
+		for size in 0..4 {
+			let step: usize = if size == 3 { 3 } else { 1 };
+			for index in 0..6 / step {
+				let matrix = index * step;
+				let base = (size * 6 + matrix) * 64;
+				if !stream.flag() {
+					let back = stream.ue_below(index.into_u32() + 1).into_usize();
+					if back == 0 {
+						for at in 0..64 {
+							made.lists[base + at] = standard.lists[base + at];
+						}
+						made.firsts[size * 6 + matrix] = 16;
+					} else {
+						made.copy(size, matrix, matrix - back.min(index) * step);
+					}
+				} else {
+					let next: i32 = 8;
+					if size > 1 {
+						next = stream.se_within(-7, 247) + 8;
+						made.firsts[size * 6 + matrix] = next.max(1).min(255).into_u8_trunc();
+					}
+					let count: usize = if size == 0 { 16 } else { 64 };
+					for at in 0..count {
+						next = (next + stream.se_within(-128, 127) + 256) % 256;
+						if next == 0 {
+							stream.bad = true;
+						}
+						let place = if size == 0 {
+							small[at].into_usize() & 15
+						} else {
+							large[at].into_usize() & 63
+						};
+						made.lists[base + place] = next.max(1).min(255).into_u8_trunc();
+					}
+				}
+			}
+		}
+		made
+	}
+
+	/// The factor of the coefficient at `x`, `y` of a block `4 << size` a side of colour `colour`.
+	method& factor(size: usize, colour: usize, x: usize, y: usize) -> i32 {
+		let list = size.min(3) * 6 + colour.min(2);
+		if size == 0 {
+			return self.lists[list * 64 + (y & 3) * 4 + (x & 3)].into_i32();
+		}
+		if size > 1 && x == 0 && y == 0 {
+			return self.firsts[list].into_i32();
+		}
+		let shift = size.min(3) - 1;
+		self.lists[list * 64 + ((y >> shift) & 7) * 8 + ((x >> shift) & 7)].into_i32()
+	}
+}

@@ -1,0 +1,150 @@
+use std::{result::Result, video::{h264::stream::Stream, h265::{error::Error, scaling::Scaling}}};
+
+type Pps = struct {
+	id: usize;
+	sps: usize;
+	dependent: bool;
+	output_flag: bool;
+	extra_bits: u64;
+	hidden_signs: bool;
+	initial_qp: i32;
+	transform_skip: bool;
+	qp_delta: bool;
+	qp_group: usize;
+	cb_offset: i32;
+	cr_offset: i32;
+	slice_offsets: bool;
+	bypass: bool;
+	tiles: bool;
+	synchronized: bool;
+	tile_columns: usize;
+	tile_rows: usize;
+	uniform: bool;
+	column_widths: array(u16, 20);
+	row_heights: array(u16, 22);
+	across_tiles: bool;
+	across_slices: bool;
+	override_deblocking: bool;
+	unfiltered: bool;
+	beta: i32;
+	tc: i32;
+	scaled: bool;
+	scaling: Scaling;
+	header_extension: bool;
+} where {
+	fact sized = self.id < 64
+		&& self.sps < 16
+		&& 1 <= self.tile_columns
+		&& self.tile_columns <= 20
+		&& 1 <= self.tile_rows
+		&& self.tile_rows <= 22
+		&& -12 <= self.cb_offset
+		&& self.cb_offset <= 12
+		&& -12 <= self.cr_offset
+		&& self.cr_offset <= 12
+		&& self.qp_group <= 3
+		&& self.extra_bits <= 7;
+};
+
+impl Pps {
+	fn parse(payload: str) -> Result<Pps, Error> {
+		let stream = Stream::over(payload);
+		let id = stream.ue_below(64).into_usize();
+		let sps = stream.ue_below(16).into_usize();
+		let dependent = stream.flag();
+		let output_flag = stream.flag();
+		let extra_bits = (stream.read(3) & 7).into_u64();
+		let hidden_signs = stream.flag();
+		stream.skip(1);
+		stream.ue_below(15);
+		stream.ue_below(15);
+		let initial_qp = 26 + stream.se_within(-62, 25);
+		stream.skip(1);
+		let transform_skip = stream.flag();
+		let qp_delta = stream.flag();
+		let qp_group: usize = if qp_delta { stream.ue_below(4).into_usize() } else { 0 };
+		let cb_offset = stream.se_within(-12, 12);
+		let cr_offset = stream.se_within(-12, 12);
+		let slice_offsets = stream.flag();
+		stream.skip(2);
+		let bypass = stream.flag();
+		let tiles = stream.flag();
+		let synchronized = stream.flag();
+		let tile_columns: usize = 1;
+		let tile_rows: usize = 1;
+		let uniform = true;
+		let column_widths: array(u16, 20) = [0; 20];
+		let row_heights: array(u16, 22) = [0; 22];
+		let across_tiles = true;
+		if tiles {
+			tile_columns = stream.ue_below(20).into_usize() + 1;
+			tile_rows = stream.ue_below(22).into_usize() + 1;
+			uniform = stream.flag();
+			if !uniform {
+				for column in 0..tile_columns - 1 {
+					column_widths[column] = (stream.ue_below(1024) + 1).into_u16();
+				}
+				for row in 0..tile_rows - 1 {
+					row_heights[row] = (stream.ue_below(1024) + 1).into_u16();
+				}
+			}
+			across_tiles = stream.flag();
+		}
+		let across_slices = stream.flag();
+		let override_deblocking = false;
+		let unfiltered = false;
+		let beta: i32 = 0;
+		let tc: i32 = 0;
+		if stream.flag() {
+			override_deblocking = stream.flag();
+			unfiltered = stream.flag();
+			if !unfiltered {
+				beta = stream.se_within(-6, 6) * 2;
+				tc = stream.se_within(-6, 6) * 2;
+			}
+		}
+		let scaled = stream.flag();
+		let scaling = if scaled { Scaling::parse(&mut stream) } else { Scaling::standard() };
+		stream.skip(1);
+		stream.ue();
+		let header_extension = stream.flag();
+		if stream.flag() && stream.read(8) & 0xf0 != 0 {
+			return Result::Err(Error::EXTENSION);
+		}
+		if stream.failed() {
+			return Result::Err(Error::HEADER);
+		}
+		Result::Ok(Pps {
+			id: id,
+			sps: sps,
+			dependent: dependent,
+			output_flag: output_flag,
+			extra_bits: extra_bits,
+			hidden_signs: hidden_signs,
+			initial_qp: initial_qp,
+			transform_skip: transform_skip,
+			qp_delta: qp_delta,
+			qp_group: qp_group,
+			cb_offset: cb_offset,
+			cr_offset: cr_offset,
+			slice_offsets: slice_offsets,
+			bypass: bypass,
+			tiles: tiles,
+			synchronized: synchronized,
+			tile_columns: tile_columns,
+			tile_rows: tile_rows,
+			uniform: uniform,
+			column_widths: column_widths,
+			row_heights: row_heights,
+			across_tiles: across_tiles,
+			across_slices: across_slices,
+			override_deblocking: override_deblocking,
+			unfiltered: unfiltered,
+			beta: beta,
+			tc: tc,
+			scaled: scaled,
+			scaling: scaling,
+			header_extension: header_extension,
+		})
+	}
+}
