@@ -22,23 +22,17 @@ use main::{
 use std::collections::map::HashMap;
 
 /// Checks `root` as the editor's `documents` have it, writing to standard error what the
-/// check found, or stopping at the first error; with a `probe`, only what the prover knew
-/// there is written. The declarations around `spots`, errors already shown, are skipped; the
-/// library, or a file of it, is verified as `--library` verifies it, through the proof cache,
-/// marking the function each refusal of the prover blames and skipping the functions `skips`
-/// names, its `spots` only the errors found before proving.
-fn diagnose(
-	root: &Root,
-	documents: &Documents,
-	spots: &Vec<Location>,
-	skips: &Vec<usize>,
-	probe: Option<Location>,
-) {
+/// check found, or stopping at the first error before proving; with a `probe`, only what the
+/// prover knew there is written. The declarations around `spots`, errors already shown, are
+/// skipped; the library, or a file of it, is verified as `--library` verifies it, through the
+/// proof cache. Each function the prover refuses is a line that starts `E` and a tab, then
+/// the refusal as the compiler tells it, and after it what the prover knew there, each a line
+/// that starts `K` and a tab, ended by an empty line.
+fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Option<Location>) {
 	let library = root.kind == Root::LIBRARY || root.library_file();
 	let evaluator = loaded(root, documents);
 	let lowering = Lowering::new(&mut evaluator);
 	lowering.watch.on = true;
-	lowering.reporting = library;
 	skip(&mut lowering, spots, probe);
 	if root.kind == Root::PROGRAM {
 		enter_main(&mut lowering, root.path);
@@ -46,15 +40,19 @@ fn diagnose(
 	let check = Check::new(&mut lowering);
 	check.all();
 	let proofs = if library { Proofs::open(documents.compiler) } else { Proofs::closed() };
-	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, skips.clone());
+	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs);
 	if probe is Some {
 		verifier.probe = absolute(verifier.lowering.typing.evaluator, &(probe as Some));
 		verifier.all();
 		return;
 	}
-	verifier.all();
+	let refusals = verifier.all();
 	if library {
 		proofs.proven.save();
+	}
+	for i in 0..refusals.len {
+		eprint("E\t{lowering.typing.evaluator.modules.sources.told(&refusals[i])}\n");
+		eprint("{refusals[i].known}\n");
 	}
 	eprint(findings(&mut lowering, &check.borrows, documents));
 }

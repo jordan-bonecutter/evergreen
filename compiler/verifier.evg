@@ -12,6 +12,7 @@ use corners::{bounded, cornered};
 use culprit::{culprit, held_instead, meaning};
 use inst::{Inst, close, otherwise, little_endian};
 use integer::{Integer128, signed};
+use diagnostic::Diagnostic;
 use std::{collections::map::HashMap, mem::replace};
 
 /// One `Verifier` proves every routine's obligations (contracts, facts, indexes, `as`) once
@@ -33,7 +34,8 @@ type Verifier = struct {
 	once: HashMap<usize, usize>;
 	probe: usize;
 	erased: Vec<bool>;
-	unverified: Vec<usize>;
+	refused: Vec<usize>;
+	refusals: Vec<Diagnostic>;
 	own: bool;
 };
 
@@ -52,12 +54,7 @@ impl Verifier {
 	const IDEAL = 7;
 	const DEPTH = 2;
 
-	fn new(
-		lowering: &mut Lowering,
-		borrows: &mut Borrows,
-		proofs: &mut Proofs,
-		unverified: Vec<usize>,
-	) -> Self {
+	fn new(lowering: &mut Lowering, borrows: &mut Borrows, proofs: &mut Proofs) -> Self {
 		Self {
 			lowering: lowering,
 			borrows: borrows,
@@ -70,11 +67,14 @@ impl Verifier {
 			probe: 0,
 			erased: Vec<bool>::new(),
 			own: false,
-			unverified: unverified,
+			refused: Vec<usize>::new(),
+			refusals: Vec<Diagnostic>::new(),
 		}
 	}
 
-	mut method& all() {
+	/// Proves every routine, and gives what it refused: a routine's first refusal, and
+	/// nothing more of a declaration once one routine made from it is refused.
+	mut method& all() -> Vec<Diagnostic> {
 		self.erased = Effects::of(self.lowering);
 		self.lowering.mark_frozen();
 		self.quieten();
@@ -83,7 +83,7 @@ impl Verifier {
 			if probed is Some {
 				self.verify(probed as Some);
 			}
-			return;
+			return self.refusals.take();
 		}
 		for index in 0..self.lowering.program.routines.len {
 			if !self.proven(index)
@@ -98,21 +98,40 @@ impl Verifier {
 			{
 				self.lowering.serving = index;
 				self.verify(index);
-				self.proofs.learn();
+				if self.walk.refused {
+					self.refused.push(self.declared(index));
+				} else {
+					self.proofs.learn();
+				}
 			}
 			self.strip(index);
 		}
-		self.lowering.blame = 0;
+		self.refusals.take()
+	}
+
+	/// Where the function `index` was made from is declared, or 0 for a routine that stands
+	/// for no function with a result of its own.
+	mut method& declared(index: usize) -> usize {
+		if index >= self.lowering.queue.len {
+			return 0;
+		}
+		let id = *self.lowering.queue.try_index(index).or_panic();
+		if self.lowering.typing.evaluator.signature(id).result == 0 {
+			return 0;
+		}
+		self.lowering.typing.evaluator.tree.declarations
+			.try_index(
+				self.lowering.typing.evaluator.functions.try_index(id).or_panic().declaration
+			)
+			.or_panic().at
 	}
 
 	mut method& excluded(index: usize) -> bool {
-		if self.unverified.len == 0 || index >= self.lowering.queue.len {
+		if self.refused.len == 0 {
 			return false;
 		}
-		self.lowering.blames(index);
-		let at = self.lowering.blame;
-		self.lowering.blame = 0;
-		at != 0 && self.unverified.contains(&at)
+		let at = self.declared(index);
+		at != 0 && self.refused.contains(&at)
 	}
 
 	mut method& quieten() {
@@ -124,7 +143,7 @@ impl Verifier {
 			let routine = (*self.lowering.indexes.try_index(named.function).or_panic()).or_panic();
 			if !quiet.of(self.lowering, routine) {
 				let name = self.lowering.typing.spoken(named.function, named.at);
-				self.lowering.fail(
+				self.report(
 					named.at,
 					"`{name}` is named in a proposition, so it must be quiet: given the same arguments it gives the same answer and changes nothing; at {self.lowering.typing.evaluator.modules.sources.place(quiet.broken)} it stores, drops, or calls what is not quiet".into(),
 				);
@@ -387,7 +406,7 @@ impl Verifier {
 			&& self.lowering.typing.lemma(*self.lowering.queue.try_index(index).or_panic())
 		{
 			if !*self.erased.try_index(index).or_panic() {
-				self.lowering.fail(
+				self.report(
 					self.lowering.typing.evaluator.tree.declarations
 						.try_index(
 							self.lowering.typing.evaluator.functions
@@ -406,10 +425,6 @@ impl Verifier {
 	}
 
 	mut method& verify(index: usize) {
-		self.lowering.blame = 0;
-		if index < self.lowering.queue.len {
-			self.lowering.blames(index);
-		}
 		self.dropped.clear();
 		self.restart = true;
 		while self.restart {
@@ -477,6 +492,9 @@ impl Verifier {
 					return;
 				}
 			}
+			if self.walk.refused {
+				return;
+			}
 			if self.walk.cells.len >= limit {
 				limit = self.walk.prune(i);
 			}
@@ -503,7 +521,7 @@ impl Verifier {
 					self.walk.prover.implies(calling, goal)
 				};
 				if !self.walk.prover.prove(wanted) {
-					self.lowering.fail(
+					self.refuse(
 						inst.at,
 						"this writes a place that the `modifies` of this function names only under a condition, which may not hold here",
 					);
@@ -859,25 +877,19 @@ impl Verifier {
 			return;
 		}
 		if !transit.held {
-			self.lowering.fail(
-				inst.at,
-				"cannot prove this thread holds the range it would give up",
-			);
+			self.refuse(inst.at, "cannot prove this thread holds the range it would give up");
 		}
 		let next_seen = transit.seen;
 		let next_end = published;
 		let moved = if inst.number == 1 {
 			if !self.walk.prover.prove(self.walk.prover.at_most(published, high)) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove the published range only grows: this would end it before where it ends now",
 				);
 			}
 			if !self.walk.prover.prove(self.walk.prover.at_most(high, held_to)) {
-				self.lowering.fail(
-					inst.at,
-					"cannot prove this thread holds every item it would publish",
-				);
+				self.refuse(inst.at, "cannot prove this thread holds every item it would publish");
 			}
 			next_seen = high;
 			next_end = high;
@@ -889,7 +901,7 @@ impl Verifier {
 					self.walk.prover.at_most(held_to, high),
 				)
 			) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove the range given up covers all this thread holds",
 				);
@@ -959,7 +971,7 @@ impl Verifier {
 		let published = transit.published;
 		if self.walk.prover.prove(stayed) {
 			if !self.walk.cases(self.walk.prover.at_most(high, published), transit.facts) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove this range is published when the operation takes effect, and this operation takes nothing",
 				);
@@ -970,7 +982,7 @@ impl Verifier {
 		if self.walk.prover.prove(
 			self.walk.prover.less(self.walk.natural(self.span_count(union)), high)
 		) {
-			self.lowering.fail(inst.at, "this range runs past the end of the array");
+			self.refuse(inst.at, "this range runs past the end of the array");
 		}
 		let moved = self.walk.prover.both(
 			self.walk.prover.both(
@@ -1000,7 +1012,7 @@ impl Verifier {
 				),
 			);
 			if self.walk.cases(self.walk.prover.either(loose, stayed), stayed) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove this range starts where the published range ends: a range is taken at the published end, so publishing it never leaves a gap",
 				);
@@ -1015,8 +1027,8 @@ impl Verifier {
 		self.choose(object, spot, union, moved, transit, zero, low, high);
 	}
 
-	mut method& unkept(inst: Inst, object: Object) -> never {
-		self.lowering.fail(
+	mut method& unkept(inst: Inst, object: Object) {
+		self.refuse(
 			inst.at,
 			"cannot prove the facts of `{self.lowering.typing.show(object.ty)}` hold for every thread whether or not this operation takes effect".into(),
 		)
@@ -1093,7 +1105,7 @@ impl Verifier {
 		let taking = self.lowering.typing.alike(inst.number, kept);
 		let seated = self.lowering.typing.seated(inst.ty);
 		if taking && transit.held {
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				if seated {
 					"this thread's view of this `{self.lowering.typing.show(inst.ty)}` is already consistent, so it cannot take it again".into()
@@ -1103,7 +1115,7 @@ impl Verifier {
 			);
 		}
 		if !taking && !transit.held {
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				if seated {
 					"cannot prove this thread's view of the `{self.lowering.typing.show(inst.ty)}` it would give up is consistent".into()
@@ -1125,7 +1137,7 @@ impl Verifier {
 		self.label(spot, inst.ty, transit.global);
 		let stayed = self.gather(object);
 		if !self.walk.prover.prove(self.walk.prover.either(moved, stayed)) {
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				"cannot prove the facts of `{self.lowering.typing.show(object.ty)}` hold for every thread whether or not this operation takes effect".into(),
 			);
@@ -1197,10 +1209,11 @@ impl Verifier {
 			return;
 		}
 		if code is None {
-			self.lowering.fail(
+			self.refuse(
 				at,
 				"cannot prove the facts of this `{self.lowering.typing.show(instance.ty)}`, which nothing else in the program states".into(),
 			);
+			return;
 		}
 		let since = self.walk.assumed.len;
 		let routine = code as Some;
@@ -1339,7 +1352,7 @@ impl Verifier {
 		if !self.walk.trusting
 			&& (!self.walk.aimed(pointer) || self.walk.target(pointer) != named)
 		{
-			self.lowering.fail(
+			self.refuse(
 				self.walk.site,
 				"cannot prove the `ensures` at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}".into(),
 			);
@@ -1874,7 +1887,7 @@ impl Verifier {
 		}
 		for i in 0..self.walk.suspended.len {
 			if self.walk.exposed.try_index(self.walk.suspended[i].spot.region).or_panic().vague {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"this call is inside an `update` of a struct reached through a pointer that depends on a branch",
 				);
@@ -1900,13 +1913,13 @@ impl Verifier {
 			if self.reaches(self.walk.spot(argument.place), argument.ty, true, &mut seen)
 				|| self.reveals(self.walk.spot(argument.place), argument.ty)
 			{
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"this passes a struct whose fact is being updated, and the callee would assume the fact",
 				);
 			}
 			if pooled && self.lowering.typing.sharing(argument.ty) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"this passes a `shared` pointer inside an `update` of a struct behind a pointer, and the callee could reach that struct",
 				);
@@ -3449,9 +3462,10 @@ impl Verifier {
 			let instead = held_instead(self, inst);
 			let message: String = "cannot prove this holds a `{cast_named(&self.lowering.typing.evaluator.modules.sources, inst.at, self.lowering.typing.show(inst.number))}`".into();
 			if instead.len() != 0 {
-				self.lowering.fail(inst.at, "{message}{instead}".into());
+				self.refuse(inst.at, "{message}{instead}".into());
+			} else {
+				self.blame(inst.at, message, goal);
 			}
-			self.blame(inst.at, message, goal);
 		}
 		let spot = self.instance(inst).spot;
 		if self.walk.heeding
@@ -3510,7 +3524,7 @@ impl Verifier {
 			held = self.walk.prover.both(held, self.walk.misgiving(inst.list + i));
 		}
 		if inst.number == Inst::BESIDE && !self.walk.prover.prove(held) {
-			self.lowering.fail(inst.at, "cannot prove what this reads with `as` holds that type");
+			self.refuse(inst.at, "cannot prove what this reads with `as` holds that type");
 		}
 		let term = if inst.number == Inst::FOR {
 			self.walk.prover.both(held, stated)
@@ -3754,7 +3768,7 @@ impl Verifier {
 	mut method& sent(from: Spot, to: Spot, inst: Inst) {
 		let seen = Vec<Object>::new();
 		if self.walk.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				"this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact",
 			);
@@ -4071,7 +4085,7 @@ impl Verifier {
 				self.lowering.typing.evaluator.types.all.try_index(inst.ty).or_panic().of,
 			)
 		{
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				"this run is not a slice of an array the items of which are followed",
 			);
@@ -4096,7 +4110,7 @@ impl Verifier {
 					),
 				)
 			) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove no item of this run holds what needs a drop, and making them `shape`s drops nothing",
 				);
@@ -4108,7 +4122,7 @@ impl Verifier {
 			return;
 		}
 		if !self.walk.prover.prove(self.droppable(self.member(spot, inst.ty), inst.ty)) {
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				"cannot prove this place holds nothing that needs a drop, and a store through a reference drops nothing",
 			);
@@ -4223,7 +4237,7 @@ impl Verifier {
 			&& self.lowering.typing.evaluator.types.all.try_index(inst.ty).or_panic().volatile
 			&& !held
 		{
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				if how == Inst::COPIED {
 					"a `shared(volatile ...)` is copied only inside an `atomic update` of the fact that claims it, whose one atomic operation adds the copy to the count"
@@ -4246,7 +4260,7 @@ impl Verifier {
 		}
 		if how == Inst::CROSSED {
 			if !self.walk.prover.prove(self.walk.prover.equal(count, one)) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove this is the only `shared` pointer to its target: another holder could still write the count without atomics, so only the last one becomes a `shared(volatile ...)`",
 				);
@@ -4256,7 +4270,7 @@ impl Verifier {
 		}
 		if how == Inst::UNITED {
 			if !self.walk.prover.prove(self.walk.prover.equal(count, one)) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove this is the only `shared` pointer to its target",
 				);
@@ -4275,7 +4289,7 @@ impl Verifier {
 			return;
 		}
 		if how == Inst::DIED && !self.walk.prover.prove(self.walk.prover.less(one, count)) {
-			self.lowering.fail(
+			self.refuse(
 				inst.at,
 				"cannot prove another `shared` pointer to this target remains, and the last one must be cast to `owned`",
 			);
@@ -4751,15 +4765,13 @@ impl Verifier {
 				return;
 			}
 			if self.lowering.watch.on {
-				eprint(
-					knowledge(
-						self,
-						if self.walk.checking == Walk::WHERE { self.walk.site } else { inst.at },
-					)
+				self.walk.knowledge = knowledge(
+					self,
+					if self.walk.checking == Walk::WHERE { self.walk.site } else { inst.at },
 				);
 			}
 			if self.walk.leaving != 0 {
-				self.lowering.fail(
+				self.refuse(
 					self.walk.site,
 					"cannot prove this `{self.lowering.typing.show(self.walk.leaving)}` still holds the fact at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}, which is held until what it borrows is written".into(),
 				);
@@ -4767,7 +4779,7 @@ impl Verifier {
 			if inst.number == Inst::KEPT {
 				let item = self.unplaced();
 				if item is Some {
-					self.lowering.fail(
+					self.refuse(
 						inst.at,
 						"the loop does not keep this fact: the item at {self.lowering.typing.evaluator.modules.sources.place(item as Some)} is not known to be below the length where the loop writes past it".into(),
 					);
@@ -4813,16 +4825,16 @@ impl Verifier {
 				);
 			}
 			if inst.number == Inst::SMALLER {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove the first argument is smaller than this function's own and not negative",
 				);
 			}
 			if inst.number == Inst::COVERS {
-				self.lowering.fail(inst.at, "this `match` does not cover every variant");
+				self.refuse(inst.at, "this `match` does not cover every variant");
 			}
 			if inst.number == Inst::APART {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove exactly one variant is active: this one may be active with another, or none may be",
 				);
@@ -4846,12 +4858,8 @@ impl Verifier {
 				);
 				let crossing = self.lowering.crossings.get(&self.walk.contract.or(usize::MAX));
 				if message is Some && crossing is Some {
-					self.lowering.fail(
-						self.walk.site,
-						"{message as Some}: {*(crossing as Some)}".into(),
-					);
-				}
-				if message is Some {
+					self.refuse(self.walk.site, "{message as Some}: {*(crossing as Some)}".into());
+				} else if message is Some {
 					self.blame(self.walk.site, message as Some, fact);
 				}
 				let variant = variant_cast(
@@ -4876,7 +4884,7 @@ impl Verifier {
 				0
 			};
 			if merged != 0 {
-				self.lowering.fail(
+				self.refuse(
 					merged,
 					"`{self.lowering.typing.show(self.walk.holding.last().ty)}` cannot keep its facts: a type argument merges with another member of a union they tell apart".into(),
 				);
@@ -4887,7 +4895,7 @@ impl Verifier {
 			{
 				let ideal = self.lowering.ideal_in_where(self.walk.holding.last().ty);
 				if ideal.len != 0 {
-					self.lowering.fail(
+					self.refuse(
 						self.walk.site,
 						"cannot prove the `where` of `{self.lowering.typing.show(self.walk.holding.last().ty)}`: `{ideal}` is ideal, so it decides a value known at compile time, and of any other value only what a fact states".into(),
 					);
@@ -4927,7 +4935,7 @@ impl Verifier {
 				)
 					== 0
 			{
-				self.lowering.fail(
+				self.refuse(
 					self.walk.site,
 					"`{self.lowering.typing.name(*(relayed as Some))}` states no `ensures`, so it cannot give the one at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}".into(),
 				);
@@ -5010,7 +5018,7 @@ impl Verifier {
 				|| (held as Some).term != floor
 				|| !self.walk.prover.prove(self.walk.prover.at_most(floor, count))
 			{
-				self.lowering.fail(
+				self.refuse(
 					at,
 					"cannot prove the `modifies` at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}: an item below its start may be written, or the length may shrink".into(),
 				);
@@ -5121,13 +5129,14 @@ impl Verifier {
 			return self.opaquely(operator, left, right);
 		}
 		if (by as Some) <= 0 {
-			self.lowering.fail(
+			self.refuse(
 				at,
 				"a proposition divides only by a positive constant or by a variable, which says exactly what the quotient is",
 			);
+			return self.opaquely(operator, left, right);
 		}
 		if !self.walk.prover.prove(self.walk.prover.at_most(self.walk.prover.number(0), left)) {
-			self.lowering.fail(
+			self.refuse(
 				at,
 				"a proposition divides only a number it can prove is not negative, where `/` and `%` mean the same as when they run",
 			);
@@ -5502,18 +5511,47 @@ impl Verifier {
 		term
 	}
 
-	mut method& blame(at: usize, message: String, goal: usize) -> never {
+	/// Records that the function being walked is refused for `message` at `at`. The first
+	/// refusal of a walk is the one kept, so where several could be said, the one said first
+	/// is the one told; the walk ends after the instruction it is in.
+	mut method& refuse(at: usize, message: String) {
+		if self.walk.refused {
+			return;
+		}
+		self.walk.refused = true;
+		self.report(at, message);
+	}
+
+	/// Adds what is wrong at `at` to what the verifier found, once.
+	mut method& report(at: usize, message: String) {
+		let found = self.lowering.diagnosis(at, message);
+		found.known = replace(String)(&mut self.walk.knowledge, String::new());
+		for i in 0..self.refusals.len {
+			if self.refusals[i].is_same(&found) {
+				return;
+			}
+		}
+		self.refusals.push(found);
+	}
+
+	/// Refuses the function being walked because `goal` was not proven, saying what stands
+	/// in the way of it.
+	mut method& blame(at: usize, message: String, goal: usize) {
+		if self.walk.refused {
+			return;
+		}
 		let found = self.walk.overflow(goal);
 		if found is None {
 			let cause = culprit(self, goal, at);
 			let taught = self.walk.prover.taught(goal);
-			self.lowering.fail(at, "{message}{cause}{taught}".into());
+			self.refuse(at, "{message}{cause}{taught}".into());
+			return;
 		}
 		let wrap = *self.walk.wraps.try_index(found as Some).or_panic();
-		self.lowering.fail(
+		self.refuse(
 			at,
 			"{message}; the operation at {self.lowering.typing.evaluator.modules.sources.place(wrap.at)} may not fit in `{self.lowering.typing.show(wrap.ty)}`, and then nothing is known of its result".into(),
-		)
+		);
 	}
 
 	mut method& quotient(left: usize, right: usize, ty: usize) -> usize {
@@ -5592,7 +5630,7 @@ impl Verifier {
 					&& !self.apart(one, other)
 				{
 					let target = self.borrows.title(self.lowering, slot - 1, false);
-					self.lowering.fail(
+					self.refuse(
 						inst.at,
 						"two references passed to this call reach {target}, and one of them can write to it".into(),
 					);
@@ -5670,10 +5708,11 @@ impl Verifier {
 				Option<Spot>::None()
 			};
 			if target is None || !open.contains(&(target as Some).region) {
-				self.lowering.fail(
+				self.refuse(
 					inst.at,
 					"cannot prove this `&volatile` reaches the count this `atomic update` is of: its one atomic operation moves that count and no other",
 				);
+				return counts;
 			}
 			let at = target as Some;
 			let of = self.lowering.typing.pointee(argument.ty);
@@ -5705,7 +5744,7 @@ impl Verifier {
 				),
 			);
 			if !self.walk.prover.prove(step) {
-				self.lowering.fail(
+				self.refuse(
 					at,
 					"cannot prove this atomic operation moves the count behind a `shared(volatile ...)` by at most one: a thread that panics after the step must hold no more than the handle it was for, which it never uses again",
 				);

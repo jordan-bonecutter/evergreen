@@ -1,6 +1,7 @@
 use {
 	anchor::anchor, desugar::desugar, applied::Applied, cfg::Cfg, closure::Closure,
-	declaration::Declaration, declared::Declared, doc_comment::DocComment, encode::encode,
+	declaration::Declaration, declared::Declared, diagnostic::Diagnostic, doc_comment::DocComment,
+	encode::encode,
 	field::Field, fn_info::FnInfo, folds::computed, given::Given, glue::close_glue, head::Head,
 	held::held, home::Home, ideals::Ideals, inputs::consumed, inst::little_endian,
 	integer::Integer128, layout::round_up, lexer::Lexer, marks::Marks, memo::Memo, mention::Mention,
@@ -262,14 +263,21 @@ impl Evaluator {
 	}
 
 	method& fail(at: usize, message: String) -> never {
+		self.modules.sources.stop(&self.diagnosis(at, message))
+	}
+
+	/// What is wrong at `at`, told at the place being blamed when there is one, and saying
+	/// what `x?` stands for when the place is inside one.
+	method& diagnosis(at: usize, message: String) -> Diagnostic {
 		let place = if self.blame == 0 { at } else { self.blame };
 		if self.tree.tried.contains(&place) {
-			self.modules.sources.fail(
-				place,
-				"{message}; this is in what `x?` stands for, `if x is Err \{ return Try::fail(x as Err); \} x as Ok`: `x` is read as a `Result`, and its `Err` is what the function fails with".into(),
-			);
+			return Diagnostic {
+				at: place,
+				message: "{message}; this is in what `x?` stands for, `if x is Err \{ return Try::fail(x as Err); \} x as Ok`: `x` is read as a `Result`, and its `Err` is what the function fails with".into(),
+				known: String::new(),
+			};
 		}
-		self.modules.sources.fail(place, message)
+		Diagnostic { at: place, message: message, known: String::new() }
 	}
 
 	mut method& error(at: usize, message: String) -> Value {

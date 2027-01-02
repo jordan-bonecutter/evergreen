@@ -1,6 +1,7 @@
 use {
 	anchor::anchor, applied::Applied, builtins::pointer_free, called::Called, called_at::CalledAt,
-	capture::Capture, clause::cast_named, declaration::Declaration, draft::Draft, encode::encode,
+	capture::Capture, clause::cast_named, declaration::Declaration, diagnostic::Diagnostic,
+	draft::Draft, encode::encode,
 	evaluator::Evaluator, export::Export, field_found::FieldFound, form::Form, freezes::Freezes,
 	frozen::Frozen, given::Given, guard::Guard, head::Head, instance_key::InstanceKey,
 	integer::Integer128, keyed::Keyed, loop::Loop, module_hint::module_hint, operator::*,
@@ -42,8 +43,6 @@ type Lowering = struct {
 	target: usize;
 	supposing: Option<usize>;
 	serving: usize;
-	reporting: bool;
-	blame: usize;
 	recalling: bool;
 	factual: Vec<Option<bool>>;
 	tagged: Vec<Option<bool>>;
@@ -144,8 +143,6 @@ impl Lowering {
 			target: 0,
 			supposing: Option<usize>::None(),
 			serving: 0,
-			reporting: false,
-			blame: 0,
 			recalling: false,
 			factual: Vec<Option<bool>>::new(),
 			tagged: Vec<Option<bool>>::new(),
@@ -1904,36 +1901,40 @@ impl Lowering {
 	}
 
 	method& fail(at: usize, message: String) -> never {
-		self.blamed(at, message)
+		self.typing.evaluator.modules.sources.stop(&self.diagnosis(at, message))
 	}
 
-	method& blamed(at: usize, message: String) -> never {
-		if self.reporting && self.blame != 0 {
-			let marker = String::new();
-			marker.bytes.push(1);
-			marker.push_str(String::from("{self.blame}\n").as_str());
-			eprint(marker.as_str());
-		}
+	/// What is wrong at `at`, told where the reader can act on it: an error in a file of
+	/// another root is told at the call in this one that needs it.
+	method& diagnosis(at: usize, message: String) -> Diagnostic {
 		if at != 0
 			&& !self.typing.evaluator.modules.roots.owns(
 				self.typing.evaluator.modules.sources.file_at(at).path
 			)
 		{
-			self.needed(0, message.as_str());
+			let needing = self.needing(0, message.as_str());
+			if needing is Some {
+				return needing as Some;
+			}
 		}
-		self.typing.evaluator.fail(at, message)
+		self.typing.evaluator.diagnosis(at, message)
 	}
 
 	method& typeless(at: usize, message: str) -> never {
 		if !self.typing.evaluator.modules.roots.owns(
 			self.typing.evaluator.modules.sources.file_at(at).path
 		) {
-			self.needed(at, message);
+			let needing = self.needing(at, message);
+			if needing is Some {
+				self.typing.evaluator.modules.sources.stop(&(needing as Some));
+			}
 		}
 		self.typing.evaluator.fail(at, "{message}".into())
 	}
 
-	method& needed(at: usize, message: str) {
+	/// `message` told at the nearest call in a file of this root that needs the routine
+	/// being served, when there is one; with an `at`, told there and naming that call.
+	method& needing(at: usize, message: str) -> Option<Diagnostic> {
 		let routine = self.serving;
 		let caller: usize = 0;
 		while caller < routine {
@@ -1945,14 +1946,18 @@ impl Lowering {
 			{
 				let callee = self.typing.spoken(*self.queue.try_index(routine).or_panic(), site);
 				if at != 0 {
-					self.typing.evaluator.fail(
-						at,
-						"{message}, needed by `{callee}` called at {self.typing.evaluator.modules.sources.place(site)}".into(),
+					return Option::Some(
+						self.typing.evaluator.diagnosis(
+							at,
+							"{message}, needed by `{callee}` called at {self.typing.evaluator.modules.sources.place(site)}".into(),
+						)
 					);
 				}
-				self.typing.evaluator.fail(
-					site,
-					"{message}, needed by `{callee}` called here".into(),
+				return Option::Some(
+					self.typing.evaluator.diagnosis(
+						site,
+						"{message}, needed by `{callee}` called here".into(),
+					)
 				);
 			}
 			caller += 1;
@@ -1961,6 +1966,7 @@ impl Lowering {
 				caller = 0;
 			}
 		}
+		Option::None()
 	}
 
 	method& call_site(caller: usize, routine: usize) -> usize {
@@ -9272,18 +9278,6 @@ impl Lowering {
 		}
 		self.draft.insts.push(Inst::leave(first, value.place.slot, self.draft.slots.len));
 		value
-	}
-
-	mut method& blames(routine: usize) {
-		let id = *self.queue.try_index(routine).or_panic();
-		let declaration = *self.typing.evaluator.tree.declarations
-			.try_index(self.typing.evaluator.functions.try_index(id).or_panic().declaration)
-			.or_panic();
-		self.blame = if self.typing.evaluator.signature(id).result != 0 {
-			declaration.at
-		} else {
-			0
-		};
 	}
 
 	mut method& enter_loop() -> usize {

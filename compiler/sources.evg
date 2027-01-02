@@ -1,4 +1,4 @@
-use {platform::system::exit, source::Source};
+use {diagnostic::Diagnostic, platform::system::exit, source::Source};
 
 type Sources = struct {
 	files: Vec<Source>;
@@ -51,11 +51,20 @@ impl Sources {
 	}
 
 	method& fail(at: usize, message: String) -> never {
-		if at == 0 {
-			eprint("{message}\n");
-		} else {
-			eprint("{self.place(at)}: {message}\n");
+		self.stop(&Diagnostic { at: at, message: message, known: String::new() })
+	}
+
+	/// `found` as a reader sees it: the place in the text, when it has one, then what is
+	/// wrong there.
+	method& told(found: &Diagnostic) -> String {
+		if found.at == 0 {
+			return found.message.clone();
 		}
+		"{self.place(found.at)}: {found.message}".into()
+	}
+
+	method& stop(found: &Diagnostic) -> never {
+		eprint("{self.told(found)}\n");
 		exit(1)
 	}
 }
