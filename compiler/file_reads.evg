@@ -1,0 +1,144 @@
+use {
+	evaluator::Evaluator,
+	inputs::consumed,
+	path::{join, parent, real},
+	roots::BUNDLED,
+	value::Value,
+};
+use std::fs::{is_directory, is_file, list_directory, read_file};
+
+/// `read_file(path)` and `read_dir(path)` as ideal code calls them: the bytes of a file, or the
+/// names in a directory in order, read while the program is compiled. `path` is looked up from
+/// the directory of the source file that makes the call and stays beneath it.
+fn builtin_read(
+	evaluator: &mut Evaluator,
+	listing: bool,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	let name = if listing { "read_dir" } else { "read_file" };
+	if evaluator.tree.count(arguments) != 1 {
+		return evaluator.error(at, "`{name}` takes one path".into());
+	}
+	let value = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let path = String::new();
+	if !(value is List) || !evaluator.bytes_into(value, &mut path.bytes) {
+		return evaluator.error(
+			at,
+			"`{name}` reads while the program is compiled, so its path is text known then; a program that runs reads with `std::fs::{if listing { "list_directory" } else { "read_file" }}`".into(),
+		);
+	}
+	let source = evaluator.modules.sources.file_at(at).path;
+	let found = match beneath(source, path.as_str()) {
+		Ok(found) => found,
+		Err(why) => {
+			return evaluator.error(at, "`{name}(\"{path}\")`: {why}".into());
+		}
+	};
+	if listing != is_directory(found.as_str()) {
+		return evaluator.error(
+			at,
+			if listing {
+				"`read_dir(\"{path}\")`: it names a file, which `read_file` reads".into()
+			} else {
+				"`read_file(\"{path}\")`: it names a directory, which `read_dir` lists".into()
+			},
+		);
+	}
+	if listing {
+		return names_in(evaluator, found.as_str(), path.as_str(), at);
+	}
+	consumed("file", found.as_str());
+	let bytes = read_file(found.as_str());
+	if bytes is Err {
+		return evaluator.error(
+			at,
+			"`read_file(\"{path}\")`: it is there and cannot be read: {bytes as Err}".into(),
+		);
+	}
+	Value::List(evaluator.store.text((bytes as Ok).as_str()))
+}
+
+fn names_in(evaluator: &mut Evaluator, directory: str, path: str, at: usize) -> Value {
+	consumed("names", directory);
+	let names = list_directory(directory);
+	if names is Err {
+		return evaluator.error(
+			at,
+			"`read_dir(\"{path}\")`: it is there and cannot be listed: {names as Err}".into(),
+		);
+	}
+	let sorted = names as Ok;
+	sorted.sort_by(earlier);
+	let items = Vec<Value>::new();
+	for i in 0..sorted.len {
+		items.push(Value::List(evaluator.store.text(sorted[i].as_str())));
+	}
+	Value::List(evaluator.store.make(&items, 0))
+}
+
+/// Whether the name `a` comes before `b`, byte by byte.
+fn earlier(a: &String, b: &String) -> bool {
+	let shared = if a.bytes.len < b.bytes.len { a.bytes.len } else { b.bytes.len };
+	for i in 0..shared {
+		if a.bytes[i] != b.bytes[i] {
+			return a.bytes[i] < b.bytes[i];
+		}
+	}
+	a.bytes.len < b.bytes.len
+}
+
+/// Where `path`, written in the source file `source`, leads, or why the compiler will not go
+/// there: it names a place beneath the directory of that file, so a program cannot take in what
+/// lies outside its own tree.
+fn beneath(source: str, path: str) -> Result<String, String> {
+	if source.starts_with(BUNDLED) {
+		return Result::Err(
+			"the file that calls it is part of the library the compiler carries, which has no directory to read from".into()
+		);
+	}
+	goes_down(path)?;
+	let home = if parent(source).len == 0 { "." } else { parent(source) };
+	let written = join(home, path);
+	consumed("probe", written);
+	if !is_file(written) && !is_directory(written) {
+		return Result::Err("there is no `{written}` to read".into());
+	}
+	let base = real(home);
+	let found = real(written);
+	if base == "/" || (found.starts_with(base) && found.len > base.len && found[base.len] == '/') {
+		return Result::Ok(found.into());
+	}
+	if found == base {
+		return Result::Ok(found.into());
+	}
+	Result::Err(
+		"a symbolic link leads `{written}` outside `{home}`, the directory of the file that calls it; copy what it names in, since a path only goes down from there".into()
+	)
+}
+
+/// Whether `path` is written as one that only goes down: relative, with no `..` part.
+fn goes_down(path: str) -> Result<(), String> {
+	if path.len == 0 {
+		return Result::Err(
+			"the path is empty; name a file or directory beside the file that calls it".into()
+		);
+	}
+	if path[0] == '/' || path.find('\\') is Some || (path.len > 1 && path[1] == ':') {
+		return Result::Err(
+			"a path is relative to the directory of the file that calls it, its parts joined by `/`, so that a program reads only its own tree; an absolute path would tie the program to one machine".into()
+		);
+	}
+	let parts = path.split('/');
+	let part = parts.next();
+	while part is Some {
+		if (part as Some) == ".." {
+			return Result::Err(
+				"a path only goes down from the directory of the file that calls it, so it has no `..` part; move the file beneath that directory, or make the call from a file above it".into()
+			);
+		}
+		part = parts.next();
+	}
+	Result::Ok(())
+}

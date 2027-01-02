@@ -190,7 +190,34 @@ impl Ideals {
 		self.leaf(ListShape::Values(start), count, hash, self.keyed(value))
 	}
 
+	/// The `count` items of `list` from `from`. A run of packed bytes is not copied: the new list
+	/// is a leaf over the same bytes, so a part of a large file costs one pass for its hash.
 	mut method& sub(list: usize, from: usize, count: usize) -> usize {
+		let node = *self.nodes.try_index(list).or_panic();
+		if count == 0 {
+			return 0;
+		}
+		if node.shape is Join {
+			let halves = node.shape as Join;
+			let left = self.nodes.try_index(halves.left).or_panic().count;
+			if from + count <= left {
+				return self.sub(halves.left, from, count);
+			}
+			if from >= left {
+				return self.sub(halves.right, from - left, count);
+			}
+		}
+		if node.shape is Bytes && count > Ideals::LEAF {
+			let start = (node.shape as Bytes) + from;
+			let hash: u64 = 0;
+			for i in start..start + count {
+				hash = hash * Ideals::BASE
+					+ *self.byte_hashes
+						.try_index(self.bytes.try_index(i).or_panic().into_usize())
+						.or_panic();
+			}
+			return self.leaf(ListShape::Bytes(start), count, hash, true);
+		}
 		let items = Vec<Value>::new();
 		for i in from..from + count {
 			items.push(self.item(list, i));

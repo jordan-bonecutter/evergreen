@@ -88,6 +88,24 @@ pointer anywhere, behind references and owners too, `copyable(T)` whether
 a `T` is `Copy`, and `pointer_free(T)` whether a `T` holds no pointer at all
 (`!pointer_free(T) || p` leaves `p` unread when it does, and so does `!pointer_free(T) || a || p`).
 
+Ideal code reads files. `read_file("model.onnx")` is the bytes of a file, a
+`list(Byte)`, and `read_dir("weights")` the names in a directory, a
+`list(list(Byte))` in byte order, both read while the program is compiled:
+`const TABLE: str = read_file("table.txt");` puts a file's text in the binary,
+and an `ideal fn` may take a file apart and build types, constants and
+functions from what it holds, as `std::ml` does with a model. The path is
+text known at compile time, its parts joined by `/`, looked up from the
+directory of the source file that makes the call, and it only goes down from
+there: an absolute path, a `..` part and a symbolic link that leads outside
+that directory are each refused, so a program takes in nothing outside its own
+tree and builds the same wherever the tree is. A file of the library the
+compiler carries has no directory and may not call them. A program that runs
+reads with `std::fs::read_file` and `std::fs::list_directory`; a file that
+imports `std::fs::read_file` means that one by the name. What is built from a
+file is proven as what was read: the proofs the compiler remembers are keyed
+by the program after ideal code has run, so a changed file is a changed
+program (`tests/read_files.evg`, and a reject for each refusal).
+
 ## Generics and traits
 
 A generic is the same template, written with its parameters in `<>`:
@@ -1503,8 +1521,10 @@ run of four `f32`, `read_le` and `write_le` from and into 16 bytes, and
 `machine::has::FUSED_MULTIPLY_ADD` (aarch64's `fmla`, `x86_64/v3`'s
 `vfmadd231ps`) the product is not rounded before the sum; on `x86_64` it is a
 `mulps` and an `addps` and on wasm32 four scalar steps, so the last bit may
-differ between machines. `x86_64/v3` adds `machine::wide::f32x8`, eight lanes
-with the same members. `min` and `max` of a NaN are the machine's, as the
+differ between machines. `lanes.sum()` is the four lanes added up, as
+`(l0 + l2) + (l1 + l3)` on every machine. `x86_64/v3` adds
+`machine::wide::f32x8`, eight lanes with the same members but `sum`, and
+`low_half()` and `high_half()`, each an `f32x4`. `min` and `max` of a NaN are the machine's, as the
 scalars' are. An operation may take three float operands, so the backend keeps
 three float registers spare for operands (`Homes::FLOAT_SPARE`).
 `tests/float_vectors.evg` prints the same on all four machines and

@@ -37,7 +37,8 @@ check script. Its key is the compiler (`build/stage2` hashed without its
 stamp, so a commit alone changes nothing), the step's command and the shell
 functions around it, `EVG_WINDOWS`, `EVG_ONLINE` and `EVG_AUDIO`, and what
 the step consumed: every compile appends to the file `EVG_INPUTS` names the
-files whose text it read, the folders whose `.evg` files it listed, and the
+files whose text it read, the folders whose `.evg` files it listed, the
+files `read_file` took in and the folders `read_dir` listed, and the
 paths it looked for (`compiler/inputs.evg`), and the step adds what it
 declares, a test its `.out` or `.err` and a check script the globs, tools
 and variables on its `# inputs:` line. A folder counts as the names of its

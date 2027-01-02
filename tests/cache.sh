@@ -179,6 +179,7 @@ cache_digest() {
 				text+="probe $path absent"$'\n'
 			fi
 			;;
+		names) text+="names $path $(ls -A -- "$path" 2>&1 | sha256sum)"$'\n' ;;
 		glob) text+="glob $path $(cache_glob "$path")"$'\n' ;;
 		tracked) text+="tracked $path $(cache_tracked "$path")"$'\n' ;;
 		tool) text+="tool $path $(cache_tool "$path")"$'\n' ;;
