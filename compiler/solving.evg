@@ -3266,7 +3266,24 @@ impl Solving {
 				} else {
 					stated
 				};
-				self.expr(typing, value, type_named(wanted));
+				let read = self.expr(typing, value, type_named(wanted));
+				if read is Some {
+					let found = (read as Some).ty.into_usize();
+					if wanted != field.ty
+						&& given.len != 0
+						&& found != wanted
+						&& !typing.lendable(found, wanted)
+						&& !typing.relaxed(found, wanted)
+					{
+						self.solved.refuse(
+							value,
+							typing.evaluator.at(value),
+							typing.field_unfit(field.name, found, wanted, &given),
+						);
+					} else {
+						self.fit(typing, found, wanted, value, typing.evaluator.at(value));
+					}
+				}
 			}
 		}
 		typing.evaluator.chosen.truncate(chosen);
