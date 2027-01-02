@@ -3207,6 +3207,9 @@ impl Solving {
 		let given = self.givens(typing, literal, fields, chosen);
 		let grant: usize = TypeInfo::MUTABLE;
 		let all = true;
+		let told = false;
+		let unfit = false;
+		let founds = Vec<usize>::new();
 		for i in 0..typing.evaluator.tree.count(literal.fields) {
 			let field = typing.evaluator.types.field(
 				fields,
@@ -3214,24 +3217,88 @@ impl Solving {
 			);
 			let written = typing.evaluator.binding(literal.fields, i).value;
 			if typing.evaluator.holds_type_field(field) {
+				founds.push(0);
 				continue;
 			}
 			if field.ideal {
 				self.said(typing, written, type_named(typing.integer));
+				founds.push(0);
 				continue;
 			}
 			let wanted = typing.given_type(field.ty, base, &given, typing.evaluator.at(written));
 			let value = self.expr(typing, written, type_named(wanted));
 			all = all && value is Some;
-			if value is Some && typing.lendable((value as Some).ty.into_usize(), wanted) {
-				grant = usize::min(grant, typing.lease((value as Some).ty.into_usize(), wanted));
+			let found = Self::raw(Self::type_of(value));
+			founds.push(found);
+			if value is Some && typing.lendable(found, wanted) {
+				grant = usize::min(grant, typing.lease(found, wanted));
+				told = true;
+			} else if value is Some
+				&& wanted != field.ty
+				&& found != wanted
+				&& !typing.relaxed(found, wanted)
+			{
+				self.solved.refuse(
+					written,
+					typing.evaluator.at(written),
+					typing.field_unfit(field.name, found, wanted, &given),
+				);
+				unfit = true;
 			}
 		}
-		typing.evaluator.chosen.truncate(chosen);
 		if !all {
+			typing.evaluator.chosen.truncate(chosen);
 			return Self::unsolved();
 		}
-		Self::solved(typing.evaluator.variant(base, grant))
+		let ty = typing.evaluator.variant(base, grant);
+		if !unfit {
+			self.held_fit(typing, literal, base, ty, chosen, &given, &founds, told, at);
+		}
+		typing.evaluator.chosen.truncate(chosen);
+		Self::solved(ty)
+	}
+
+	/// Refuses the first value of `literal`, a literal of `base` made in the form `ty`, that does
+	/// not fit its field in that form. `founds` is what each value gives, and `told` whether one
+	/// of them is a reference that tells the form.
+	mut method& held_fit(
+		typing: &mut Typing,
+		literal: Literal,
+		base: usize,
+		ty: usize,
+		chosen: usize,
+		given: &Vec<Given>,
+		founds: &Vec<usize>,
+		told: bool,
+		at: usize,
+	) {
+		let fields = typing.evaluator.fields(base, at);
+		let made = typing.evaluator.fields(ty, at);
+		for i in 0..founds.len {
+			let index = *typing.evaluator.chosen.try_index(chosen + i).or_panic();
+			let field = typing.evaluator.types.field(made, index);
+			let found = founds[i];
+			if field.ideal || found == 0 {
+				continue;
+			}
+			let written = typing.evaluator.binding(literal.fields, i).value;
+			let within = typing.evaluator.at(written);
+			let want = typing.given_type(field.ty, ty, given, typing.evaluator.at(0));
+			if typing.lendable(found, want) {
+				continue;
+			}
+			if !told
+				&& typing.evaluator.types.field(fields, index).ty != want
+				&& found != want
+				&& !typing.relaxed(found, want)
+			{
+				self.solved.refuse(written, within, typing.formless(found, want, base));
+				return;
+			}
+			if !self.fit(typing, found, want, written, within) {
+				return;
+			}
+		}
 	}
 
 	mut method& literal(

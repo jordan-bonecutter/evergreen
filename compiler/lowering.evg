@@ -7775,6 +7775,7 @@ impl Lowering {
 				)
 			};
 			if !field.ideal && wanted != field.ty {
+				self.refused(initializer.value);
 				self.given_fits(field.name, operand.ty, wanted, &given, initializer.value);
 			}
 			if self.typing.lendable(operand.ty, wanted) {
@@ -7806,15 +7807,13 @@ impl Lowering {
 				fields,
 				*self.typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
+			self.refused(self.typing.evaluator.binding(literal.fields, i).value);
 			if !told
 				&& perfect.ty != field.ty
 				&& operand.ty != field.ty
 				&& !self.typing.relaxed(operand.ty, field.ty)
 			{
-				self.fail(
-					within,
-					"expected `{self.typing.show(field.ty)}`, found `{self.typing.show(operand.ty)}`: no field of this `{self.typing.show(base)}` is given a reference that tells its form, so it is made in its `&mut` form, the least of none; a literal takes the least of the references given to its `&T` fields, so give one, or write `&const` or `&mut` in the field's type".into(),
-				);
+				self.fail(within, self.typing.formless(operand.ty, field.ty, base));
 			}
 			self.fits(operand.ty, field.ty, within);
 			self.keeps(operand, field.ty, within);
