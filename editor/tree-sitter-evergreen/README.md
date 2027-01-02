@@ -64,8 +64,11 @@ compiler:
   requires the type to be a name, path or call, and the `{` to be followed by
   `}` or `field:`.
 - An interpolation `{...}` in a string is parsed as an expression; the
-  compiler finds its end by counting braces, so the two differ only when a
-  string inside a hole holds an unbalanced brace.
+  compiler finds its end by counting the braces outside the literals the hole
+  holds, which comes to the same.
+- `"""text"""` is a `string` as `"text"` is, with the same children; a raw
+  string in one backtick or three is one `raw_string` token. Neither node
+  says which lines of a laid-out literal lose their margin.
 - `&&x` is one token to the compiler and so an error; here it is two borrows.
 - `fn`, `type`, `ideal`, `fact` and `update` work as plain names where the
   compiler allows it. Other keywords used as names are untested.

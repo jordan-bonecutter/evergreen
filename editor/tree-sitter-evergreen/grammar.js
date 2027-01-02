@@ -439,7 +439,7 @@ module.exports = grammar({
 
     _cfg_condition: ($) => choice($.cfg_test, $.cfg_combination),
 
-    cfg_test: ($) => seq(field('key', $.identifier), '=', field('value', $.string)),
+    cfg_test: ($) => seq(field('key', $.identifier), '=', field('value', choice($.string, $.raw_string))),
 
     cfg_combination: ($) => seq(field('name', $.identifier), $.cfg_conditions),
 
@@ -892,6 +892,7 @@ module.exports = grammar({
       $.number,
       $.char_literal,
       $.string,
+      $.raw_string,
       $.boolean,
       $.unit,
       $.parenthesized_expression,
@@ -1063,18 +1064,39 @@ module.exports = grammar({
 
     char_literal: (_) => token(seq("'", choice(/[^\\']/, /\\./), "'")),
 
-    // `"text {expression} more"`; `\{` writes a brace.
-    string: ($) => seq(
-      '"',
-      repeat(choice(
-        $.string_content,
-        $.escape_sequence,
-        $.interpolation,
-      )),
-      token.immediate('"'),
+    // `"text {expression} more"`; `\{` writes a brace. Between `"""` a lone `"` or
+    // `""` is text, and the string ends at the first `"""`.
+    string: ($) => choice(
+      seq(
+        '"',
+        repeat(choice(
+          $.string_content,
+          $.escape_sequence,
+          $.interpolation,
+        )),
+        token.immediate('"'),
+      ),
+      seq(
+        '"""',
+        repeat(choice(
+          alias($._block_content, $.string_content),
+          $.escape_sequence,
+          $.interpolation,
+        )),
+        token.immediate(prec(1, '"""')),
+      ),
     ),
 
     string_content: (_) => token.immediate(prec(1, /[^"\\{]+/)),
+
+    _block_content: (_) => token.immediate(prec(1, choice(/[^"\\{]+/, '"', '""'))),
+
+    // `` `text` `` and ```` ```text``` ````: every byte is text up to the closing
+    // backticks, and only three close what three opened.
+    raw_string: (_) => token(choice(
+      seq('```', repeat(choice(/[^`]/, /`[^`]/, /``[^`]/)), '```'),
+      seq('`', /[^`]*/, '`'),
+    )),
 
     escape_sequence: (_) => token.immediate(/\\./),
 
