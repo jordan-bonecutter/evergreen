@@ -6,6 +6,9 @@ use {
 };
 use function_id::{FunctionId, function_named};
 use handing::Handing;
+use marked::Marked;
+use walked::Walked;
+use solved::Solved;
 use std::{collections::map::HashMap, mem::replace};
 use trait_homes::out_of_sight;
 use type_id::{TypeId, type_named};
@@ -27,9 +30,10 @@ use type_id::{TypeId, type_named};
 /// says a local that ideal code made has no type yet, so code that names its type cannot be
 /// read.
 type Solving = struct {
-	found: HashMap<usize, Typed>;
+	solved: Solved;
 	names: Vec<str>;
-	held: Vec<Option<Typed>>;
+	held: Vec<Walked>;
+	changes: Vec<usize>;
 	declared: Vec<Option<TypeId>>;
 	seen: HashMap<usize, bool>;
 	pending: Vec<usize>;
@@ -43,11 +47,10 @@ type Solving = struct {
 	stated: bool;
 	claiming: usize;
 	through: str;
-	calls: HashMap<usize, Called>;
-	passed: Vec<usize>;
 	argued: usize;
 	expanding: usize;
 	loops: Vec<usize>;
+	marks: Vec<Marked>;
 	enclosed: usize;
 	caught: usize;
 	limit: usize;
@@ -57,12 +60,9 @@ type Solving = struct {
 	aimed: bool;
 	target: usize;
 	supposing: bool;
-	answers: HashMap<usize, Span>;
-	callings: Vec<Calling>;
-	texts: HashMap<usize, usize>;
-	lent: Vec<usize>;
 	drafted: Option<Calling>;
 	last: Option<Calling>;
+	twin: Option<Calling>;
 };
 
 impl Solving {
@@ -70,9 +70,10 @@ impl Solving {
 
 	fn new() -> Self {
 		Self {
-			found: HashMap<usize, Typed>::new(),
+			solved: Solved::new(),
 			names: Vec<str>::new(),
-			held: Vec<Option<Typed>>::new(),
+			held: Vec<Walked>::new(),
+			changes: Vec<usize>::new(),
 			declared: Vec<Option<TypeId>>::new(),
 			seen: HashMap<usize, bool>::new(),
 			pending: Vec<usize>::new(),
@@ -86,11 +87,10 @@ impl Solving {
 			stated: false,
 			claiming: 0,
 			through: "",
-			calls: HashMap<usize, Called>::new(),
-			passed: Vec<usize>::new(),
 			argued: 0,
 			expanding: 0,
 			loops: Vec<usize>::new(),
+			marks: Vec<Marked>::new(),
 			enclosed: 0,
 			caught: 0,
 			limit: 0,
@@ -100,12 +100,9 @@ impl Solving {
 			aimed: false,
 			target: 0,
 			supposing: false,
-			answers: HashMap<usize, Span>::new(),
-			callings: Vec<Calling>::new(),
-			texts: HashMap<usize, usize>::new(),
-			lent: Vec<usize>::new(),
 			drafted: Option::None(),
 			last: Option::None(),
+			twin: Option::None(),
 		}
 	}
 
@@ -239,18 +236,21 @@ impl Solving {
 		}
 		self.scope = scope;
 		let names = Vec<str>::new();
-		let held = Vec<Option<Typed>>::new();
+		let held = Vec<Walked>::new();
 		let declared = Vec<Option<TypeId>>::new();
+		let changes = Vec<usize>::new();
 		for k in 0..self.names.len {
 			if !passed.contains(&k) {
 				names.push(self.names[k]);
 				held.push(*self.held.try_index(k).or_panic());
 				declared.push(*self.declared.try_index(k).or_panic());
+				changes.push(*self.changes.try_index(k).or_panic());
 			}
 		}
 		self.names = names;
 		self.held = held;
 		self.declared = declared;
+		self.changes = changes;
 	}
 
 	/// Reads the body of the anonymous function `written` declares where the walk stands, with
@@ -280,6 +280,7 @@ impl Solving {
 		self.names.truncate(mark);
 		self.held.truncate(mark);
 		self.declared.truncate(mark);
+		self.changes.truncate(mark);
 		self.result = result;
 		self.open = open;
 		self.lost = lost;
@@ -687,7 +688,7 @@ impl Solving {
 
 	/// What the solved expression at `node` gives, or 0.
 	method& shape(node: usize) -> usize {
-		let found = self.found.get(&node);
+		let found = self.solved.found.get(&node);
 		if found is Some { (found as Some).ty.into_usize() } else { 0 }
 	}
 
@@ -705,7 +706,7 @@ impl Solving {
 
 	/// What the local at `rank` is where the walk stands, or 0.
 	method& local(rank: usize) -> usize {
-		Self::raw(Self::type_of(*self.held.try_index(rank).or_panic()))
+		Self::raw(Self::type_of(self.held.try_index(rank).or_panic().typed))
 	}
 
 	/// Solves what the function `id` states of itself: its `where`, read with its parameters in
@@ -772,7 +773,7 @@ impl Solving {
 		let ty = typing.evaluator.type_at(node, self.scope);
 		let named = type_named(ty);
 		if named is Some {
-			self.found.insert(node, Typed::owned(named as Some));
+			self.solved.found.insert(node, Typed::owned(named as Some));
 		}
 		ty
 	}
@@ -783,7 +784,7 @@ impl Solving {
 		let ty = typing.evaluator.value_type(node, self.scope);
 		let named = type_named(ty);
 		if named is Some {
-			self.found.insert(node, Typed::owned(named as Some));
+			self.solved.found.insert(node, Typed::owned(named as Some));
 		}
 		ty
 	}
@@ -855,7 +856,7 @@ impl Solving {
 	) -> Option<Typed> {
 		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == IF || found.kind == BLOCK || found.kind >= LET {
-			return Self::unsolved();
+			return self.read(typing, node, expected);
 		}
 		let known = self.ideal(typing, node);
 		if known is Some {
@@ -875,7 +876,13 @@ impl Solving {
 			return self.related(typing, Binary::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == CALL {
-			return self.asked_of(typing, Call::of(&found));
+			let callee = typing.evaluator.tree.nodes
+				.try_index(Call::of(&found).callee)
+				.or_panic().kind;
+			if callee == FIELD {
+				return self.call(typing, Call::of(&found), expected, typing.evaluator.at(node));
+			}
+			return self.asked_of(typing, Call::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == FORALL {
 			return self.every(typing, Forall::of(&found));
@@ -913,6 +920,7 @@ impl Solving {
 		self.names.truncate(mark);
 		self.held.truncate(mark);
 		self.declared.truncate(mark);
+		self.changes.truncate(mark);
 		Self::solved(typing.known.boolean)
 	}
 
@@ -965,20 +973,94 @@ impl Solving {
 		Self::solved(typing.known.boolean)
 	}
 
+	/// The marker `name` in scope, the last one passed of that name.
+	method& marked(name: str) -> Option<Marked> {
+		let i = self.marks.len;
+		while i != 0 {
+			i -= 1;
+			let mark = *self.marks.try_index(i).or_panic();
+			if mark.name == name {
+				return Option::Some(mark);
+			}
+		}
+		Option::None()
+	}
+
+	/// What the expression at `value` gives read at a marker, where the first `locals` locals were
+	/// in scope: the ones given since are out of its sight while it is read.
+	mut method& recalled(typing: &mut Typing, value: usize, locals: usize) -> Option<Typed> {
+		let names = Vec<str>::new();
+		let held = Vec<Walked>::new();
+		let declared = Vec<Option<TypeId>>::new();
+		let changes = Vec<usize>::new();
+		for i in locals..self.names.len {
+			names.push(*self.names.try_index(i).or_panic());
+			held.push(*self.held.try_index(i).or_panic());
+			declared.push(*self.declared.try_index(i).or_panic());
+			changes.push(*self.changes.try_index(i).or_panic());
+		}
+		self.names.truncate(locals);
+		self.held.truncate(locals);
+		self.declared.truncate(locals);
+		self.changes.truncate(locals);
+		let given = self.expr(typing, value, Self::any());
+		self.names.extend(&names);
+		self.held.extend(&held);
+		self.declared.extend(&declared);
+		self.changes.extend(&changes);
+		given
+	}
+
 	/// A call only a proposition makes, of one argument: `old(x)` is what `x` is, `typeof(x)` is
 	/// a type, and `atomic(p)` is what `p` is.
-	mut method& asked_of(typing: &mut Typing, call: Call) -> Option<Typed> {
+	mut method& asked_of(
+		typing: &mut Typing,
+		call: Call,
+		expected: Option<TypeId>,
+		at: usize,
+	) -> Option<Typed> {
 		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if callee.kind != NAME {
 			return Self::unsolved();
 		}
 		let name = Named::of(&callee).name;
+		if (name == "@" || name == "at") && typing.evaluator.tree.count(call.arguments) == 2 {
+			let marker = *typing.evaluator.tree.nodes
+				.try_index(typing.evaluator.binding(call.arguments, 0).value)
+				.or_panic();
+			let mark = if marker.kind == NAME {
+				self.marked(Named::of(&marker).name)
+			} else {
+				Option::None()
+			};
+			if mark is Some {
+				return self.recalled(
+					typing,
+					typing.evaluator.binding(call.arguments, 1).value,
+					(mark as Some).locals,
+				);
+			}
+			if name == "@" {
+				return Self::unsolved();
+			}
+		}
 		let views = name == "consistent" || name == "inconsistent";
 		let asks = name == "old"
 			|| name == "atomic"
 			|| name == "typeof"
 			|| name == "share_count"
 			|| views;
+		if !asks && self.holds(name) {
+			let holder = self.named(name)?;
+			let result = typing.symbolic(holder.ty.into_usize(), at);
+			if result == 0 {
+				return self.via_local(typing, call, expected, at);
+			}
+			for i in 0..typing.evaluator.tree.count(call.arguments) {
+				self.expr(typing, typing.evaluator.binding(call.arguments, i).value, Self::any());
+			}
+			return Self::solved(result);
+		}
 		if !asks && !self.holds(name) {
 			let called = typing.evaluator.named_here(
 				self.scope,
@@ -1002,6 +1084,7 @@ impl Solving {
 					}
 					return Self::solved(typing.known.boolean);
 				}
+				return self.direct(typing, call, expected, at);
 			}
 			if called is Some
 				&& (called as Some) is Builtin
@@ -1059,7 +1142,7 @@ impl Solving {
 				self.unfolded(typing, active, held, binary.left);
 			}
 			if !self.stated && typing.part(make, Declaration::PLAIN) == 0 {
-				self.asked(typing, subject as Some, make, at);
+				self.asked(typing, typing.evaluator.spot, subject as Some, make, at);
 			}
 		}
 		if subject is Some
@@ -1068,7 +1151,7 @@ impl Solving {
 			self.written_value(typing, binary.right);
 			let same = self.operator(typing, EQ, typing.known.word, typing.known.word, at);
 			if same is Some && !self.stated {
-				self.note(typing.evaluator.spot, same as Some);
+				self.solved.note(typing.evaluator.spot, same as Some);
 			}
 		}
 		Self::solved(typing.known.boolean)
@@ -1130,16 +1213,17 @@ impl Solving {
 		let changes = false;
 		for i in 0..types.len {
 			changes = changes
-				|| Self::raw(Self::type_of(*solving.held.try_index(i).or_panic()))
-					!= Self::raw(Self::type_of(*before.try_index(i).or_panic()));
+				|| Self::raw(Self::type_of(solving.held.try_index(i).or_panic().typed))
+					!= Self::raw(Self::type_of(before.try_index(i).or_panic().typed));
 		}
 		let kept = typing.unfolded.readings.try_index(reading - 1).or_panic();
 		kept.changes = changes;
 		if !changes {
 			kept.result = result;
-			*typing.unfolded.found.try_index(reading - 1).or_panic() = replace(
-				HashMap<usize, Typed>
-			)(&mut solving.found, HashMap<usize, Typed>::new());
+			*typing.unfolded.solved.try_index(reading - 1).or_panic() = replace(Solved)(
+				&mut solving.solved,
+				Solved::new(),
+			);
 		}
 		reading
 	}
@@ -1171,6 +1255,12 @@ impl Solving {
 			Self::any()
 		};
 		let right = self.expr(typing, binary.right, hint)?;
+		Self::exact(typing, operator, left, right)
+	}
+
+	/// What `operator` gives between two numbers as a proposition reads them, exactly: a truth when it compares,
+	/// a `Rational` when either is one, and an `Integer`.
+	fn exact(typing: &Typing, operator: usize, left: Typed, right: Typed) -> Option<Typed> {
 		let arithmetic = operator == ADD
 			|| operator == SUB
 			|| operator == MUL
@@ -1295,8 +1385,26 @@ impl Solving {
 
 	mut method& give(name: str, typed: Option<Typed>) {
 		self.names.push(name);
-		self.held.push(typed);
+		self.held.push(Walked::of(typed));
 		self.declared.push(Self::type_of(typed));
+		self.changes.push(0);
+	}
+
+	/// Refuses to read the local `name` where an `as` on one way here left it another type than it is on another.
+	method& whole_here(typing: &mut Typing, name: str, at: usize) {
+		let rank = self.rank(name);
+		if rank is None {
+			return;
+		}
+		let local = *self.held.try_index(rank as Some).or_panic();
+		let declared = *self.declared.try_index(rank as Some).or_panic();
+		if local.typed is Some || local.torn == 0 || declared is None {
+			return;
+		}
+		typing.evaluator.fail(
+			at,
+			"`{name}` is not a `{typing.show(Self::raw(declared))}` on every path here, because of the `as` at {typing.evaluator.modules.sources.place(local.torn)}".into(),
+		);
 	}
 
 	/// Where the local `name` is among those in scope.
@@ -1318,7 +1426,7 @@ impl Solving {
 
 	/// What the local `name` is where the walk stands.
 	method& named(name: str) -> Option<Typed> {
-		*self.held.try_index(self.rank(name)?).or_panic()
+		self.held.try_index(self.rank(name)?).or_panic().typed
 	}
 
 	/// The local the place at `node` is the whole of: one named there, or named under an `as`,
@@ -1341,10 +1449,10 @@ impl Solving {
 		let kind = typing.evaluator.tree.nodes.try_index(value).or_panic().kind;
 		let changed = self.whole(typing, value);
 		if changed is Some {
-			*self.held.try_index(changed as Some).or_panic() = Self::unsolved();
+			*self.held.try_index(changed as Some).or_panic() = Walked::of(Self::unsolved());
 		} else if kind == BLOCK || kind == IF {
 			for i in 0..self.held.len {
-				self.held[i] = Self::unsolved();
+				self.held[i] = Walked::of(Self::unsolved());
 			}
 		}
 	}
@@ -1397,6 +1505,7 @@ impl Solving {
 		}
 		let spot = replace(usize)(&mut typing.evaluator.spot, node);
 		self.last = Option::None();
+		self.twin = Option::None();
 		self.depth += 1;
 		if self.depth > Self::DEEPEST {
 			typing.evaluator.fail(
@@ -1421,12 +1530,16 @@ impl Solving {
 			solved = Self::unsolved();
 		}
 		if solved is Some {
-			self.found.insert(node, solved as Some);
+			self.solved.found.insert(node, solved as Some);
 		}
 		if Self::calls(found.kind) && solved is Some && self.last is Some {
-			self.note(node, self.last as Some);
+			self.solved.note(node, self.last as Some);
+			if self.twin is Some {
+				self.solved.note(node, self.twin as Some);
+			}
 		}
 		self.last = Option::None();
+		self.twin = Option::None();
 		self.drafted = Option::None();
 		self.depth -= 1;
 		self.rest(typing, node);
@@ -1569,14 +1682,18 @@ impl Solving {
 		if value is Code {
 			return Option::Some(self.expanded(typing, from, value.id(), expected));
 		}
+		if value is Function && typing.is_prop(value.id()) && !self.stated {
+			typing.evaluator.fail(
+				typing.evaluator.at(node),
+				"`{typing.name(value.id())}` is a `prop`, so it belongs in a proposition".into(),
+			);
+		}
 		let own = typing.evaluator.settled(node, self.scope)?;
 		let ty = typing.materialized(value, if own == 0 { Self::raw(expected) } else { own });
 		if value is Function && ty != 0 && !Self::told(typing, function_named(value.id())?) {
 			return Option::Some(Self::unsolved());
 		}
-		if value is List && ty != 0 {
-			self.spelt(typing, ty, typing.evaluator.at(node));
-		}
+		self.spelt_within(typing, value, ty, typing.evaluator.at(node));
 		Option::Some(Self::solved(ty))
 	}
 
@@ -1616,6 +1733,9 @@ impl Solving {
 			}
 		}
 		if found.kind == NAME {
+			if node != self.target {
+				self.whole_here(typing, Named::of(&found).name, typing.evaluator.at(node));
+			}
 			return self.named(Named::of(&found).name);
 		}
 		if found.kind == BLOCK {
@@ -1652,6 +1772,10 @@ impl Solving {
 		if found.kind == IF {
 			return self.branch(typing, If::of(&found), expected);
 		}
+		if found.kind == MARKER {
+			self.marks.push(Marked { name: Marker::of(&found).name, locals: self.names.len });
+			return Self::solved(typing.evaluator.types.unit);
+		}
 		if found.kind == FACT {
 			let before = self.held.clone();
 			self.said(typing, Fact::of(&found).value, Self::any());
@@ -1667,7 +1791,7 @@ impl Solving {
 			self.expr(typing, repeat.body, Self::any());
 			let left = replace(usize)(&mut self.broke, broke) != 0;
 			self.loops.try_pop();
-			self.join(&before);
+			self.rejoin(typing, &before);
 			return if typing.endless(repeat.condition) && !left {
 				Self::solved(typing.evaluator.types.never)
 			} else if typing.endless(repeat.condition) {
@@ -1844,8 +1968,16 @@ impl Solving {
 			let given = self.expr(typing, assign.value, declared);
 			if declared is Some && given is Some && Self::same(Self::type_of(given), declared) {
 				let held = Typed::owned(declared as Some);
-				*self.held.try_index(rank as Some).or_panic() = Option::Some(held);
-				self.found.insert(assign.target, held);
+				if !Self::same(
+					Self::type_of(self.held.try_index(rank as Some).or_panic().typed),
+					declared,
+				) {
+					*self.changes.try_index(rank as Some).or_panic() = typing.evaluator.at(
+						assign.target
+					);
+				}
+				*self.held.try_index(rank as Some).or_panic() = Walked::of(Option::Some(held));
+				self.solved.found.insert(assign.target, held);
 			}
 			let onto = *typing.evaluator.tree.nodes.try_index(assign.target).or_panic();
 			if given is None && onto.kind == NAME && self.holds(Named::of(&onto).name) {
@@ -1865,7 +1997,7 @@ impl Solving {
 				typing.evaluator.at(assign.value),
 			);
 			if made is Some && self.last is Some {
-				self.note(assign.value, self.last as Some);
+				self.solved.note(assign.value, self.last as Some);
 			}
 			self.last = Option::None();
 			made
@@ -1894,13 +2026,14 @@ impl Solving {
 		}
 		let declared = *self.declared.try_index(rank as Some).or_panic();
 		let held = self.held.try_index(rank as Some).or_panic();
-		if Self::same(Self::type_of(*held), declared) {
+		if Self::same(Self::type_of(held.typed), declared) {
 			return;
 		}
 		if given is None {
-			*held = Self::unsolved();
+			*held = Walked::of(Self::unsolved());
 		} else if Self::same(given, declared) {
-			*held = Self::solved(Self::raw(declared));
+			*held = Walked::of(Self::solved(Self::raw(declared)));
+			*self.changes.try_index(rank as Some).or_panic() = typing.evaluator.at(target);
 		}
 	}
 
@@ -1972,10 +2105,20 @@ impl Solving {
 			{
 				return Self::unsolved();
 			}
+			self.last = Option::Some(Calling {
+				function: id,
+				signature: signature,
+				first: 0,
+				count: signature.parameters.count,
+				swapped: false,
+				negation: 0,
+				peeled: 0,
+				shape: Calling::UNFURLED,
+			});
 			return Self::solved(typing.returned(id, signature, &given));
 		}
 		if typing.unwraps(ty, access.name) && typing.find(ty, access.name, self.scope, at) == 0 {
-			return self.based(typing, ty, access.name, call.arguments, expected, at);
+			return self.based(typing, ty, access, call.arguments, expected, at);
 		}
 		if typing.calls_field(ty, access.name, self.scope, at) {
 			let pointer = self.member(typing, receiver, access, at)?;
@@ -2096,13 +2239,14 @@ impl Solving {
 		self.drafted = Option::Some(Calling {
 			function: function.into_usize(),
 			signature: signature,
-			first: self.lent.len,
+			first: self.solved.lent.len,
 			count: given.len,
 			swapped: false,
 			negation: 0,
+			peeled: 0,
 			shape: if wanted == 2 { Calling::PACKED } else { Calling::SPREAD },
 		});
-		self.lent.extend(&given);
+		self.solved.lent.extend(&given);
 		Self::solved(typing.returned(function.into_usize(), signature, &given))
 	}
 
@@ -2150,6 +2294,7 @@ impl Solving {
 				count: drafted.count,
 				swapped: false,
 				negation: 0,
+				peeled: 0,
 				shape: if given == Tree::EMPTY { Calling::UNPASSED } else { drafted.shape },
 			});
 		}
@@ -2170,16 +2315,18 @@ impl Solving {
 	mut method& based(
 		typing: &mut Typing,
 		receiver: usize,
-		name: str,
+		access: Access,
 		arguments: usize,
 		expected: Option<TypeId>,
 		at: usize,
 	) -> Option<Typed> {
+		let name = access.name;
 		let place = receiver;
 		while typing.pointee(place) != 0 {
 			place = typing.pointee(place);
 		}
 		place = typing.evaluator.refined(place);
+		let peeled: usize = 1;
 		let count = typing.evaluator.tree.count(arguments);
 		if place == 0 || (count != 0 && name == Evaluator::BASE) {
 			return Self::unsolved();
@@ -2191,14 +2338,26 @@ impl Solving {
 			&& typing.find(place, name, self.scope, at) == 0
 		{
 			place = typing.evaluator.refined(place);
+			peeled += 1;
 		}
 		let method = function_named(typing.find(place, name, self.scope, at))?;
 		if count == 0 && typing.evaluator.signature(method.into_usize()).result == place {
 			return Self::solved(place);
 		}
 		let id = method.into_usize();
+		if typing.is_ideal(id) {
+			return self.made(
+				typing,
+				Typed::owned(type_named(place)?),
+				method,
+				arguments,
+				Tree::EMPTY,
+				access.base,
+				expected,
+				at,
+			);
+		}
 		if typing.evaluator.templated(id) is Some
-			|| typing.is_ideal(id)
 			|| (typing.evaluator.ideals != 0 && typing.depends(id))
 		{
 			return Self::unsolved();
@@ -2210,7 +2369,13 @@ impl Solving {
 			method,
 			Self::raw(expected),
 		);
-		self.gathered(typing, method, signature, arguments, first, at)
+		let given = self.gathered(typing, method, signature, arguments, first, at);
+		if !out_of_sight(typing.evaluator, self.scope, id) && self.drafted is Some {
+			let drafted = self.drafted as Some;
+			drafted.peeled = peeled;
+			self.last = Option::Some(drafted);
+		}
+		given
 	}
 
 	/// What a call of `function` gives its `arguments`, each asked to be what the function takes
@@ -2252,13 +2417,14 @@ impl Solving {
 		self.drafted = Option::Some(Calling {
 			function: function.into_usize(),
 			signature: signature,
-			first: self.lent.len,
+			first: self.solved.lent.len,
 			count: given.len,
 			swapped: false,
 			negation: 0,
+			peeled: 0,
 			shape: Calling::EACH,
 		});
-		self.lent.extend(&given);
+		self.solved.lent.extend(&given);
 		Self::solved(typing.returned(function.into_usize(), signature, &given))
 	}
 
@@ -2321,13 +2487,14 @@ impl Solving {
 		self.drafted = Option::Some(Calling {
 			function: method.into_usize(),
 			signature: signature,
-			first: self.lent.len,
+			first: self.solved.lent.len,
 			count: 1,
 			swapped: false,
 			negation: 0,
+			peeled: 0,
 			shape: Calling::EACH,
 		});
-		self.lent.push(first.into_usize());
+		self.solved.lent.push(first.into_usize());
 		Self::solved(typing.returned(method.into_usize(), signature, &given))
 	}
 
@@ -2586,13 +2753,14 @@ impl Solving {
 			self.last = Option::Some(Calling {
 				function: id,
 				signature: signature,
-				first: self.lent.len,
+				first: self.solved.lent.len,
 				count: 2,
 				swapped: false,
 				negation: 0,
+				peeled: 0,
 				shape: Calling::EACH,
 			});
-			self.lent.extend(&given);
+			self.solved.lent.extend(&given);
 		}
 		Option::Some(typing.behind(Typed::owned(type_named(found)?)))
 	}
@@ -2862,6 +3030,18 @@ impl Solving {
 			self.expr(typing, typing.evaluator.binding(call.arguments, 0).value, Self::any())?;
 			return Self::solved(typing.known.word);
 		}
+		if callee is Builtin && (callee as Builtin) == builtin::C_POINTER && count == 1 {
+			self.expr(typing, typing.evaluator.binding(call.arguments, 0).value, Self::any())?;
+			return Self::solved(typing.known.word);
+		}
+		if callee is Builtin
+			&& ((callee as Builtin) == builtin::EXPORT
+				|| (callee as Builtin) == builtin::EXPORT_DATA)
+			&& count == 2
+		{
+			self.expr(typing, typing.evaluator.binding(call.arguments, 1).value, Self::any())?;
+			return Self::solved(typing.evaluator.types.unit);
+		}
 		if callee is Type && typing.evaluator.refined(callee.id()) != 0 && count == 1 {
 			self.expr(
 				typing,
@@ -2914,7 +3094,6 @@ impl Solving {
 		let id = function.into_usize();
 		let tying = typing.evaluator.ideals != 0 && typing.depends(id);
 		if typing.is_prop(id)
-			|| typing.lemma(id)
 			|| typing.is_ideal(id)
 			|| (tying && self.adrift)
 			|| typing.evaluator.signature(id).parameters.count != typing.evaluator.tree.count(list)
@@ -2926,7 +3105,9 @@ impl Solving {
 			let texts = self.spellings(typing, id, list);
 			signature = typing.tied_to(id, signature, &texts, at);
 		}
+		let stated = replace(bool)(&mut self.stated, self.stated || typing.lemma(id));
 		let given = self.called(typing, function, signature, list, Self::any());
+		self.stated = stated;
 		self.last = self.drafted;
 		given
 	}
@@ -2968,6 +3149,21 @@ impl Solving {
 				type_named(typing.evaluator.types.taken(pointer, i)),
 			);
 		}
+		self.last = Option::Some(Calling {
+			function: 0,
+			signature: Signature {
+				parameters: Span { start: 0, count: 0 },
+				result: 0,
+				constant: 0,
+				mutable: 0,
+			},
+			first: 0,
+			count: 0,
+			swapped: false,
+			negation: 0,
+			peeled: 0,
+			shape: Calling::POINTED,
+		});
 		Self::solved(typing.evaluator.types.returned(pointer))
 	}
 
@@ -2981,10 +3177,9 @@ impl Solving {
 		if callee.kind != NAME {
 			return self.direct(typing, call, expected, at);
 		}
-		let holder = self.named(Named::of(&callee).name)?;
+		let holder = self.expr(typing, call.callee, Self::any())?;
 		let pointer = holder.ty.into_usize();
 		if typing.evaluator.types.all.try_index(pointer).or_panic().is_routine() {
-			self.expr(typing, call.callee, Self::any());
 			return self.pointed(typing, pointer, call.arguments);
 		}
 		let item = typing.item(pointer);
@@ -3172,13 +3367,13 @@ impl Solving {
 				Self::aimed(typing, receiver as Some, made, Self::raw(expected))?.into_usize()
 			);
 		}
-		self.calls.insert(
+		self.solved.calls.insert(
 			call.callee,
-			Called { function: made.into_usize(), first: self.passed.len },
+			Called { function: made.into_usize(), first: self.solved.passed.len },
 		);
 		for i in 0..if plain { count } else { 0 } {
-			self.passed.push(*wants.try_index(i).or_panic());
-			self.passed.push(*given.try_index(i).or_panic());
+			self.solved.passed.push(*wants.try_index(i).or_panic());
+			self.solved.passed.push(*given.try_index(i).or_panic());
 		}
 		for i in 0..if plain { count } else { 0 } {
 			self.lent_out(
@@ -3194,21 +3389,22 @@ impl Solving {
 				typing.passed_as(given[i], typing.evaluator.parameter(signature, first + i), false)
 			);
 		}
-		if plain && !self.stated {
+		if plain {
 			self.last = Option::Some(Calling {
 				function: made.into_usize(),
 				signature: signature,
-				first: self.lent.len,
+				first: self.solved.lent.len,
 				count: first + count,
 				swapped: false,
 				negation: 0,
+				peeled: 0,
 				shape: Calling::EACH,
 			});
 			if first == 1 {
-				self.lent.push(*passed.try_index(0).or_panic());
+				self.solved.lent.push(*passed.try_index(0).or_panic());
 			}
 			for i in 0..count {
-				self.lent.push(*given.try_index(i).or_panic());
+				self.solved.lent.push(*given.try_index(i).or_panic());
 			}
 		}
 		Self::solved(typing.returned(made.into_usize(), signature, &passed))
@@ -3234,7 +3430,13 @@ impl Solving {
 			want = typing.listed_array(annotation, value, scope, generics);
 		}
 		*wants.try_index(index).or_panic() = want;
-		let found = self.expr(typing, value, type_named(want))?.ty.into_usize();
+		let read = self.expr(typing, value, type_named(want));
+		if read is None
+			&& (want == 0 || typing.pointee(want) != 0 || typing.evaluator.carries(want))
+		{
+			return Option::None();
+		}
+		let found = if read is Some { (read as Some).ty.into_usize() } else { want };
 		let given = if want == 0 || typing.lendable(found, want) { found } else { want };
 		typing.evaluator.unify(annotation, given, scope, generics);
 		type_named(given)
@@ -3274,6 +3476,10 @@ impl Solving {
 			);
 		}
 		let left = self.expr(typing, binary.left, wanted)?;
+		if typing.ideal_value(left.ty.into_usize()) {
+			let right = self.expr(typing, binary.right, Option::Some(left.ty))?;
+			return Self::exact(typing, binary.operator, left, right);
+		}
 		self.operated(typing, left, binary, at)
 	}
 
@@ -3290,6 +3496,9 @@ impl Solving {
 		}
 		let calling = self.operator(typing, operator, left, right, at)?;
 		self.last = Option::Some(calling);
+		if operator == DIV && typing.float(left) {
+			self.twin = self.operator(typing, MUL, left, right, at);
+		}
 		self.plain(typing, function_named(calling.function)?)
 	}
 
@@ -3309,7 +3518,7 @@ impl Solving {
 		Option::Some(Calling {
 			function: method.into_usize(),
 			signature: Self::signed(typing, method),
-			first: self.lent.len,
+			first: self.solved.lent.len,
 			count: 0,
 			swapped: found.swapped,
 			negation: if found.negated {
@@ -3317,6 +3526,7 @@ impl Solving {
 			} else {
 				0
 			},
+			peeled: 0,
 			shape: Calling::EACH,
 		})
 	}
@@ -3324,6 +3534,56 @@ impl Solving {
 	/// Whether a node of the kind `kind` is one whose own call is recorded for the lowering: a call, an operator, a cast that reads a payload, and an index.
 	fn calls(kind: usize) -> bool {
 		kind == CALL || kind == BINARY || kind == UNARY || kind == CAST || kind == INDEX
+	}
+
+	/// Records what makes each piece of text inside `value`, a `ty` worked out while the program is compiled: the text
+	/// itself, each item of a list and each field of a struct.
+	mut method& spelt_within(typing: &mut Typing, value: Value, ty: usize, at: usize) {
+		if ty == 0 {
+			return;
+		}
+		let member = typing.evaluator.member_of(value);
+		if member != 0 {
+			if typing.kind(member) != TypeInfo::SHAPE {
+				self.spelt_within(typing, typing.evaluator.first(value), member, at);
+			}
+			return;
+		}
+		let made = ty;
+		while typing.evaluator.refined(made) != 0 {
+			made = typing.evaluator.refined(made);
+		}
+		let info = *typing.evaluator.types.all.try_index(made).or_panic();
+		if value is List {
+			if typing.member_fn(made, "from_string", at) != 0 {
+				self.spelt(typing, made, at);
+			} else if info.kind == TypeInfo::ARRAY {
+				for i in 0..typing.evaluator.store.len(value.list()) {
+					self.spelt_within(
+						typing,
+						typing.evaluator.store.item(value.list(), i),
+						info.of,
+						at,
+					);
+				}
+			}
+			return;
+		}
+		if !(value is Struct) || info.kind != TypeInfo::STRUCT || value.instance_of().of != made {
+			return;
+		}
+		let fields = typing.evaluator.fields(made, at);
+		for i in 0..fields.count {
+			let field = typing.evaluator.types.field(fields, i);
+			if !field.ideal {
+				self.spelt_within(
+					typing,
+					typing.evaluator.store.field(value.instance_of(), i),
+					field.ty,
+					at,
+				);
+			}
+		}
 	}
 
 	/// Records the function that makes a `ty` out of text written in the program, for the lowering to call where such text is a `ty`: the `from_string` of the type, or of the one it is made from with `where`.
@@ -3334,7 +3594,7 @@ impl Solving {
 		}
 		let convert = typing.member_fn(made, "from_string", at);
 		if convert != 0 {
-			self.texts.insert(made, convert);
+			self.solved.texts.insert(made, convert);
 		}
 	}
 
@@ -3357,7 +3617,7 @@ impl Solving {
 	}
 
 	/// Records the two calls `subject is Name` makes where the variant `make` is told by a number: the call that asks the subject which variant it holds, and the comparison of what that gives with the variant's own number.
-	mut method& asked(typing: &mut Typing, subject: Typed, make: usize, at: usize) {
+	mut method& asked(typing: &mut Typing, node: usize, subject: Typed, make: usize, at: usize) {
 		let teller = function_named(typing.part(make, Declaration::TELLER));
 		if teller is None || typing.depends((teller as Some).into_usize()) {
 			return;
@@ -3375,21 +3635,21 @@ impl Solving {
 		if first is None || same is None || signature.result == 0 {
 			return;
 		}
-		let node = typing.evaluator.spot;
-		self.note(
+		self.solved.note(
 			node,
 			Calling {
 				function: (teller as Some).into_usize(),
 				signature: signature,
-				first: self.lent.len,
+				first: self.solved.lent.len,
 				count: 1,
 				swapped: false,
 				negation: 0,
+				peeled: 0,
 				shape: Calling::EACH,
 			},
 		);
-		self.lent.push((first as Some).into_usize());
-		self.note(node, same as Some);
+		self.solved.lent.push((first as Some).into_usize());
+		self.solved.note(node, same as Some);
 	}
 
 	/// How a function signed `signature` that stands for `target` hands its arguments on.
@@ -3442,29 +3702,6 @@ impl Solving {
 			passed.push(typing.evaluator.parameter(have, 0));
 		}
 		Handing { target: target, have: have, shape: Handing::SPREAD, own: own, passed: passed }
-	}
-
-	/// Records `calling` as the next call the node `node` makes: the first is the node's own, and a loop's are its test and its step in the order they run.
-	mut method& note(node: usize, calling: Calling) {
-		let held = self.answers.get(&node);
-		let span = if held is Some
-			&& (held as Some).start + (held as Some).count == self.callings.len
-		{
-			Span { start: (held as Some).start, count: (held as Some).count + 1 }
-		} else {
-			Span { start: self.callings.len, count: 1 }
-		};
-		self.callings.push(calling);
-		self.answers.insert(node, span);
-	}
-
-	/// Call `part` of those the node `node` makes, none when the solver did not answer it.
-	method& answer(node: usize, part: usize) -> Option<Calling> {
-		let span = *self.answers.get(&node)?;
-		if part >= span.count {
-			return Option::None();
-		}
-		Option::Some(*self.callings.try_index(span.start + part).or_panic())
 	}
 
 	/// What the operator of `binary` gives between a `left` and its right side, which is asked
@@ -3563,10 +3800,11 @@ impl Solving {
 						self.last = Option::Some(Calling {
 							function: id,
 							signature: signature,
-							first: self.lent.len,
+							first: self.solved.lent.len,
 							count: 0,
 							swapped: false,
 							negation: 0,
+							peeled: 0,
 							shape: Calling::EACH,
 						});
 					}
@@ -3578,21 +3816,22 @@ impl Solving {
 					self.last = Option::Some(Calling {
 						function: id,
 						signature: signature,
-						first: self.lent.len,
+						first: self.solved.lent.len,
 						count: 1,
 						swapped: false,
 						negation: 0,
+						peeled: 0,
 						shape: Calling::EACH,
 					});
-					self.lent.extend(&passed);
+					self.solved.lent.extend(&passed);
 				}
 				return Self::solved(typing.returned(id, signature, &passed));
 			}
 		}
 		let wanted = self.written_value(typing, cast.target);
 		if wanted == typing.rational {
-			self.disown(typing, cast.value);
-			return Self::unsolved();
+			self.expr(typing, cast.value, type_named(typing.rational))?;
+			return Self::solved(typing.rational);
 		}
 		if typing.evaluator.types.all.try_index(wanted).or_panic().is_routine() {
 			self.expr(typing, cast.value, Self::any())?;
@@ -3626,10 +3865,11 @@ impl Solving {
 		let rank = self.whole(typing, cast.value);
 		if wanted != from
 			&& rank is Some
-			&& Self::raw(Self::type_of(*self.held.try_index(rank as Some).or_panic())) == from
+			&& Self::raw(Self::type_of(self.held.try_index(rank as Some).or_panic().typed)) == from
 			&& typing.evaluator.refined(from) == wanted
 		{
-			*self.held.try_index(rank as Some).or_panic() = Self::solved(wanted);
+			*self.held.try_index(rank as Some).or_panic() = Walked::of(Self::solved(wanted));
+			*self.changes.try_index(rank as Some).or_panic() = at;
 			return Self::solved(wanted);
 		}
 		let found = typing.recast_found(given, wanted, at);
@@ -3646,7 +3886,19 @@ impl Solving {
 		if !(made is Function) {
 			return Self::unsolved();
 		}
-		Self::solved(Self::signed(typing, function_named(made.id())?).result)
+		let signature = Self::signed(typing, function_named(made.id())?);
+		self.last = Option::Some(Calling {
+			function: made.id(),
+			signature: signature,
+			first: self.solved.lent.len,
+			count: 1,
+			swapped: false,
+			negation: 0,
+			peeled: 0,
+			shape: Calling::CONVERTED,
+		});
+		self.solved.lent.push(from);
+		Self::solved(signature.result)
 	}
 
 	/// What a call of `method` gives when that does not depend on the grant of what it is given.
@@ -3679,14 +3931,14 @@ impl Solving {
 			return;
 		}
 		let ty = (counted as Some).ty.into_usize();
-		let end = self.found.get(&range.to);
+		let end = self.solved.found.get(&range.to);
 		let limit = if end is Some { (end as Some).ty.into_usize() } else { ty };
 		let at = typing.evaluator.at(node);
 		let less = self.operator(typing, LT, ty, limit, at);
 		let next = self.operator(typing, ADD, ty, ty, at);
 		if less is Some && next is Some {
-			self.note(node, less as Some);
-			self.note(node, next as Some);
+			self.solved.note(node, less as Some);
+			self.solved.note(node, next as Some);
 		}
 	}
 
@@ -3735,11 +3987,18 @@ impl Solving {
 			made = self.drafted;
 		}
 		let held = self.bound(typing, items.ty.into_usize())?;
-		let next = self.sent(typing, held, "next", at)?.ty.into_usize();
+		let gave = self.sent(typing, held, "next", at)?;
+		let next = gave.ty.into_usize();
 		let asked = self.drafted;
 		let make = typing.variant(typing.bare(next), "Some", at);
 		if make == 0 {
 			return Self::unsolved();
+		}
+		let active = typing.part(make, Declaration::ACTIVE);
+		if typing.part(make, Declaration::PLAIN) == 0 {
+			self.asked(typing, node, gave, make, at);
+		} else if active != 0 {
+			self.unfolded(typing, active, next, iterable);
 		}
 		let method = function_named(
 			typing.part(
@@ -3752,21 +4011,22 @@ impl Solving {
 		}
 		let given = self.plain(typing, method)?.ty.into_usize();
 		if asked is Some {
-			self.note(node, asked as Some);
-			self.note(
+			self.solved.note(node, asked as Some);
+			self.solved.note(
 				node,
 				Calling {
 					function: method.into_usize(),
 					signature: Self::signed(typing, method),
-					first: self.lent.len,
+					first: self.solved.lent.len,
 					count: 0,
 					swapped: false,
 					negation: 0,
+					peeled: 0,
 					shape: Calling::EACH,
 				},
 			);
 			if made is Some {
-				self.note(node, made as Some);
+				self.solved.note(node, made as Some);
 			}
 		}
 		self.bound(typing, given)
@@ -3793,7 +4053,8 @@ impl Solving {
 		self.names.try_pop();
 		self.held.try_pop();
 		self.declared.try_pop();
-		self.join(&before);
+		self.changes.try_pop();
+		self.rejoin(typing, &before);
 	}
 
 	/// An `if`: what its first arm gives, the other asked to be the same. A local is afterwards
@@ -3821,7 +4082,7 @@ impl Solving {
 		let condition = self.expr(typing, branch.condition, type_named(typing.known.boolean));
 		let before = self.held.clone();
 		let then = self.expr(typing, branch.then, expected);
-		let ours = replace(Vec<Option<Typed>>)(&mut self.held, before);
+		let ours = replace(Vec<Walked>)(&mut self.held, before);
 		if branch.otherwise == 0 {
 			if !Self::is_never(typing, then) {
 				self.join(&ours);
@@ -3857,18 +4118,49 @@ impl Solving {
 		Option::Some(Typed::owned(then?.ty))
 	}
 
-	/// Keeps of each local only what it also is in `other`, another way of reaching this point.
-	mut method& join(other: &Vec<Option<Typed>>) {
+	/// Keeps of each local only what it also is in `other`, another way of reaching this point. One that an `as` left
+	/// a type on one way and another on the other is torn: it is of no type here, and says where that `as` is.
+	mut method& join(other: &Vec<Walked>) {
 		for i in 0..self.held.len {
-			if i >= other.len
-				|| !Self::same(
-					Self::type_of(*other.try_index(i).or_panic()),
-					Self::type_of(self.held[i]),
-				)
-			{
-				self.held[i] = Self::unsolved();
+			let ours = self.held[i];
+			let theirs = if i < other.len { other[i] } else { Walked::of(Self::unsolved()) };
+			if i < other.len && Self::same(Self::type_of(theirs.typed), Self::type_of(ours.typed)) {
+				if ours.torn == 0 {
+					self.held[i].torn = theirs.torn;
+				}
+			} else if ours.typed is Some && theirs.typed is Some {
+				self.held[i] = Walked {
+					typed: Self::unsolved(),
+					torn: *self.changes.try_index(i).or_panic(),
+				};
+			} else {
+				self.held[i] = Walked {
+					typed: Self::unsolved(),
+					torn: if ours.torn != 0 { ours.torn } else { theirs.torn },
+				};
 			}
 		}
+	}
+
+	/// Joins the end of a loop's body to `before`, where the loop began: the body runs again on what it left, so a
+	/// local an `as` changed in it is refused where it was changed.
+	mut method& rejoin(typing: &mut Typing, before: &Vec<Walked>) {
+		for i in 0..before.len.min(self.held.len) {
+			let began = before[i].typed;
+			let ended = self.held[i].typed;
+			let changed = *self.changes.try_index(i).or_panic();
+			if began is Some
+				&& ended is Some
+				&& !Self::same(Self::type_of(began), Self::type_of(ended))
+				&& changed != 0
+			{
+				typing.evaluator.fail(
+					changed,
+					"`as` changes `{*self.names.try_index(i).or_panic()}` here, but the loop needs it as it was where the loop began".into(),
+				);
+			}
+		}
+		self.join(before);
 	}
 
 	/// A field of a value: the field's type, in a place as the value's is.
@@ -3926,6 +4218,7 @@ impl Solving {
 		expected: Option<TypeId>,
 	) -> Option<Typed> {
 		let mark = self.names.len;
+		let marked = self.marks.len;
 		let last = Self::solved(typing.evaluator.types.unit);
 		for i in 0..typing.evaluator.tree.count(block.statements) {
 			last = self.statement(typing, typing.evaluator.tree.item(block.statements, i));
@@ -3938,6 +4231,8 @@ impl Solving {
 		self.names.truncate(mark);
 		self.held.truncate(mark);
 		self.declared.truncate(mark);
+		self.changes.truncate(mark);
+		self.marks.truncate(marked);
 		value
 	}
 

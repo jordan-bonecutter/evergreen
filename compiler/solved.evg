@@ -1,0 +1,55 @@
+use {called::Called, calling::Calling, span::Span, std::collections::map::HashMap, typed::Typed};
+
+/// What the solver found in one body, which is all the lowering reads of it: `found` is the type of each expression by its node; `answers` is the calls each node makes, a run of `callings`; `lent` is what the receiver and arguments of those calls are passed as; `texts` is the function that makes each type from text written in the program; `calls` and `passed` are the older record of a generic call.
+type Solved = struct {
+	found: HashMap<usize, Typed>;
+	answers: HashMap<usize, Span>;
+	callings: Vec<Calling>;
+	lent: Vec<usize>;
+	texts: HashMap<usize, usize>;
+	calls: HashMap<usize, Called>;
+	passed: Vec<usize>;
+};
+
+impl Solved {
+	fn new() -> Self {
+		Self {
+			found: HashMap<usize, Typed>::new(),
+			answers: HashMap<usize, Span>::new(),
+			callings: Vec<Calling>::new(),
+			lent: Vec<usize>::new(),
+			texts: HashMap<usize, usize>::new(),
+			calls: HashMap<usize, Called>::new(),
+			passed: Vec<usize>::new(),
+		}
+	}
+
+	/// Records `calling` as the next call the node `node` makes: the first is the node's own, and a loop's are its test and its step.
+	mut method& note(node: usize, calling: Calling) {
+		let held = self.answers.get(&node);
+		let span = if held is Some
+			&& (held as Some).start + (held as Some).count == self.callings.len
+		{
+			Span { start: (held as Some).start, count: (held as Some).count + 1 }
+		} else {
+			Span { start: self.callings.len, count: 1 }
+		};
+		self.callings.push(calling);
+		self.answers.insert(node, span);
+	}
+
+	/// How many calls the node `node` makes.
+	method& count(node: usize) -> usize {
+		let span = self.answers.get(&node);
+		if span is Some { (span as Some).count } else { 0 }
+	}
+
+	/// Call `part` of those the node `node` makes, none when the solver did not answer it.
+	method& answer(node: usize, part: usize) -> Option<Calling> {
+		let span = *self.answers.get(&node)?;
+		if part >= span.count {
+			return Option::None();
+		}
+		Option::Some(*self.callings.try_index(span.start + part).or_panic())
+	}
+}
