@@ -6,7 +6,8 @@ use std::{
 		Rate,
 		pulse::{
 			async_client::AsyncClient, async_playback::AsyncPlayback, client::Client,
-			opening::Opening, playback::Playback, pulse_error::PulseError, session::Session,
+			opening::Opening, playback::Playback, pulse_error::PulseError, record::Record,
+			session::Session,
 		},
 		tagstruct::{packet::Packet, reader::Reader, writer::Writer},
 	},
@@ -18,6 +19,7 @@ use std::{
 const ERROR: u32 = 0;
 const REPLY: u32 = 2;
 const CREATE_PLAYBACK_STREAM: u32 = 3;
+const CREATE_RECORD_STREAM: u32 = 5;
 const AUTH: u32 = 8;
 const DRAIN_PLAYBACK_STREAM: u32 = 12;
 const GET_PLAYBACK_LATENCY: u32 = 14;
@@ -113,7 +115,22 @@ fn conversed(socket: &Socket, refuse: bool) -> usize {
 				filled.raw32(0);
 				filled.raw32(0);
 			}
+			if command == CREATE_RECORD_STREAM {
+				filled.u32(CHANNEL);
+				filled.u32(0);
+			}
 			deliver(socket, filled.packet().as_str());
+			if command == CREATE_RECORD_STREAM {
+				let heard: array(u8, 8) = [1, 0, 254, 255, 44, 1, 112, 254];
+				deliver(
+					socket,
+					Packet::audio(CHANNEL, str { data: &heard[0..3], len: 3 }).as_str(),
+				);
+				deliver(
+					socket,
+					Packet::audio(CHANNEL, str { data: &heard[3..8], len: 5 }).as_str(),
+				);
+			}
 			if command == DRAIN_PLAYBACK_STREAM {
 				return audio;
 			}
@@ -161,6 +178,38 @@ fn exercised(stream: &mut Playback) -> Result<u64, PulseError> {
 	Result::Ok(latency)
 }
 
+fn recorded(address: SocketAddrV4) -> Result<String, PulseError> {
+	let client = Client::start(
+		connected(address),
+		Session::greeting(&[0; 256]),
+		"stand-in recording",
+	)?;
+	let stream = Record::open(client, "heard", Channels::MONO, Rate::DVD)?;
+	let heard = listened(&mut stream);
+	if heard is Err {
+		abandon(stream);
+		return heard;
+	}
+	let closed = stream.close();
+	if closed is Err {
+		return Result::Err(PulseError::Closing(closed as Err));
+	}
+	heard
+}
+
+fn listened(stream: &mut Record) -> Result<String, PulseError> {
+	let text = String::new();
+	let count: usize = 0;
+	while count < 4 {
+		let frames = stream.read()?;
+		for at in 0..frames.samples.len {
+			text.push_str(String::from(" {frames.samples[at]}").as_str());
+		}
+		count += frames.count;
+	}
+	Result::Ok(text)
+}
+
 fn nonblocking(address: SocketAddrV4, reactor: &mut SystemReactor) -> Result<(), PulseError> {
 	let client = AsyncClient::watch(connected(address), Session::greeting(&[0; 256])).expect(
 		"a watched socket"
@@ -202,6 +251,12 @@ fn client(address: SocketAddrV4) {
 		print("async client: opened, played and drained\n");
 	}
 	print("refused: {refused(address, &mut reactor)}\n");
+	let heard = recorded(address);
+	if heard is Err {
+		print("recording client: {heard as Err}\n");
+	} else {
+		print("recording client: heard{heard as Ok}\n");
+	}
 }
 
 fn standin() {
@@ -209,7 +264,13 @@ fn standin() {
 	let address = listener.local_addr().expect("an address");
 	let serving = &listener;
 	let (counts, nothing) = both(fn() -> (usize, usize, usize) {
-		(serve_one(serving, false), serve_one(serving, false), serve_one(serving, true))
+		let served = (
+			serve_one(serving, false),
+			serve_one(serving, false),
+			serve_one(serving, true),
+		);
+		serve_one(serving, false);
+		served
 	}, fn() { client(address) });
 	print("stand-in received {counts.0} and {counts.1} bytes of audio\n");
 	listener.close().expect("the stand-in's listener closes");

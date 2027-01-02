@@ -1,0 +1,73 @@
+use std::{
+	audio::{
+		Channels,
+		Frames,
+		Rate,
+		pulse::{client::Client, pulse_error::PulseError, stream::Stream},
+	},
+	ops::close::abandon,
+	result::Result,
+};
+
+/// A record stream over a blocking `Client`: what a microphone hears, as 16-bit samples.
+type Record = struct {
+	client: Client;
+	stream: Stream;
+};
+
+impl Record {
+	/// A stream named `name` giving 16-bit `channels` at `rate` from the default source, which
+	/// is the microphone the desktop has chosen, about a tenth of a second at a time.
+	fn open(
+		client: Client,
+		name: str,
+		channels: Channels,
+		rate: Rate,
+	) -> Result<Record, PulseError> {
+		Self::open_source(client, name, "", channels, rate)
+	}
+
+	/// `open` from the source the server calls `source`: `@DEFAULT_MONITOR@` is what the
+	/// speakers are playing.
+	fn open_source(
+		client: Client,
+		name: str,
+		source: str,
+		channels: Channels,
+		rate: Rate,
+	) -> Result<Record, PulseError> {
+		let tenth = rate.hertz / 10 * 2 * channels.count.into_u32_trunc();
+		Stream::ask_record(&mut client.session, name, source, channels, rate, tenth);
+		let made = Self::made(&mut client, channels, rate);
+		if made is Err {
+			abandon(client);
+			return Result::Err(made as Err);
+		}
+		Result::Ok(Record { client: client, stream: made as Ok })
+	}
+
+	fn made(client: &mut Client, channels: Channels, rate: Rate) -> Result<Stream, PulseError> {
+		let reply = client.call()?;
+		Stream::recording(&reply, channels, rate)
+	}
+
+	/// The frames heard since the last call, blocking until there is at least one.
+	mut method& read() -> Result<Frames<i16>, PulseError> {
+		let samples = Vec<i16>::new();
+		while samples.len < self.stream.channels.count {
+			self.client.audio()?;
+			let bytes = self.client.session.take(self.stream.frame());
+			let held = bytes.as_str();
+			let at: usize = 0;
+			fact inside = at <= held.len;
+			while held.len - at >= 2 {
+				samples.push(u16::read_le(&held.data[at..at + 2]).into_i16_bits());
+				at += 2;
+			}
+		}
+		match Frames<i16>::interleaved(samples, self.stream.channels, self.stream.rate) {
+			Some(frames) => Result::Ok(frames),
+			None => Result::Err(PulseError::Damaged()),
+		}
+	}
+}
