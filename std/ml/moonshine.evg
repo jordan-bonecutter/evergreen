@@ -1,0 +1,406 @@
+use std::ml::{
+	attention::{add_scaled, attend, embed, likeliest, turn},
+	blocked::{Blocks, blocked_columns},
+	layers::normalize,
+	math::{cos, sigmoid, sin},
+	moves::copy,
+	onnx::{graph::Library, shapes::{decimal, zero_bytes}},
+	tensor::Tensor,
+	weights::Weights,
+};
+
+/// The bytes of `entry`, a matrix a `MatMul` holds as `inputs` rows of `outputs` numbers, laid
+/// out for `Blocks`.
+ideal fn matrix(library: Library, name: list(Byte), inputs: Integer, outputs: Integer) -> list(
+	Byte
+) {
+	let entry = library.taken(name);
+	if entry.shape.len != 2 || entry.shape[0] != inputs || entry.shape[1] != outputs {
+		fail("the matrix of `", name, "` is not ", inputs, " rows of ", outputs, " numbers");
+	}
+	blocked_columns(entry.bytes, 1, inputs, outputs)
+}
+
+/// The bytes of the `count` numbers the node `name` takes as a constant.
+ideal fn row(library: Library, name: list(Byte), count: Integer) -> list(Byte) {
+	let entry = library.taken(name);
+	if entry.bytes.len != 4 * count {
+		fail("the constant of `", name, "` is not ", count, " numbers");
+	}
+	entry.bytes
+}
+
+/// The decoder of a Moonshine speech model, compiled from the ONNX file `file` its publisher
+/// exports it to (`decoder_model_merged.onnx`): `layers` layers of `heads` heads, for the
+/// `states` rows an encoder compiled for one length of sound gives, writing at most `longest`
+/// tokens. The weights are taken by the names the file gives its nodes and stay in the
+/// program's read-only data; the widths are read from them.
+///
+/// A layer is attention over the tokens so far, each query and key turned by its place, then
+/// attention over the encoder's rows, then two dense layers with a gate between, each part
+/// added to what came in after its numbers are normalized. The keys and values of the tokens
+/// so far are kept, a row for each, so a step costs the same however many came before.
+///
+/// `start` takes the encoder's rows; `step` takes a token and gives the likeliest next, so a
+/// program writes the loop itself: start from `FIRST`, stop at `LAST` or at `longest`.
+ideal fn Decoder(
+	file: list(Byte),
+	layers: Integer,
+	heads: Integer,
+	states: Integer,
+	longest: Integer,
+) -> type {
+	let library = Library::read(file);
+	let table = library.taken("/model/decoder/embed_tokens/Gather");
+	let vocabulary = table.shape[0];
+	let width = table.shape[1];
+	let head = width / heads;
+	let turns = library.taken("/model/decoder/rotary_emb/MatMul");
+	let pairs = turns.bytes.len / 4;
+	let inner = library.taken("/model/decoder/layers.0/mlp/down_proj/MatMul").shape[0];
+	if width % heads != 0 || 2 * pairs > head || pairs == 0 {
+		fail(
+			"a width of ",
+			width,
+			" is not ",
+			heads,
+			" heads each wide enough for ",
+			pairs,
+			" pairs to turn",
+		);
+	}
+	let squares: list(Byte) = [];
+	let ups: list(Byte) = [];
+	let downs: list(Byte) = [];
+	let up_biases: list(Byte) = [];
+	let down_biases: list(Byte) = [];
+	let scales: list(Byte) = [];
+	for layer in 0..layers {
+		let at = "/model/decoder/layers." ++ decimal(layer) ++ "/";
+		for part in [
+			"self_attn/q_proj", "self_attn/k_proj", "self_attn/v_proj", "self_attn/dense",
+			"encoder_attn/q_proj", "encoder_attn/k_proj", "encoder_attn/v_proj",
+			"encoder_attn/dense",
+		] {
+			squares = squares ++ matrix(library, at ++ part ++ "/MatMul", width, width);
+		}
+		ups = ups ++ matrix(library, at ++ "mlp/up_proj/MatMul", width, 2 * inner);
+		downs = downs ++ matrix(library, at ++ "mlp/down_proj/MatMul", inner, width);
+		up_biases = up_biases ++ row(library, at ++ "mlp/up_proj/Add", 2 * inner);
+		down_biases = down_biases ++ row(library, at ++ "mlp/down_proj/Add", width);
+		for part in ["input_layernorm", "post_attention_layernorm", "final_layernorm"] {
+			scales = scales ++ row(library, at ++ part ++ "/Mul", width);
+		}
+	}
+	scales = scales ++ row(library, "/model/decoder/norm/Mul", width);
+	let epsilon = row(library, "/model/decoder/norm/Add", 1);
+	let zeros = zero_bytes(4 * width);
+	let most = if longest > states { longest } else { states };
+	struct {
+		keys: Tensor(layers * heads * longest * head);
+		values: Tensor(layers * heads * longest * head);
+		heard_keys: Tensor(layers * heads * states * head);
+		heard_values: Tensor(layers * heads * states * head);
+		cosines: Tensor(longest * pairs);
+		sines: Tensor(longest * pairs);
+		hidden: Tensor(width);
+		normed: Tensor(width);
+		query: Tensor(width);
+		key: Tensor(width);
+		value: Tensor(width);
+		mixed: Tensor(width);
+		wide: Tensor(2 * inner);
+		gate: Tensor(inner);
+		scores: Tensor(most);
+		length: usize;
+	} where {
+		fact counted = self.length <= longest;
+	} impl {
+		/// The token a transcript starts from and the one that ends it.
+		const FIRST: usize = 1;
+		const LAST: usize = 2;
+		/// How many tokens the model knows, and the most a transcript has.
+		const TOKENS: usize = vocabulary;
+		const LONGEST: usize = longest;
+
+		const TABLE: str = table.bytes;
+		const SQUARES: str = squares;
+		const UPS: str = ups;
+		const DOWNS: str = downs;
+		const UP_BIASES: str = up_biases;
+		const DOWN_BIASES: str = down_biases;
+		const SCALES: str = scales;
+		const TURNS: str = turns.bytes;
+		const EPSILON: str = epsilon;
+		const ZEROS: str = zeros;
+
+		/// A decoder with the angles of every place worked out and nothing heard yet.
+		fn new() -> Self {
+			let made = Self {
+				keys: Tensor(layers * heads * longest * head)::new(),
+				values: Tensor(layers * heads * longest * head)::new(),
+				heard_keys: Tensor(layers * heads * states * head)::new(),
+				heard_values: Tensor(layers * heads * states * head)::new(),
+				cosines: Tensor(longest * pairs)::new(),
+				sines: Tensor(longest * pairs)::new(),
+				hidden: Tensor(width)::new(),
+				normed: Tensor(width)::new(),
+				query: Tensor(width)::new(),
+				key: Tensor(width)::new(),
+				value: Tensor(width)::new(),
+				mixed: Tensor(width)::new(),
+				wide: Tensor(2 * inner)::new(),
+				gate: Tensor(inner)::new(),
+				scores: Tensor(most)::new(),
+				length: 0,
+			};
+			let rates = Weights::over(Self::TURNS);
+			for place in 0..longest {
+				let far: u32 = place.into_u32_trunc();
+				for pair in 0..pairs {
+					let angle = far.into_f32() * rates.at(pair);
+					made.cosines.values[place * pairs + pair] = cos(angle);
+					made.sines.values[place * pairs + pair] = sin(angle);
+				}
+			}
+			made
+		}
+
+		/// The matrix numbered `kind` of `layer`: the query, key, value and closing matrices of
+		/// the attention over tokens, then those of the attention over what was heard.
+		fn square(layer: usize, kind: usize) -> Blocks
+			where layer < layers && kind < 8
+			ensures result.inputs == width && result.outputs == width
+		{
+			let size: usize = 4 * width * width;
+			Blocks {
+				weights: Weights::over(Self::SQUARES).slice(
+					(layer * 8 + kind) * size,
+					(layer * 8 + kind + 1) * size,
+				),
+				inputs: width,
+				outputs: width,
+			}
+		}
+
+		/// The scale numbered `kind` of `layer` that normalized numbers are multiplied by; the
+		/// one after the last layer's is the whole decoder's.
+		fn scale(layer: usize, kind: usize) -> Weights
+			where layer <= layers && kind < 3 && (layer < layers || kind == 0)
+			ensures result.len == 4 * width
+		{
+			Weights::over(Self::SCALES).slice(
+				(layer * 3 + kind) * (4 * width),
+				(layer * 3 + kind + 1) * (4 * width),
+			)
+		}
+
+		/// Takes what the encoder heard, `states` rows, and starts a transcript: each layer's
+		/// keys and values of those rows are worked out once here.
+		mut method& start(heard: &const Tensor(states * width)) {
+			let none = Weights::over(Self::ZEROS);
+			for layer in 0..layers {
+				for state in 0..states {
+					Self::square(layer, 5).product(
+						heard.part(state * width, state * width + width),
+						none,
+						self.key.part(0, width),
+					);
+					Self::square(layer, 6).product(
+						heard.part(state * width, state * width + width),
+						none,
+						self.value.part(0, width),
+					);
+					for part in 0..heads {
+						let to = ((layer * heads + part) * states + state) * head;
+						copy(
+							self.key.part(part * head, part * head + head),
+							self.heard_keys.part(to, to + head),
+							head,
+						);
+						copy(
+							self.value.part(part * head, part * head + head),
+							self.heard_values.part(to, to + head),
+							head,
+						);
+					}
+				}
+			}
+			self.length = 0;
+		}
+
+		/// Takes the next token of the transcript and gives the likeliest one after it. A token
+		/// the model does not know is given back with nothing done.
+		mut method& step(token: usize) -> usize
+			where self.length < longest
+		{
+			let place = self.length;
+			let none = Weights::over(Self::ZEROS);
+			let epsilon = Weights::over(Self::EPSILON).at(0);
+			let sharp: f32 = 1.0 / (head as u32).into_f32().sqrt();
+			if token >= vocabulary
+				|| !embed(Weights::over(Self::TABLE), token, self.hidden.part(0, width), width)
+			{
+				return token;
+			}
+			for layer in 0..layers {
+				normalize(
+					self.hidden.part(0, width),
+					Self::scale(layer, 0),
+					none,
+					epsilon,
+					self.normed.part(0, width),
+					width,
+				);
+				Self::square(layer, 0).product(
+					self.normed.part(0, width),
+					none,
+					self.query.part(0, width),
+				);
+				Self::square(layer, 1).product(
+					self.normed.part(0, width),
+					none,
+					self.key.part(0, width),
+				);
+				Self::square(layer, 2).product(
+					self.normed.part(0, width),
+					none,
+					self.value.part(0, width),
+				);
+				for part in 0..heads {
+					let row = ((layer * heads + part) * longest + place) * head;
+					turn(
+						self.query.part(part * head, part * head + 2 * pairs),
+						self.cosines.part(place * pairs, place * pairs + pairs),
+						self.sines.part(place * pairs, place * pairs + pairs),
+						pairs,
+					);
+					turn(
+						self.key.part(part * head, part * head + 2 * pairs),
+						self.cosines.part(place * pairs, place * pairs + pairs),
+						self.sines.part(place * pairs, place * pairs + pairs),
+						pairs,
+					);
+					copy(
+						self.key.part(part * head, part * head + head),
+						self.keys.part(row, row + head),
+						head,
+					);
+					copy(
+						self.value.part(part * head, part * head + head),
+						self.values.part(row, row + head),
+						head,
+					);
+				}
+				for part in 0..heads {
+					let rows = (layer * heads + part) * (longest * head);
+					attend(
+						self.query.part(part * head, part * head + head),
+						head,
+						self.keys.part(rows, rows + longest * head),
+						longest * head,
+						self.values.part(rows, rows + longest * head),
+						longest * head,
+						head,
+						place + 1,
+						sharp,
+						self.scores.part(0, place + 1),
+						self.mixed.part(part * head, part * head + head),
+					);
+				}
+				Self::square(layer, 3).product(
+					self.mixed.part(0, width),
+					none,
+					self.normed.part(0, width),
+				);
+				add_scaled(self.hidden.part(0, width), self.normed.part(0, width), 1.0, width);
+				normalize(
+					self.hidden.part(0, width),
+					Self::scale(layer, 1),
+					none,
+					epsilon,
+					self.normed.part(0, width),
+					width,
+				);
+				Self::square(layer, 4).product(
+					self.normed.part(0, width),
+					none,
+					self.query.part(0, width),
+				);
+				for part in 0..heads {
+					let rows = (layer * heads + part) * (states * head);
+					attend(
+						self.query.part(part * head, part * head + head),
+						head,
+						self.heard_keys.part(rows, rows + states * head),
+						states * head,
+						self.heard_values.part(rows, rows + states * head),
+						states * head,
+						head,
+						states,
+						sharp,
+						self.scores.part(0, states),
+						self.mixed.part(part * head, part * head + head),
+					);
+				}
+				Self::square(layer, 7).product(
+					self.mixed.part(0, width),
+					none,
+					self.normed.part(0, width),
+				);
+				add_scaled(self.hidden.part(0, width), self.normed.part(0, width), 1.0, width);
+				normalize(
+					self.hidden.part(0, width),
+					Self::scale(layer, 2),
+					none,
+					epsilon,
+					self.normed.part(0, width),
+					width,
+				);
+				let up: usize = 4 * width * (2 * inner);
+				let down: usize = 4 * inner * width;
+				Blocks {
+					weights: Weights::over(Self::UPS).slice(layer * up, (layer + 1) * up),
+					inputs: width,
+					outputs: 2 * inner,
+				}.product(
+					self.normed.part(0, width),
+					Weights::over(Self::UP_BIASES).slice(
+						layer * (8 * inner),
+						(layer + 1) * (8 * inner),
+					),
+					self.wide.part(0, 2 * inner),
+				);
+				sigmoid(self.wide.part(inner, 2 * inner), self.gate.part(0, inner), inner);
+				for i in 0..inner {
+					self.gate.values[i] = self.wide.values[inner + i]
+						* self.gate.values[i]
+						* self.wide.values[i];
+				}
+				Blocks {
+					weights: Weights::over(Self::DOWNS).slice(layer * down, (layer + 1) * down),
+					inputs: inner,
+					outputs: width,
+				}.product(
+					self.gate.part(0, inner),
+					Weights::over(Self::DOWN_BIASES).slice(
+						layer * (4 * width),
+						(layer + 1) * (4 * width),
+					),
+					self.normed.part(0, width),
+				);
+				add_scaled(self.hidden.part(0, width), self.normed.part(0, width), 1.0, width);
+			}
+			normalize(
+				self.hidden.part(0, width),
+				Self::scale(layers, 0),
+				none,
+				epsilon,
+				self.normed.part(0, width),
+				width,
+			);
+			self.length = place + 1;
+			likeliest(Weights::over(Self::TABLE), self.normed.part(0, width), width)
+		}
+	}
+}

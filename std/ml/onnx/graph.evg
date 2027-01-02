@@ -142,3 +142,75 @@ ideal fn nodes_of(graph: Message) -> list(Node) {
 	}
 	nodes
 }
+
+/// Every node and every constant of a model file, those of the graphs its nodes hold, as the
+/// branches of an `If` are, among them: what a program reads to take a model's weights by the
+/// names the model gives its nodes, where it runs the model with code of its own.
+type Library = struct {
+	nodes: list(Node);
+	constants: list(Message);
+};
+
+impl Library {
+	ideal fn read(file: list(Byte)) -> Library {
+		Library { nodes: [], constants: [] }.with(graph_of(file))
+	}
+
+	/// The library with what `graph` holds added.
+	ideal fn with(self: Self, graph: Message) -> Library {
+		let made = Library { nodes: self.nodes, constants: self.constants ++ graph.messages(5) };
+		for node in graph.messages(1) {
+			made = Library { nodes: made.nodes ++ [Node::read(node)], constants: made.constants };
+			for attribute in node.messages(5) {
+				if attribute.has(6) {
+					made = made.with(attribute.message(6));
+				}
+			}
+		}
+		made
+	}
+
+	/// Whether the model has a node named `name`.
+	ideal fn has(self: Self, name: list(Byte)) -> Boolean {
+		let found = false;
+		for node in self.nodes {
+			found = found || node.name == name;
+		}
+		found
+	}
+
+	/// The one constant the node named `name` takes: the matrix of a `MatMul`, the bias of an
+	/// `Add`, the table of a `Gather`. Where branches each have a node of the name, which they
+	/// do when they are the same layers run two ways, the first is read.
+	ideal fn taken(self: Self, name: list(Byte)) -> Entry {
+		let found: list(Entry) = [];
+		let met = false;
+		for node in self.nodes {
+			if node.name == name && !met {
+				met = true;
+				for input in node.inputs {
+					let held = false;
+					for tensor in self.constants {
+						if tensor.bytes(8) == input && !held {
+							held = true;
+							found = found ++ [constant_of(tensor)];
+						}
+					}
+				}
+			}
+		}
+		if !met {
+			fail("the model has no node named `", name, "`");
+		}
+		if found.len != 1 {
+			fail(
+				"the node `",
+				name,
+				"` takes ",
+				found.len,
+				" constants the file holds, and its weights are read where it takes one",
+			);
+		}
+		found[0]
+	}
+}

@@ -205,3 +205,65 @@ fn embed(
 	table.slice(from, from + row).copy_to(y, width);
 	true
 }
+
+/// Each pair of `x`, `pairs` of them one after another, turned by the angle whose cosine and
+/// sine are at its place in `cos` and `sin`: a rotary position, which turns a query and a key
+/// by their places so that their product depends on how far apart they are.
+fn turn(
+	x: &mut array_head(f32, n: ideal 2 * pairs),
+	cos: &const array_head(f32, n: ideal pairs),
+	sin: &const array_head(f32, n: ideal pairs),
+	pairs: usize,
+)
+	where pairs <= LONGEST
+{
+	for i in 0..pairs {
+		let a = x[2 * i];
+		let b = x[2 * i + 1];
+		x[2 * i] = a * cos[i] - b * sin[i];
+		x[2 * i + 1] = b * cos[i] + a * sin[i];
+	}
+}
+
+/// The products of `weights`' numbers with `x`'s, added up: `dot` with a constant.
+fn dot_with(weights: Weights, x: &const array_head(f32, n: ideal count), count: usize) -> f32
+	where weights.len == 4 * count && count <= LONGEST
+{
+	let sums = f32x4::splat(0.0);
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		sums = sums.mul_add(
+			f32x4::read_le(&weights.data[4 * at..4 * at + 16]),
+			f32x4::read_lanes(f32)(&x[at..at + 4]),
+		);
+		at += 4;
+	}
+	let sum = sums.sum();
+	for i in at..count {
+		sum += weights.at(i) * x[i];
+	}
+	sum
+}
+
+/// Which row of `table`, a constant of rows of `width` numbers, has the greatest product with
+/// `x`: the likeliest token, when the table is the embedding a model also reads its tokens
+/// from. The first row when the table has none.
+fn likeliest(table: Weights, x: &const array_head(f32, n: ideal width), width: usize) -> usize
+	where 1 <= width && width <= 268435456
+{
+	let row = 4 * width;
+	let best: usize = 0;
+	let most: f32 = 0.0;
+	let at: usize = 0;
+	fact inside = at <= table.len;
+	while table.len - at >= row {
+		let score = dot_with(table.slice(at, at + row), x, width);
+		if at == 0 || score > most {
+			best = at;
+			most = score;
+		}
+		at += row;
+	}
+	best / row
+}
