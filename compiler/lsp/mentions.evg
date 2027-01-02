@@ -1,5 +1,8 @@
-use {lsp::scan::is_word_byte, std::collections::map::HashMap};
+use {lsp::{scan::is_word_byte, uses::{spread, tight, use_end}}, std::collections::map::HashMap};
 
+/// The paths `text` names, each once: those of its `use` statements, one for every path a
+/// statement's braces hold, and those written out in its code. A path out of braces is text
+/// of its own, kept for good as the files' own texts are.
 fn mentions_in(text: str) -> Vec<str> {
 	let found = Vec<str>::new();
 	let seen = HashMap<str, bool>::new();
@@ -9,19 +12,53 @@ fn mentions_in(text: str) -> Vec<str> {
 			at = item_end(text, at);
 		} else if text[at] == '/' && text[at + 1] == '/' {
 			at = line_end(text, at);
+		} else if line_start(text, at) == at && text.try_slice(at, at + 4).or("") == "use " {
+			let end = use_end(text, at);
+			let used = Vec<String>::new();
+			spread(
+				tight(text.try_slice(at + 4, statement_end(text, at)).or("")).as_str(),
+				"",
+				&mut used,
+			);
+			for i in 0..used.len {
+				let whole = used[i].clone().leak();
+				let renamed = whole.find_str(" as ");
+				mention(
+					if renamed is Some {
+						whole.try_slice(0, renamed as Some).or("")
+					} else {
+						whole
+					},
+					&mut seen,
+					&mut found,
+				);
+			}
+			at = usize::max(end, at + 1);
 		} else if is_word_byte(text, at) {
 			let end = path_end(text, at);
-			let mention = text.try_slice(at, end).or_panic();
-			if mention.find(':') is Some && !seen.contains(&mention) {
-				seen.insert(mention, true);
-				found.push(mention);
-			}
+			mention(text.try_slice(at, end).or_panic(), &mut seen, &mut found);
 			at = usize::max(end, at + 1);
 		} else {
 			at += 1;
 		}
 	}
 	found
+}
+
+fn mention(path: str, seen: &mut HashMap<str, bool>, found: &mut Vec<str>) {
+	if path.find(':') is Some && !seen.contains(&path) {
+		seen.insert(path, true);
+		found.push(path);
+	}
+}
+
+/// Where the `;` of the statement that starts at `at` is, or the end of `text`.
+fn statement_end(text: str, at: usize) -> usize {
+	let end = at;
+	while end < text.len && text[end] != ';' {
+		end += 1;
+	}
+	end
 }
 
 fn path_end(text: str, from: usize) -> usize {

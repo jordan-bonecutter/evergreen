@@ -173,8 +173,8 @@ await check('a name reached through platform:: or machine:: is found on the targ
   assert.match((await ask('hover', id, 'release(self.word())', 1)).contents.value, /`platform::objc` resolves per target; this is ios\/aarch64's/);
   const shared = 'platforms/parts/linux/shared/state.evg';
   assert.equal((await places(shared, 'platform::elf::imported', 17))[0][0], 'platforms/parts/linux_x86_64/shared/elf.evg');
-  assert.equal((await places(shared, 'machine::foreign', 10))[0][0], 'machines/x86_64/shared/foreign.evg');
-  assert.equal((await places('platforms/ios/aarch64/instance.evg', 'machine::foreign::runtime', 20))[0][0], 'machines/aarch64/shared/foreign.evg');
+  assert.equal((await places(shared, 'machine::{foreign', 11))[0][0], 'machines/x86_64/shared/foreign.evg');
+  assert.equal((await places('platforms/ios/aarch64/instance.evg', 'foreign::runtime', 11))[0][0], 'machines/aarch64/shared/foreign.evg');
   assert.equal((await places('std/download/fetch.evg', 'request(text.data', 1))[0][0], 'platforms/wasm32-web/fetch.evg');
   const several = 'platforms/android/aarch64/state.evg';
   assert.deepEqual((await places(several, 'INITIAL_STACK', 1)).map(([file]) => file), ['platforms/parts/linux_x86_64/elf.evg', 'platforms/android/aarch64/elf.evg']);
