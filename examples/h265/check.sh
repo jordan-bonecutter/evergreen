@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inputs: examples/h265/** tool:ffmpeg tool:x265
+# inputs: examples/h265/** std/video/h264/contexts.evg tool:ffmpeg tool:x265 tool:python3
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -42,7 +42,56 @@ same 322x242 yuv420p10le crf=20
 same 320x240 yuv420p12le crf=20
 same 320x240 gray crf=20
 same 322x242 gray10le crf=25
-told="a picture with every filter on and off, wavefront rows, slices, lossless blocks, transform skip, scaling lists, 10 and 12 bits and grey decode to ffmpeg's bytes"
+same 320x240 yuv420p cbqpoffs=5:crqpoffs=-7:crf=25
+same 320x240 yuv420p deblock=3,-4:signhide=0:aq-mode=2:crf=30
+same 320x240 yuv420p slices=4:wpp=1:crf=26
+{
+	for size in 4X4 8X8 16X16 32X32; do
+		for kind in INTRA INTER; do
+			for colour in LUMA CHROMAU CHROMAV; do
+				if [ "$size" != 32X32 ] || [ "$colour" = LUMA ]; then
+					echo "${kind}${size}_${colour} ="
+					count=8
+					extra=0
+					[ "$size$kind" = 32X32INTER ] && extra=1
+					[ "$size" = 4X4 ] && count=4
+					for row in $(seq 1 "$count"); do
+						line=""
+						for column in $(seq 1 "$count"); do
+							line="$line$((9 + row * 3 + column * 2 + ${#colour} + extra))"
+							[ "$column" != "$count" ] && line="$line,"
+						done
+						[ "$row" != "$count" ] && line="$line,"
+						echo "$line"
+					done
+					if [ "$size" = 16X16 ] || [ "$size" = 32X32 ]; then
+						echo "${kind}${size}_${colour}_DC ="
+						echo "$((11 + ${#colour}))"
+					fi
+				fi
+			done
+		done
+	done
+} > lists.txt
+same 320x240 yuv420p scaling-list=lists.txt:crf=22
+told="a picture with every filter on and off, wavefront rows, slices, lossless blocks, transform skip, default and sent scaling lists, 10 and 12 bits and grey decode to ffmpeg's bytes"
+if command -v python3 > /dev/null; then
+	raw() {
+		python3 "$here/raw.py" picture.hevc "$@"
+		ffmpeg -loglevel error -y -i picture.hevc -f rawvideo reference.yuv
+		./h265 picture.hevc mine.yuv
+		cmp mine.yuv reference.yuv
+	}
+	raw
+	raw --unfiltered
+	raw --depth 5
+	raw --depth 7 --unfiltered
+	raw --segments slice
+	raw --segments dependent slice dependent dependent
+	raw --depth 6 --segments slice slice dependent slice slice
+	raw --segments dependent dependent dependent dependent dependent
+	told="$told; so do raw samples of 5 to 8 bits, filtered or not, in slices and dependent segments"
+fi
 if command -v x265 > /dev/null; then
 	ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=320x240:rate=1 -frames:v 1 -pix_fmt yuv420p source.yuv
 	x265 --log-level error --no-progress --input source.yuv --input-res 320x240 --fps 1 --frames 1 --cu-lossless --crf 30 \
