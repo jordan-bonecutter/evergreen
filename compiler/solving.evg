@@ -40,6 +40,8 @@ type Solving = struct {
 	depth: usize;
 	scope: usize;
 	result: Option<TypeId>;
+	giving: usize;
+	silent: bool;
 	open: bool;
 	lost: bool;
 	walked: bool;
@@ -80,6 +82,8 @@ impl Solving {
 			depth: 0,
 			scope: 0,
 			result: Option::None(),
+			giving: 0,
+			silent: false,
 			open: false,
 			lost: false,
 			walked: false,
@@ -132,6 +136,13 @@ impl Solving {
 			signature.result
 		};
 		self.result = Self::type_of(self.bound(typing, result));
+		let giving = typing.giving(id.into_usize());
+		self.giving = if framing {
+			typing.framed(giving, id.into_usize(), declaration.at)
+		} else {
+			giving
+		};
+		self.silent = typing.evaluator.silent(id.into_usize());
 		self.open = signature.result == 0;
 		self.lost = false;
 		for i in 0..signature.parameters.count {
@@ -177,6 +188,14 @@ impl Solving {
 			}
 		}
 		let body = self.expr(typing, declaration.body, self.result);
+		if typing.relays.get(&id.into_usize()) is None {
+			self.gives(
+				typing,
+				body,
+				declaration.body,
+				typing.given_at(declaration.body, declaration.at, false),
+			);
+		}
 		if !Self::is_never(typing, body) {
 			self.returned(typing, Self::type_of(body));
 		}
@@ -273,6 +292,8 @@ impl Solving {
 		let plain = function_named(typing.evaluator.function(written, self.scope)).or_panic();
 		let mark = self.names.len;
 		let result = self.result;
+		let giving = self.giving;
+		let silent = self.silent;
 		let open = self.open;
 		let lost = self.lost;
 		let limit = self.limit;
@@ -282,6 +303,8 @@ impl Solving {
 		self.declared.truncate(mark);
 		self.changes.truncate(mark);
 		self.result = result;
+		self.giving = giving;
+		self.silent = silent;
 		self.open = open;
 		self.lost = lost;
 		self.limit = limit;
@@ -1026,6 +1049,28 @@ impl Solving {
 		let since = self.since(typing, found);
 		self.solved.refuse(node, at, typing.unfit(found, want, since.as_str(), at));
 		false
+	}
+
+	/// Refuses the expression at `node`, which gives `read` as what the function returns, when
+	/// that does not fit what the function is to give: the result it declares, or `()` for one
+	/// that writes no result.
+	mut method& gives(typing: &mut Typing, read: Option<Typed>, node: usize, at: usize) {
+		if read is None || self.open || self.giving == 0 || Self::is_never(typing, read) {
+			return;
+		}
+		let found = (read as Some).ty.into_usize();
+		if found == self.giving || typing.relaxed(found, self.giving) {
+			return;
+		}
+		if self.silent {
+			self.solved.refuse(
+				node,
+				at,
+				"expected `{typing.show(self.giving)}`, found `{typing.show(found)}`: this function writes no result type; write `-> infer` or the type".into(),
+			);
+		} else {
+			self.fit(typing, found, self.giving, node, at);
+		}
 	}
 
 	/// Refuses the condition at `node`, which gives `read`, when that is not a truth, where the
@@ -2010,6 +2055,9 @@ impl Solving {
 			} else {
 				self.expr(typing, Return::of(&found).value, self.result)
 			};
+			if Return::of(&found).value != 0 {
+				self.gives(typing, given, Return::of(&found).value, typing.evaluator.at(node));
+			}
 			self.returned(typing, Self::type_of(given));
 			return Self::solved(typing.evaluator.types.never);
 		}
@@ -3716,11 +3764,12 @@ impl Solving {
 		let wanted = if binary.operator <= REM { expected } else { Self::any() };
 		let known = self.untyped(typing, binary.left);
 		if known is Some {
-			let right = self.expr(typing, binary.right, wanted)?.ty.into_usize();
+			let right = self.expr(typing, binary.right, wanted)?;
+			let made = typing.materialized(known as Some, right.ty.into_usize());
 			return self.between(
 				typing,
 				binary.operator,
-				typing.materialized(known as Some, right),
+				Typed::owned(type_named(made)?),
 				right,
 				at,
 			);
@@ -3733,18 +3782,25 @@ impl Solving {
 		self.operated(typing, left, binary, at)
 	}
 
-	/// What `operator` gives between a `left` and a `right`.
+	/// What `operator` gives between a `first` and a `second`. The one that is not the receiver
+	/// of the method that carries it out is to fit what that method takes.
 	mut method& between(
 		typing: &mut Typing,
 		operator: usize,
-		left: usize,
-		right: usize,
+		first: Typed,
+		second: Typed,
 		at: usize,
 	) -> Option<Typed> {
-		if left == 0 {
+		let left = first.ty.into_usize();
+		let right = second.ty.into_usize();
+		let calling = self.operator(typing, operator, left, right, at)?;
+		let other = if calling.swapped { first } else { second };
+		let want = typing.evaluator.parameter(calling.signature, 1);
+		let taken = typing.taken_as(other, want);
+		let given = if taken.found { taken.typed.ty } else { other.ty };
+		if !self.fit(typing, given.into_usize(), want, typing.evaluator.spot, at) {
 			return Self::unsolved();
 		}
-		let calling = self.operator(typing, operator, left, right, at)?;
 		self.last = Option::Some(calling);
 		if operator == DIV && typing.float(left) {
 			self.twin = self.operator(typing, MUL, left, right, at);
@@ -3990,7 +4046,7 @@ impl Solving {
 				typing.partner_wanted(ty, binary.operator, typing.evaluator.at(binary.right))
 			),
 		)?;
-		self.between(typing, binary.operator, ty, right.ty.into_usize(), at)
+		self.between(typing, binary.operator, left, right, at)
 	}
 
 	/// An `as`. `place as Variant` reads the payload a pattern holds: what the variant's `take`

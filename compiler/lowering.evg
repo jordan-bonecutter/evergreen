@@ -2214,12 +2214,7 @@ impl Lowering {
 		self.begin(self.typing.evaluator.functions.try_index(id).or_panic().scope);
 		self.draft.labels = 0;
 		self.draft.loops.clear();
-		let hidden: usize = if self.typing.evaluator.tree.count(declaration.inferred) == 0 {
-			0
-		} else {
-			self.typing.evaluator.unsealed(signature.result)
-		};
-		let giving = if hidden == 0 { signature.result } else { hidden };
+		let giving = self.typing.giving(id);
 		self.draft.result = giving;
 		self.draft.trusted = declaration.trusted;
 		let open = signature.result == 0;
@@ -2297,6 +2292,7 @@ impl Lowering {
 			self.block(declaration.body, giving)
 		};
 		if !self.typing.is_never(value.ty) {
+			self.refused(declaration.body);
 			self.give(value, self.typing.given_at(declaration.body, end, relayed));
 		}
 		if open {
@@ -6029,7 +6025,8 @@ impl Lowering {
 	}
 
 	/// Reports what the solver said of the expression or the statement at `node` of the body being
-	/// lowered, which has just been lowered, when it refused what it gives where it is given.
+	/// lowered, when it refused it: a statement it gave no answer, or an expression, which has just
+	/// been lowered, that does not fit where it is given.
 	method& refused(node: usize) {
 		let solved = self.product();
 		if solved is None {
@@ -9725,6 +9722,9 @@ impl Lowering {
 			let value = self.expr(node, 0);
 			return self.typing.is_never(value.ty);
 		}
+		if kind != LET {
+			self.refused(node);
+		}
 		if kind == LET {
 			return self.bind(node, Let::of(&found));
 		}
@@ -9798,6 +9798,7 @@ impl Lowering {
 			} else {
 				self.expr(result, self.draft.result)
 			};
+			self.refused(result);
 			self.give(value, at);
 			return true;
 		}
