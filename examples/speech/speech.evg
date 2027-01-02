@@ -1,0 +1,58 @@
+use std::ml::{moonshine::Decoder, onnx::{graph::Side, model::SizedModel}, tokens::{Pieces, pieces}};
+
+/// How much sound the model hears at once: ten seconds at 16 kHz. The encoder is compiled for
+/// this length, and less sound is followed by silence.
+const SAMPLES = 160000;
+
+/// How many rows the encoder gives for `SAMPLES`: its three convolutions take 127 samples
+/// every 64, then 7 of those every 3, then 3 of those every 2.
+const STATES = (((SAMPLES - 127) / 64 + 1 - 7) / 3 + 1 - 3) / 2 + 1;
+
+/// Moonshine tiny: the encoder compiled from its graph, and the decoder `std::ml::moonshine`
+/// writes on the attention kernels, of six layers of eight heads, for at most 194 tokens.
+type Encoder = SizedModel(
+	read_file("model/encoder_model.onnx"),
+	[Side { name: "batch_size", size: 1 }, Side { name: "num_samples", size: SAMPLES }],
+);
+type Writer = Decoder(read_file("model/decoder_model_merged.onnx"), 6, 8, STATES, 194);
+
+const PIECES: str = pieces(read_file("model/tokenizer.json"));
+
+/// A speech recognizer: sound in, text out, with the weights in the program itself.
+type Speech = struct {
+	encoder: Encoder;
+	writer: Writer;
+};
+
+impl Speech {
+	fn new() -> Self {
+		Self { encoder: Encoder::new(), writer: Writer::new() }
+	}
+
+	/// What is said in `heard`, one channel of sound at 16 kHz, of which the first ten seconds
+	/// are listened to. The transcript is the likeliest token after each, until the model ends
+	/// it or it has more tokens than anyone says in the time: thirteen for every two seconds.
+	mut method& transcribe(heard: &Vec<f32>) -> String {
+		for i in 0..SAMPLES {
+			self.encoder.input_values.values[i] = if i < heard.len { heard[i] } else { 0.0 };
+		}
+		self.encoder.run();
+		self.writer.start(&self.encoder.last_hidden_state);
+		let words = Pieces { table: PIECES };
+		let most = (heard.len.min(SAMPLES) * 13 / 32000).max(8);
+		let text = String::new();
+		let token = Writer::FIRST;
+		while self.writer.length < Writer::LONGEST
+			&& self.writer.length < most
+			&& token != Writer::LAST
+		{
+			token = self.writer.step(token);
+			text.push_str(words.piece(token));
+		}
+		let said = text.as_str();
+		if said.len > 0 && said.data[0] == ' ' {
+			return "{said.after(1)}".into();
+		}
+		text
+	}
+}

@@ -1,0 +1,121 @@
+use speech::{SAMPLES, Speech};
+use std::{
+	audio::{
+		Channels,
+		Error,
+		Rate,
+		pulse::{client::Client, pulse_error::PulseError, record::Record},
+		wav::decode_wav,
+	},
+	env::try_argument,
+	fs::read_file,
+	io::io_error::IoError,
+	ops::close::abandon,
+	result::Result,
+};
+
+/// How much quiet ends what is being said, and how much more sound it takes before the
+/// transcript so far is shown again: six tenths of a second and two seconds, in samples.
+const PAUSE = 9600;
+const AGAIN = 32000;
+
+/// The transcript of the WAVE file at `path`, ten seconds to a line.
+fn file(path: str) -> Result<(), String> {
+	let bytes = read_file(path).map_error(fn(error: IoError) -> String {
+		"{path}: {error}".into()
+	})?;
+	let audio = decode_wav(bytes.as_str()).map_error(fn(error: Error) -> String {
+		"{path}: {error}".into()
+	})?;
+	let rate = Rate::new(16000).expect("16 kHz is a rate");
+	let sound = audio.to_f32().mixed(Channels::MONO).resampled(rate);
+	let speech = Speech::new();
+	let from: usize = 0;
+	while from < sound.samples.len {
+		let heard = Vec<f32>::new();
+		let to = (from + SAMPLES).min(sound.samples.len);
+		for at in from..to {
+			heard.push(sound.samples[at]);
+		}
+		print("{speech.transcribe(&heard)}\n");
+		from = to;
+	}
+	Result::Ok(())
+}
+
+/// Writes what the microphone hears as it is said: a line for each stretch of speech, shown
+/// again every two seconds while it lasts and settled when a pause ends it.
+fn listen() -> Result<(), PulseError> {
+	let client = Client::builder("Evergreen speech").open()?;
+	let rate = Rate::new(16000).expect("16 kHz is a rate");
+	let record = Record::open(client, "microphone", Channels::MONO, rate)?;
+	let heard = hear(&mut record);
+	if heard is Err {
+		abandon(record);
+		return heard;
+	}
+	record.close().map_error(fn(error: IoError) -> PulseError { PulseError::Closing(error) })
+}
+
+fn hear(record: &mut Record) -> Result<(), PulseError> {
+	let speech = Speech::new();
+	let back = String::new();
+	back.push(13);
+	back.push(27);
+	back.push_str("[K");
+	print("listening; speak, and end with Ctrl-C\n");
+	let said = Vec<f32>::new();
+	let before = Vec<f32>::new();
+	let speaking = false;
+	let quiet: usize = 0;
+	let shown: usize = 0;
+	let floor: f32 = 0.01;
+	while true {
+		let frames = record.read()?;
+		let now = Vec<f32>::new();
+		let squares: f32 = 0.0;
+		for at in 0..frames.samples.len {
+			let value = frames.samples[at].into_f32() / 32768.0;
+			squares += value * value;
+			now.push(value);
+		}
+		let level = (squares / frames.samples.len.max(1).into_u32_trunc().into_f32()).sqrt();
+		let loud = level > 3.0 * floor + 0.002;
+		floor = level.min(floor * 1.02 + 0.00001);
+		if loud && !speaking {
+			speaking = true;
+			quiet = 0;
+			shown = 0;
+			said = before;
+		}
+		if speaking {
+			for at in 0..now.len {
+				said.push(now[at]);
+			}
+			quiet = if loud { 0 } else { quiet + now.len };
+			if quiet >= PAUSE || said.len >= SAMPLES {
+				let text = speech.transcribe(&said);
+				if text.len() > 0 {
+					print("{back}{text}\n");
+				} else {
+					print("{back}");
+				}
+				said = Vec<f32>::new();
+				speaking = false;
+			} else if said.len - shown >= AGAIN {
+				print("{back}{speech.transcribe(&said)}");
+				shown = said.len;
+			}
+		}
+		before = now;
+	}
+}
+
+/// `speech` listens to the microphone; `speech FILE.wav` writes what is said in a file.
+fn main() -> Result<(), String> {
+	let path = try_argument(1);
+	if path is Some {
+		return file(path as Some);
+	}
+	listen().map_error(fn(error: PulseError) -> String { "{error}".into() })
+}
