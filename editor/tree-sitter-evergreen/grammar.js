@@ -626,8 +626,23 @@ module.exports = grammar({
 
     _type_argument: ($) => choice(
       alias($._type_union, $.binary_expression),
+      alias($._type_sum, $.binary_expression),
+      alias($._type_product, $.binary_expression),
       $._type_operand,
     ),
+
+    // `Tensor(rows * inputs)` and `n: ideal 3 * size`: a count worked out from others.
+    _type_sum: ($) => prec.left(1, seq(
+      field('left', $._type_argument),
+      field('operator', choice('+', '-')),
+      field('right', $._type_argument),
+    )),
+
+    _type_product: ($) => prec.left(2, seq(
+      field('left', $._type_argument),
+      field('operator', choice('*', '/', '%')),
+      field('right', $._type_argument),
+    )),
 
     // `Store: self.nodes`, the value an ideal parameter stands for.
     ideal_argument: ($) => seq(
