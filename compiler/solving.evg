@@ -1092,6 +1092,17 @@ impl Solving {
 		}
 	}
 
+	/// What a `found` is passed as to a parameter that takes a `wanted`. The argument at `node`
+	/// that gives it is refused when it does not fit. A proposition passes a whole number where
+	/// a `Rational` is taken.
+	mut method& given_as(typing: &mut Typing, found: usize, wanted: usize, node: usize) -> usize {
+		let passed = typing.passed_as(found, wanted, false);
+		if !(self.stated && passed == typing.rational && found == typing.integer) {
+			self.fit(typing, found, passed, node, typing.evaluator.at(node));
+		}
+		passed
+	}
+
 	/// Refuses the condition at `node`, which gives `read`, when that is not a truth, where the
 	/// program tests it as it runs.
 	mut method& tests(typing: &mut Typing, read: Option<Typed>, node: usize) {
@@ -2651,15 +2662,13 @@ impl Solving {
 			read.push(Self::raw(Self::type_of(argument)));
 			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
 			all = all && (argument is Some || apart);
-			let passed = wanted;
-			if argument is Some {
-				let found = (argument as Some).ty.into_usize();
-				passed = typing.passed_as(found, wanted, false);
-				if !(self.stated && passed == typing.rational && found == typing.integer) {
-					self.fit(typing, found, passed, value, typing.evaluator.at(value));
+			given.push(
+				if argument is Some {
+					self.given_as(typing, (argument as Some).ty.into_usize(), wanted, value)
+				} else {
+					wanted
 				}
-			}
-			given.push(passed);
+			);
 		}
 		self.argued = arguments;
 		if !all || signature.result == 0 {
@@ -3767,6 +3776,9 @@ impl Solving {
 		}
 		let found = if read is Some { (read as Some).ty.into_usize() } else { want };
 		let given = if want == 0 || typing.lendable(found, want) { found } else { want };
+		if given != found {
+			self.given_as(typing, found, want, value);
+		}
 		typing.evaluator.unify(annotation, given, scope, generics);
 		type_named(given)
 	}
