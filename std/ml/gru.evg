@@ -1,4 +1,4 @@
-use std::ml::{dense::OutputRows, math::{four_from, four_into, sigmoid, tanh}, weights::Weights};
+use std::ml::{dense::OutputRows, math::{four_from, four_into}, weights::Weights};
 
 /// One direction of a gated recurrent layer as ONNX's `GRU` with `linear_before_reset` holds it:
 /// `input` and `hidden` are three blocks of `size` rows, for the update, reset and new gates, and
@@ -16,11 +16,11 @@ type Gru = struct {
 };
 
 impl Gru {
-	/// One step: `state` becomes the state after `x`. `gates` is room to work in and holds
-	/// nothing of use after.
-	method& step(
+	/// The sums one step's gates are made of: `gates` becomes the bias, plus `input` times `x` in
+	/// its first half and `hidden` times `state` in its second.
+	method& sums(
 		x: &const array_head(f32, n: ideal self.input.inputs),
-		state: &mut array_head(f32, n: ideal self.size),
+		state: &const array_head(f32, n: ideal self.size),
 		gates: &mut array_head(f32, n: ideal 6 * self.size),
 	) {
 		let size = self.size;
@@ -29,22 +29,38 @@ impl Gru {
 		}
 		self.input.add_product(&x[0..self.input.inputs], &mut gates[0..3 * size]);
 		self.hidden.add_product(&state[0..size], &mut gates[3 * size..6 * size]);
+	}
+}
+
+/// A function that finishes a step of a layer of `size` cells from the sums `Gru::sums` left in
+/// `gates`: the update and reset gates are `gate` of their two sums added, the new value is
+/// `new` of its input sum plus reset times its state sum, and `state` moves from the new value
+/// towards what it was by the update gate. ONNX's `GRU` has `Sigmoid` for `gate` and `Tanh` for
+/// `new` unless its `activations` say otherwise.
+ideal fn gated(size: Integer, gate: fn(f32x4) -> f32x4, new: fn(f32x4) -> f32x4) -> fn(
+	&const array_head(f32, n: ideal 6 * size),
+	&mut array_head(f32, n: ideal size),
+) {
+	fn(
+		gates: &const array_head(f32, n: ideal 6 * size),
+		state: &mut array_head(f32, n: ideal size),
+	) {
 		let from: usize = 0;
 		while from < size {
-			let update = sigmoid(
+			let update = gate(
 				four_from(&gates[0..size], size, from)
 					+ four_from(&gates[3 * size..4 * size], size, from)
 			);
-			let reset = sigmoid(
+			let reset = gate(
 				four_from(&gates[size..2 * size], size, from)
 					+ four_from(&gates[4 * size..5 * size], size, from)
 			);
-			let new = tanh(
+			let fresh = new(
 				four_from(&gates[2 * size..3 * size], size, from)
 					+ reset * four_from(&gates[5 * size..6 * size], size, from)
 			);
 			let old = four_from(&state[0..size], size, from);
-			four_into(new + update * (old - new), &mut state[0..size], size, from);
+			four_into(fresh + update * (old - fresh), &mut state[0..size], size, from);
 			from += 4;
 		}
 	}

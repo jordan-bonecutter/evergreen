@@ -1,6 +1,6 @@
 use std::ml::{
 	dense::{InputRows, OutputRows, WIDEST, add_runs_32, add_runs_8},
-	gru::Gru,
+	gru::{Gru, gated},
 	tensor::Tensor,
 	weights::Weights,
 };
@@ -94,6 +94,8 @@ ideal fn recurrent(
 	hidden: Integer,
 	directions: Integer,
 	backwards: Integer,
+	gate: fn(f32x4) -> f32x4,
+	new: fn(f32x4) -> f32x4,
 ) -> fn(
 	&const Tensor(steps * inputs),
 	Weights,
@@ -147,11 +149,12 @@ ideal fn recurrent(
 			}
 			for step in 0..steps {
 				let at = if direction == backwards { steps - 1 - step } else { step };
-				layer.step(
+				layer.sums(
 					x.part(at * inputs, at * inputs + inputs),
-					&mut state[0..hidden],
+					&state[0..hidden],
 					&mut gates[0..6 * hidden],
 				);
+				gated(hidden, gate, new)(&gates[0..6 * hidden], &mut state[0..hidden]);
 				for i in 0..hidden {
 					y.values[(at * directions + direction) * hidden + i] = state[i];
 				}

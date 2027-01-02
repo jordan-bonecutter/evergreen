@@ -125,7 +125,8 @@ fn layers() {
 	print("stacked {stacked.values[0]} {stacked.values[1]}\n");
 }
 
-/// A layer of two directions over three steps, against the same layer computed in Python.
+/// A layer of two directions over three steps, and one of one direction whose new value is
+/// rectified, against the same layers computed in Python.
 fn gru() {
 	let x = Tensor(6)::new();
 	let given: array(f32, 6) = [0.5, -1.0, 1.5, 0.25, -0.75, 2.0];
@@ -153,7 +154,7 @@ fn gru() {
 	let start: Weights = [0, 0, 128, 62, 0, 0, 0, 191, 0, 0, 0, 62, 0, 0, 0, 0];
 	let y = Tensor(12)::new();
 	let last = Tensor(4)::new();
-	recurrent(3, 2, 2, 2, 1)(&x, input, recurrence, bias, start, &mut y, &mut last);
+	recurrent(3, 2, 2, 2, 1, sigmoid, tanh)(&x, input, recurrence, bias, start, &mut y, &mut last);
 	let worst: f32 = 0.0;
 	worst = worst.max((y.values[0] - 0.412726693).abs());
 	worst = worst.max((y.values[1] - 0.192649552).abs());
@@ -172,6 +173,40 @@ fn gru() {
 	worst = worst.max((last.values[2] - 0.192740029).abs());
 	worst = worst.max((last.values[3] + 0.063818125).abs());
 	print("recurrent within 0.000001: {worst < 0.000001}\n");
+	let plain = Tensor(6)::new();
+	let end = Tensor(2)::new();
+	let one_input: Weights = [
+		0, 0, 0, 191, 0, 0, 0, 62, 0, 0, 192, 190, 0, 0, 128, 62, 0, 0, 128, 190, 0, 0, 192, 62, 0,
+		0, 0, 190, 0, 0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 191, 0, 0, 0, 62, 0, 0, 192, 190,
+	];
+	let one_recurrence: Weights = [
+		0, 0, 32, 191, 0, 0, 128, 62, 0, 0, 128, 190, 0, 0, 32, 63, 0, 0, 0, 62, 0, 0, 192, 190, 0,
+		0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 191, 0, 0, 192, 62, 0, 0, 0, 190, 0, 0, 32, 191,
+	];
+	let one_bias: Weights = [
+		0, 0, 192, 190, 0, 0, 0, 0, 0, 0, 192, 62, 0, 0, 0, 190, 0, 0, 128, 62, 0, 0, 128, 190, 0,
+		0, 0, 62, 0, 0, 192, 190, 0, 0, 0, 0, 0, 0, 192, 62, 0, 0, 0, 190, 0, 0, 128, 62,
+	];
+	let one_start: Weights = [0, 0, 128, 62, 0, 0, 0, 191];
+	recurrent(3, 2, 2, 1, 2, sigmoid, rectified)(
+		&x,
+		one_input,
+		one_recurrence,
+		one_bias,
+		one_start,
+		&mut plain,
+		&mut end,
+	);
+	worst = 0.0;
+	worst = worst.max((plain.values[0] - 0.443017484).abs());
+	worst = worst.max((plain.values[1] - 0.211346831).abs());
+	worst = worst.max((plain.values[2] - 0.103116161).abs());
+	worst = worst.max((plain.values[3] - 0.063121924).abs());
+	worst = worst.max((plain.values[4] - 0.059896759).abs());
+	worst = worst.max((plain.values[5] - 0.038091848).abs());
+	worst = worst.max((end.values[0] - 0.059896759).abs());
+	worst = worst.max((end.values[1] - 0.038091848).abs());
+	print("recurrent with another activation within 0.000001: {worst < 0.000001}\n");
 }
 
 fn main() {

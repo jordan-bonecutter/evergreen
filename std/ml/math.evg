@@ -1,3 +1,98 @@
+use std::ml::numbers::nearest;
+
+/// The polynomial `a + b`, each a list of whole coefficients, lowest power first.
+ideal fn added(a: list(Integer), b: list(Integer)) -> list(Integer) {
+	let made: list(Integer) = [];
+	for at in 0..if a.len > b.len { a.len } else { b.len } {
+		let left = if at < a.len { a[at] } else { 0 };
+		let right = if at < b.len { b[at] } else { 0 };
+		made = made ++ [left + right];
+	}
+	made
+}
+
+/// The polynomial `a` with each coefficient multiplied by `by`.
+ideal fn scaled(a: list(Integer), by: Integer) -> list(Integer) {
+	let made: list(Integer) = [];
+	for each in a {
+		made = made ++ [each * by];
+	}
+	made
+}
+
+/// The hyperbolic tangent as a quotient of two polynomials: `[top, bottom]`, polynomials in
+/// `z = x * x` with whole coefficients, lowest power first, for which `tanh(x)` is near
+/// `x * top(z) / bottom(z)`.
+///
+/// Lambert's continued fraction is `tanh(x) = x / (1 + z / (3 + z / (5 + z / (7 + ..))))`.
+/// Stopping at the odd number `2 * depth - 1` and working outwards gives the quotient: what
+/// stands below the odd number `n` is `n + z / (what stands below the next)`, so if the next is
+/// `top / bottom`, this one is `(n * top + z * bottom) / top`.
+ideal fn tanh_quotient(depth: Integer) -> list(list(Integer)) {
+	let top: list(Integer) = [2 * depth - 1];
+	let bottom: list(Integer) = [1];
+	let level = depth - 1;
+	while level >= 1 {
+		let next = added(scaled(top, 2 * level - 1), [0] ++ bottom);
+		bottom = top;
+		top = next;
+		level = level - 1;
+	}
+	[bottom, top]
+}
+
+/// The bits of the `f32`s nearest each coefficient of `polynomial` over `over`.
+ideal fn coefficients(polynomial: list(Integer), over: Integer) -> list(Integer) {
+	let made: list(Integer) = [];
+	for each in polynomial {
+		made = made ++ [nearest(0, each, over, "a coefficient")];
+	}
+	made
+}
+
+/// A function giving, in each lane, the polynomial whose coefficients are the `f32`s with the
+/// bits `bits`, lowest power first, at `z`: `bits[0] + z * (bits[1] + z * (..))`, a multiply and
+/// an add for each power.
+ideal fn polynomial(bits: list(Integer)) -> fn(f32x4) -> f32x4 {
+	let first = bits[0];
+	if bits.len == 1 {
+		return fn(z: f32x4) -> f32x4 {
+			f32x4::splat((first as u32).into_f32_bits())
+		};
+	}
+	let rest = polynomial(bits[1..bits.len]);
+	fn(z: f32x4) -> f32x4 {
+		rest(z) * z + f32x4::splat((first as u32).into_f32_bits())
+	}
+}
+
+/// How far down Lambert's fraction `tanh` goes: to the odd number 27. Past 8 from zero the
+/// hyperbolic tangent is one to single precision, and within 8 fourteen levels are right to
+/// 0.0000004, which is what the rounding of single precision leaves.
+const DEPTH = 14;
+
+/// A function giving `top(z)` or `bottom(z)` of `tanh_quotient(depth)`, its coefficients
+/// divided by the lowest of `bottom` so they are of a size single precision holds.
+ideal fn tanh_part(depth: Integer, part: Integer) -> fn(f32x4) -> f32x4 {
+	let quotient = tanh_quotient(depth);
+	polynomial(coefficients(quotient[part], quotient[1][0]))
+}
+
+/// The hyperbolic tangent in each lane, within 0.0000004: `x` held within 8 of zero, then
+/// `x * top(x * x) / bottom(x * x)`, the quotient `tanh_quotient` works out while the program
+/// is compiled. It takes only `+ * /`, `min` and `max`, so four go at once.
+fn tanh(x: f32x4) -> f32x4 {
+	let held = x.max(f32x4::splat(-8.0)).min(f32x4::splat(8.0));
+	let z = held * held;
+	held * tanh_part(DEPTH, 0)(z) / tanh_part(DEPTH, 1)(z)
+}
+
+/// `1 / (1 + e^-x)` in each lane, within 0.0000002: it is `(1 + tanh(x / 2)) / 2`, since
+/// `tanh(y) = (e^y - e^-y) / (e^y + e^-y)`.
+fn sigmoid(x: f32x4) -> f32x4 {
+	tanh(x * f32x4::splat(0.5)) * f32x4::splat(0.5) + f32x4::splat(0.5)
+}
+
 const LN2_HIGH: f32 = 0.693359375;
 const LN2_LOW: f32 = -0.000212194440;
 const ROOT_HALF: f32 = 0.707106781186547524;
@@ -5,8 +100,41 @@ const TWO_TO_MINUS_42: f32 = 1.0 / 4398046511104.0;
 /// `2^-126`, below which a float has fewer digits: `ln` scales such a number up first.
 const SMALLEST_NORMAL: f32 = TWO_TO_MINUS_42 * TWO_TO_MINUS_42 * TWO_TO_MINUS_42;
 
+/// The bits of the `f32`s nearest `2`, `2 / 3`, `2 / 5` and so on, `count` of them.
+ideal fn odd_reciprocals(count: Integer) -> list(Integer) {
+	let made: list(Integer) = [];
+	for at in 0..count {
+		made = made ++ [nearest(0, 2, 2 * at + 1, "a coefficient")];
+	}
+	made
+}
+
+/// A function giving the polynomial whose coefficients are the `f32`s with the bits `bits`,
+/// lowest power first, at `w`.
+ideal fn series(bits: list(Integer)) -> fn(f32) -> f32 {
+	let first = bits[0];
+	if bits.len == 1 {
+		return fn(w: f32) -> f32 {
+			(first as u32).into_f32_bits()
+		};
+	}
+	let rest = series(bits[1..bits.len]);
+	fn(w: f32) -> f32 {
+		rest(w) * w + (first as u32).into_f32_bits()
+	}
+}
+
+/// How many terms of its series `ln` takes: the next would be under 0.0000000001 of the sum.
+const LN_TERMS = 6;
+
 /// The natural logarithm in single precision, within a few units in the last place: negative
 /// infinity at zero and a NaN below it.
+///
+/// `x` is `m * 2^e` with `m` from the square root of a half to the square root of two, so
+/// `ln(x)` is `e * ln(2) + ln(m)`. With `s = (m - 1) / (m + 1)`, which is within 0.172 of zero,
+/// `ln(m)` is `2 * (s + s^3 / 3 + s^5 / 5 + ..)`: `s` times a polynomial in `s * s` whose
+/// coefficients `odd_reciprocals` makes. `ln(2)` is added in two parts, the first of few bits so
+/// `e` times it is exact.
 fn ln(x: f32) -> f32 {
 	if x != x || x < 0.0 {
 		return (x - x) / (x - x);
@@ -27,74 +155,10 @@ fn ln(x: f32) -> f32 {
 	let exponent = ((bits >> 23) & 255).into_i32() - 126 - lift;
 	let mantissa = ((bits & 0x7FFFFF) | 0x3F000000).into_f32_bits();
 	let twos = if mantissa < ROOT_HALF { exponent - 1 } else { exponent };
-	let m = if mantissa < ROOT_HALF { mantissa + mantissa - 1.0 } else { mantissa - 1.0 };
+	let m = if mantissa < ROOT_HALF { mantissa + mantissa } else { mantissa };
 	let e = twos.into_f32();
-	let z = m * m;
-	let series = (((((((0.070376836292 * m - 0.11514610310) * m + 0.11676998740) * m
-		- 0.12420140846)
-		* m
-		+ 0.14249322787)
-		* m
-		- 0.16668057665)
-		* m
-		+ 0.20000714765)
-		* m
-		- 0.24999993993)
-		* m
-		+ 0.33333331174;
-	m + (m * z * series + e * LN2_LOW - 0.5 * z) + e * LN2_HIGH
-}
-
-/// `1 / (1 + e^-x)` in each lane, within a few units in the last place of one: `x` held within 18
-/// of zero, then a quotient of two polynomials, the one onnxruntime's kernels use, so a model
-/// gives here what it gives there. It takes only `+ * /`, `min` and `max`, so four go at once.
-fn sigmoid(x: f32x4) -> f32x4 {
-	let held = x.max(f32x4::splat(-18.0)).min(f32x4::splat(18.0));
-	let z = held * held;
-	let above = (((f32x4::splat(0.0000000000437031012579801) * z
-		+ f32x4::splat(0.000000115627324459942))
-		* z
-		+ f32x4::splat(0.0000608574864600143))
-		* z
-		+ f32x4::splat(0.00851377133304701))
-		* z
-		+ f32x4::splat(0.248287947061529);
-	let below = ((((f32x4::splat(0.000000000000610247389755681) * z
-		+ f32x4::splat(0.00000000576102136993427))
-		* z
-		+ f32x4::splat(0.00000629106785017040))
-		* z
-		+ f32x4::splat(0.00170198817374094))
-		* z
-		+ f32x4::splat(0.116817656904453))
-		* z
-		+ f32x4::splat(0.993151921023180);
-	above * held / below + f32x4::splat(0.5)
-}
-
-/// The hyperbolic tangent in each lane, within a few units in the last place of one: `x` held
-/// within 7.9 of zero, where it is one to single precision, then a quotient of two polynomials,
-/// the one onnxruntime's kernels use.
-fn tanh(x: f32x4) -> f32x4 {
-	let held = x.max(f32x4::splat(-7.90531110763549805)).min(f32x4::splat(7.90531110763549805));
-	let z = held * held;
-	let above = (((((f32x4::splat(-0.000000000000000276076847742355) * z
-		+ f32x4::splat(0.000000000000200018790482477))
-		* z
-		+ f32x4::splat(-0.0000000000860467152213735))
-		* z
-		+ f32x4::splat(0.0000000512229709037114))
-		* z
-		+ f32x4::splat(0.0000148572235717979))
-		* z
-		+ f32x4::splat(0.000637261928875436))
-		* z
-		+ f32x4::splat(0.00489352455891786);
-	let below = ((f32x4::splat(0.00000119825839466702) * z + f32x4::splat(0.000118534705686654)) * z
-		+ f32x4::splat(0.00226843463243900))
-		* z
-		+ f32x4::splat(0.00489352518554385);
-	above * held / below
+	let s = (m - 1.0) / (m + 1.0);
+	e * LN2_HIGH + (e * LN2_LOW + s * series(odd_reciprocals(LN_TERMS))(s * s))
 }
 
 /// The four numbers from `from` of `values`, zeros standing for those past the end.

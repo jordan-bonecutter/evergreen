@@ -560,6 +560,23 @@ ideal fn gemm(plan: Plan, node: Node) -> Plan {
 	)
 }
 
+/// The function a `GRU` names in its `activations`.
+ideal fn activation(name: list(Byte)) -> fn(f32x4) -> f32x4 {
+	if name == "Sigmoid" {
+		sigmoid
+	} else if name == "Tanh" {
+		tanh
+	} else if name == "Relu" {
+		rectified
+	} else {
+		fail(
+			"`GRU` is built with the activations `Sigmoid`, `Tanh` and `Relu`, and this one names `",
+			name,
+			"`",
+		)
+	}
+}
+
 ideal fn gru(plan: Plan, node: Node) -> Plan {
 	let a = plan.find(node.input(0), node.kind);
 	let input = plan.find(node.input(1), node.kind);
@@ -574,6 +591,19 @@ ideal fn gru(plan: Plan, node: Node) -> Plan {
 	if node.input(4).len != 0 {
 		fail("`GRU` is built for sequences of one length, with no `sequence_lens`");
 	}
+	if node.attribute("clip").fields.len != 0 {
+		fail("`GRU` is built without `clip`");
+	}
+	let named = node.attribute("activations").texts(9);
+	if !(named.len == 0 || named.len == 2 * directions)
+		|| (named.len == 4 && (named[0] != named[2] || named[1] != named[3]))
+	{
+		fail(
+			"`GRU` is built with no `activations`, which is `Sigmoid` and `Tanh`, or with two for each direction, the same two for both"
+		);
+	}
+	let gate = activation(if named.len == 0 { "Sigmoid" } else { named[0] });
+	let new = activation(if named.len == 0 { "Tanh" } else { named[1] });
 	if a.shape.len != 3
 		|| a.shape[1] != 1
 		|| input.shape.len != 3
@@ -609,7 +639,7 @@ ideal fn gru(plan: Plan, node: Node) -> Plan {
 	);
 	last.call(
 		false,
-		recurrent(steps, a.shape[2], hidden, directions, backwards),
+		recurrent(steps, a.shape[2], hidden, directions, backwards, gate, new),
 		[
 			Value::lent(0, from.field),
 			Value::text(weights_of(input, node.kind)),
