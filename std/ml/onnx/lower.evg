@@ -1,5 +1,6 @@
 use std::ideal::value::Value;
 use std::ml::{
+	blocked::{blocked, blocked_columns, blocked_each},
 	each::{
 		activated, difference, joined, mapped, mapped_singly, product, quotient, raised, rectified,
 		root, sum,
@@ -520,7 +521,12 @@ ideal fn matmul(plan: Plan, node: Node) -> Plan {
 	made.call(
 		false,
 		multiplied(outer, stack, rows, b.shape[deep - 2], b.shape[deep - 1]),
-		[Value::lent(0, from.field), Value::text(weights), Value::lent_mut(0, made.field)],
+		[
+			Value::lent(0, from.field),
+			Value::text(blocked_columns(weights, stack, b.shape[deep - 2], b.shape[deep - 1])),
+			Value::text(zero_bytes(4 * b.shape[deep - 1])),
+			Value::lent_mut(0, made.field),
+		],
 	)
 }
 
@@ -554,7 +560,7 @@ ideal fn gemm(plan: Plan, node: Node) -> Plan {
 		affine(a.shape[0], a.shape[1], b.shape[0]),
 		[
 			Value::lent(0, from.field),
-			Value::text(weights),
+			Value::text(blocked(weights, b.shape[0], b.shape[1])),
 			Value::text(bias),
 			Value::lent_mut(0, made.field),
 		],
@@ -638,8 +644,12 @@ ideal fn gru(plan: Plan, node: Node) -> Plan {
 		recurrent(steps, a.shape[2], hidden, directions, backwards, gate, new),
 		[
 			Value::lent(0, from.field),
-			Value::text(weights_of(input, node.kind)),
-			Value::text(weights_of(recurrence, node.kind)),
+			Value::text(
+				blocked_each(weights_of(input, node.kind), directions, 3 * hidden, a.shape[2])
+			),
+			Value::text(
+				blocked_each(weights_of(recurrence, node.kind), directions, 3 * hidden, hidden)
+			),
 			Value::text(bias),
 			Value::text(start),
 			Value::lent_mut(0, every.field),

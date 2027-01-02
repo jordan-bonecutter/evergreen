@@ -1,4 +1,5 @@
 use std::ml::{
+	blocked::blocked_each,
 	each::{activated, difference, joined, mapped, mapped_singly, product, quotient, raised, rectified, root, sum},
 	layers::{affine, biased, multiplied, normalized, recurrent, tapped},
 	math::ln,
@@ -91,13 +92,13 @@ fn layers() {
 	biased(1, 6)(one, &mut v);
 @TAPS@	print("convolved {v.values[0]} {v.values[1]} {v.values[2]} {v.values[3]} {v.values[4]} {v.values[5]}\n");
 	let m = Tensor(4)::new();
-	multiplied(1, 1, 2, 3, 2)(&a, ones.slice(0, 24), &mut m);
+	multiplied(1, 1, 2, 3, 2)(&a, ones.slice(0, 24), none.slice(0, 8), &mut m);
 	print("multiplied {m.values[0]} {m.values[3]}\n");
 	affine(2, 3, 2)(&a, ones.slice(0, 24), ones.slice(0, 8), &mut m);
 	print("affine {m.values[0]} {m.values[3]}\n");
 	let stacked = Tensor(2)::new();
 	let two: Weights = @TWO@;
-	multiplied(1, 2, 1, 3, 1)(&a, two, &mut stacked);
+	multiplied(1, 2, 1, 3, 1)(&a, two, none.slice(0, 4), &mut stacked);
 	print("stacked {stacked.values[0]} {stacked.values[1]}\n");
 }
 
@@ -109,8 +110,8 @@ fn gru() {
 	for i in 0..6 {
 		x.values[i] = given[i];
 	}
-	let input: Weights = @W@;
-	let recurrence: Weights = @R@;
+	let input: Weights = blocked_each(@W@, 2, 6, 2);
+	let recurrence: Weights = blocked_each(@R@, 2, 6, 2);
 	let bias: Weights = @B@;
 	let start: Weights = @H0@;
 	let y = Tensor(12)::new();
@@ -120,8 +121,8 @@ fn gru() {
 @CHECKS@	print("recurrent within 0.000001: {worst < 0.000001}\n");
 	let plain = Tensor(6)::new();
 	let end = Tensor(2)::new();
-	let one_input: Weights = @W1@;
-	let one_recurrence: Weights = @R1@;
+	let one_input: Weights = blocked_each(@W1@, 1, 6, 2);
+	let one_recurrence: Weights = blocked_each(@R1@, 1, 6, 2);
 	let one_bias: Weights = @B1@;
 	let one_start: Weights = @H1@;
 	recurrent(3, 2, 2, 1, 2, "Sigmoid", "Relu")(

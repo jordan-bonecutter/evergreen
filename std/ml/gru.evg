@@ -1,11 +1,12 @@
-use std::ml::{dense::{OutputRows, WIDEST}, each::activated_run, weights::Weights};
+use std::ml::{blocked::Blocks, dense::WIDEST, each::activated_run, weights::Weights};
 
 /// One direction of a gated recurrent layer as ONNX's `GRU` with `linear_before_reset` holds it:
-/// `input` and `hidden` are three blocks of `size` rows, for the update, reset and new gates, and
+/// `input` and `hidden` are three blocks of `size` rows, for the update, reset and new gates, laid
+/// out by `blocked`, and
 /// `bias` the six blocks of `size` numbers that go with them, `input`'s three first.
 type Gru = struct {
-	input: OutputRows;
-	hidden: OutputRows;
+	input: Blocks;
+	hidden: Blocks;
 	bias: Weights;
 	size: usize;
 } where {
@@ -25,10 +26,19 @@ impl Gru {
 		from_state: &mut array_head(f32, n: ideal 3 * self.size),
 	) {
 		let size = self.size;
-		self.bias.slice(0, 12 * size).copy_to(&mut from_input[0..3 * size], 3 * size);
-		self.bias.slice(12 * size, 24 * size).copy_to(&mut from_state[0..3 * size], 3 * size);
-		self.input.add_product(&x[0..self.input.inputs], &mut from_input[0..3 * size]);
-		self.hidden.add_product(&state[0..size], &mut from_state[0..3 * size]);
+		self.input.product(
+			&x[0..self.input.inputs],
+			self.bias.slice(0, 4 * self.input.outputs),
+			&mut from_input[0..3 * size],
+		);
+		self.hidden.product(
+			&state[0..size],
+			self.bias.slice(
+				4 * self.input.outputs,
+				4 * self.input.outputs + 4 * self.hidden.outputs,
+			),
+			&mut from_state[0..3 * size],
+		);
 	}
 }
 

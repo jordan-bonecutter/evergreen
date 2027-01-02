@@ -1,0 +1,256 @@
+use std::ml::{dense::WIDEST, weights::Weights};
+
+/// The weights of a matrix of `outputs` rows of `inputs` numbers, `bytes` holding it row after
+/// row, laid out in the order `Blocks` walks them. The outputs are taken in blocks: as many of
+/// 32 as there are, then of 4, then single ones. A block of `w` outputs holds, for each input in
+/// turn, the `w` weights that input has for the block's outputs, so the kernel reads a block
+/// from its first byte to its last, and an input's weights for a block are one run it loads
+/// beside the sums it keeps.
+ideal fn blocked(bytes: list(Byte), outputs: Integer, inputs: Integer) -> list(Byte)
+	where bytes.len == 4 * outputs * inputs
+{
+	let made: list(Byte) = [];
+	let from = 0;
+	while from < outputs {
+		let wide = if outputs - from >= 32 {
+			32
+		} else if outputs - from >= 4 {
+			4
+		} else {
+			1
+		};
+		for input in 0..inputs {
+			for output in from..from + wide {
+				let at = 4 * (output * inputs + input);
+				made = made ++ bytes[at..at + 4];
+			}
+		}
+		from = from + wide;
+	}
+	made
+}
+
+/// `blocked` for each of `stack` matrices that lie one after another.
+ideal fn blocked_each(bytes: list(Byte), stack: Integer, outputs: Integer, inputs: Integer) -> list(
+	Byte
+)
+	where bytes.len == 4 * stack * outputs * inputs
+{
+	let made: list(Byte) = [];
+	let size = 4 * outputs * inputs;
+	for layer in 0..stack {
+		made = made ++ blocked(bytes[layer * size..(layer + 1) * size], outputs, inputs);
+	}
+	made
+}
+
+/// `blocked_each` for matrices `bytes` holds the other way about, as a `MatMul` holds its second
+/// operand: `inputs` rows of `outputs` numbers, each input's weights in a row.
+ideal fn blocked_columns(
+	bytes: list(Byte),
+	stack: Integer,
+	inputs: Integer,
+	outputs: Integer,
+) -> list(Byte)
+	where bytes.len == 4 * stack * outputs * inputs
+{
+	let made: list(Byte) = [];
+	let size = 4 * outputs * inputs;
+	for layer in 0..stack {
+		let turned: list(Byte) = [];
+		for output in 0..outputs {
+			for input in 0..inputs {
+				let at = layer * size + 4 * (input * outputs + output);
+				turned = turned ++ bytes[at..at + 4];
+			}
+		}
+		made = made ++ blocked(turned, outputs, inputs);
+	}
+	made
+}
+
+/// A matrix of `outputs` rows of `inputs` numbers, its weights laid out by `blocked`.
+type Blocks = struct {
+	weights: Weights;
+	inputs: usize;
+	outputs: usize;
+} where {
+	fact sized = self.inputs <= WIDEST
+		&& self.outputs <= WIDEST
+		&& self.weights.len == 4 * self.inputs * self.outputs;
+};
+
+impl Blocks {
+	/// `y` becomes `start + W x`: `start` is a bias, one number for each output.
+	method& product(
+		x: &const array_head(f32, n: ideal self.inputs),
+		start: Weights,
+		y: &mut array_head(f32, n: ideal self.outputs),
+	)
+		where start.len == 4 * self.outputs
+	{
+		let inputs = self.inputs;
+		let size = self.weights.len;
+		let from: usize = 0;
+		let at: usize = 0;
+		fact inside = from <= self.outputs && at <= size && size == self.weights.len;
+		while from + 32 <= self.outputs && size - at >= 128 * inputs {
+			block_of_32(
+				&self.weights.data[at..at + 128 * inputs],
+				&x[0..inputs],
+				inputs,
+				&start.data[4 * from..4 * from + 128],
+				&mut y[from..from + 32],
+			);
+			from += 32;
+			at += 128 * inputs;
+		}
+		fact rest = from <= self.outputs && at <= size && size == self.weights.len;
+		while from + 4 <= self.outputs && size - at >= 16 * inputs {
+			block_of_4(
+				&self.weights.data[at..at + 16 * inputs],
+				&x[0..inputs],
+				inputs,
+				&start.data[4 * from..4 * from + 16],
+				&mut y[from..from + 4],
+			);
+			from += 4;
+			at += 16 * inputs;
+		}
+		fact last = from <= self.outputs && at <= size && size == self.weights.len;
+		while from < self.outputs && size - at >= 4 * inputs {
+			y[from] = block_of_1(
+				&self.weights.data[at..at + 4 * inputs],
+				&x[0..inputs],
+				inputs,
+				start.at(from),
+			);
+			from += 1;
+			at += 4 * inputs;
+		}
+	}
+}
+
+/// 32 outputs: `y` becomes `start` plus, for each of `count` inputs, the input times its run of
+/// 32 weights in `rows`. The eight sums stay in registers from the first input to the last, four
+/// inputs to a turn of the loop.
+fn block_of_32(
+	rows: &const array_head(u8, n: ideal 128 * count),
+	x: &const array_head(f32, n: ideal count),
+	count: usize,
+	start: &const array_head(u8, n: ideal 128),
+	y: &mut array_head(f32, n: ideal 32),
+)
+	where count <= WIDEST
+{
+	let a0 = f32x4::read_le(&start[0..16]);
+	let a1 = f32x4::read_le(&start[16..32]);
+	let a2 = f32x4::read_le(&start[32..48]);
+	let a3 = f32x4::read_le(&start[48..64]);
+	let a4 = f32x4::read_le(&start[64..80]);
+	let a5 = f32x4::read_le(&start[80..96]);
+	let a6 = f32x4::read_le(&start[96..112]);
+	let a7 = f32x4::read_le(&start[112..128]);
+	let at: usize = 0;
+	let from: usize = 0;
+	fact inside = at <= count;
+	fact tied = from == 128 * at;
+	while at + 4 <= count {
+		let row = &rows[from..from + 512];
+		let first = f32x4::splat(x[at]);
+		let second = f32x4::splat(x[at + 1]);
+		let third = f32x4::splat(x[at + 2]);
+		let fourth = f32x4::splat(x[at + 3]);
+		a0 = a0.mul_add(f32x4::read_le(&row[0..16]), first);
+		a1 = a1.mul_add(f32x4::read_le(&row[16..32]), first);
+		a2 = a2.mul_add(f32x4::read_le(&row[32..48]), first);
+		a3 = a3.mul_add(f32x4::read_le(&row[48..64]), first);
+		a4 = a4.mul_add(f32x4::read_le(&row[64..80]), first);
+		a5 = a5.mul_add(f32x4::read_le(&row[80..96]), first);
+		a6 = a6.mul_add(f32x4::read_le(&row[96..112]), first);
+		a7 = a7.mul_add(f32x4::read_le(&row[112..128]), first);
+		a0 = a0.mul_add(f32x4::read_le(&row[128..144]), second);
+		a1 = a1.mul_add(f32x4::read_le(&row[144..160]), second);
+		a2 = a2.mul_add(f32x4::read_le(&row[160..176]), second);
+		a3 = a3.mul_add(f32x4::read_le(&row[176..192]), second);
+		a4 = a4.mul_add(f32x4::read_le(&row[192..208]), second);
+		a5 = a5.mul_add(f32x4::read_le(&row[208..224]), second);
+		a6 = a6.mul_add(f32x4::read_le(&row[224..240]), second);
+		a7 = a7.mul_add(f32x4::read_le(&row[240..256]), second);
+		a0 = a0.mul_add(f32x4::read_le(&row[256..272]), third);
+		a1 = a1.mul_add(f32x4::read_le(&row[272..288]), third);
+		a2 = a2.mul_add(f32x4::read_le(&row[288..304]), third);
+		a3 = a3.mul_add(f32x4::read_le(&row[304..320]), third);
+		a4 = a4.mul_add(f32x4::read_le(&row[320..336]), third);
+		a5 = a5.mul_add(f32x4::read_le(&row[336..352]), third);
+		a6 = a6.mul_add(f32x4::read_le(&row[352..368]), third);
+		a7 = a7.mul_add(f32x4::read_le(&row[368..384]), third);
+		a0 = a0.mul_add(f32x4::read_le(&row[384..400]), fourth);
+		a1 = a1.mul_add(f32x4::read_le(&row[400..416]), fourth);
+		a2 = a2.mul_add(f32x4::read_le(&row[416..432]), fourth);
+		a3 = a3.mul_add(f32x4::read_le(&row[432..448]), fourth);
+		a4 = a4.mul_add(f32x4::read_le(&row[448..464]), fourth);
+		a5 = a5.mul_add(f32x4::read_le(&row[464..480]), fourth);
+		a6 = a6.mul_add(f32x4::read_le(&row[480..496]), fourth);
+		a7 = a7.mul_add(f32x4::read_le(&row[496..512]), fourth);
+		at += 4;
+		from += 512;
+	}
+	fact still_inside = at <= count;
+	fact still_tied = from == 128 * at;
+	while at < count {
+		let row = &rows[from..from + 128];
+		let one = f32x4::splat(x[at]);
+		a0 = a0.mul_add(f32x4::read_le(&row[0..16]), one);
+		a1 = a1.mul_add(f32x4::read_le(&row[16..32]), one);
+		a2 = a2.mul_add(f32x4::read_le(&row[32..48]), one);
+		a3 = a3.mul_add(f32x4::read_le(&row[48..64]), one);
+		a4 = a4.mul_add(f32x4::read_le(&row[64..80]), one);
+		a5 = a5.mul_add(f32x4::read_le(&row[80..96]), one);
+		a6 = a6.mul_add(f32x4::read_le(&row[96..112]), one);
+		a7 = a7.mul_add(f32x4::read_le(&row[112..128]), one);
+		at += 1;
+		from += 128;
+	}
+	f32x4::write_lanes(f32)(a0, &mut y[0..4]);
+	f32x4::write_lanes(f32)(a1, &mut y[4..8]);
+	f32x4::write_lanes(f32)(a2, &mut y[8..12]);
+	f32x4::write_lanes(f32)(a3, &mut y[12..16]);
+	f32x4::write_lanes(f32)(a4, &mut y[16..20]);
+	f32x4::write_lanes(f32)(a5, &mut y[20..24]);
+	f32x4::write_lanes(f32)(a6, &mut y[24..28]);
+	f32x4::write_lanes(f32)(a7, &mut y[28..32]);
+}
+
+/// `block_of_32` for four outputs.
+fn block_of_4(
+	rows: &const array_head(u8, n: ideal 16 * count),
+	x: &const array_head(f32, n: ideal count),
+	count: usize,
+	start: &const array_head(u8, n: ideal 16),
+	y: &mut array_head(f32, n: ideal 4),
+)
+	where count <= WIDEST
+{
+	let sums = f32x4::read_le(&start[0..16]);
+	for at in 0..count {
+		sums = sums.mul_add(f32x4::read_le(&rows[16 * at..16 * at + 16]), f32x4::splat(x[at]));
+	}
+	f32x4::write_lanes(f32)(sums, &mut y[0..4]);
+}
+
+/// `block_of_32` for one output, which it gives.
+fn block_of_1(
+	rows: &const array_head(u8, n: ideal 4 * count),
+	x: &const array_head(f32, n: ideal count),
+	count: usize,
+	start: f32,
+) -> f32
+	where count <= WIDEST
+{
+	let sum = start;
+	for at in 0..count {
+		sum += f32::read_le(&rows[4 * at..4 * at + 4]) * x[at];
+	}
+	sum
+}
