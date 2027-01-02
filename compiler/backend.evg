@@ -50,6 +50,8 @@ impl Backend {
 	const SECOND = 1;
 	const MOST = 6;
 	const MOST_REGISTERS = 64;
+	/// The distance past which `shifted` leaves an address to be worked out first.
+	const FARTHEST_SHIFT = 32768;
 	const LINKED = 16;
 
 	fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
@@ -994,6 +996,9 @@ impl Backend {
 			if inst.kind == Inst::ELEMENT && self.reached(routine, at) {
 				return at + 2 - start;
 			}
+			if (inst.kind == Inst::OFFSET || inst.kind == Inst::COPY) && self.shifted(routine, at) {
+				return at + 2 - start;
+			}
 			if inst.kind == Inst::OP && !self.paired(routine, at) {
 				self.fail("a result word was parted from its call or its return");
 			}
@@ -1152,6 +1157,40 @@ impl Backend {
 			self.learn(transfer, before);
 		}
 		self.code.bytes.len != before
+	}
+
+	/// A load or a store through an address that is another pointer a fixed distance on, worked
+	/// out only for it, goes through that pointer at the distance: `ldr q1, [x2, #16]` for
+	/// `add x3, x2, #16` and `ldr q1, [x3]`.
+	mut method& shifted(routine: &Routine, at: usize) -> bool {
+		let shift = *routine.insts.try_index(at).or_panic();
+		let copies = shift.kind == Inst::COPY;
+		if !(copies || shift.kind == Inst::OFFSET)
+			|| (copies && (shift.size != 8 || shift.from.offset != 0))
+			|| at + 1 >= routine.insts.len
+			|| shift.to.offset != 0
+			|| shift.offset >= FARTHEST_SHIFT
+			|| !self.homes.brief(shift.to.slot, at)
+		{
+			return false;
+		}
+		let access = *(routine.insts.try_index(at + 1) as Some);
+		let loads = access.kind == Inst::LOAD;
+		let pointer = if copies { shift.from } else { shift.pointer };
+		if !(loads || access.kind == Inst::STORE)
+			|| access.pointer != shift.to
+			|| access.offset >= FARTHEST_SHIFT
+			|| access.size == 0
+			|| (loads && access.to.slot == shift.to.slot)
+			|| (!loads && access.from.slot == shift.to.slot)
+			|| self.home(pointer) is None
+		{
+			return false;
+		}
+		access.pointer = pointer;
+		access.offset += if copies { 0 } else { shift.offset };
+		self.inst(access);
+		true
 	}
 
 	mut method& stored(routine: &Routine, at: usize) -> bool {
