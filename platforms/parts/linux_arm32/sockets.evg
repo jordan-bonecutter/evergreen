@@ -14,25 +14,17 @@ const RECEIVE_TIMEOUT = 20;
 const SEND_TIMEOUT = 21;
 const IN_PROGRESS = 115;
 const EXPIRED = 11;
+const PEER_CREDENTIALS = 17;
+const BAD_DESCRIPTOR = 9;
 
 fn socket(family: isize, kind: isize, protocol: isize) -> isize
 	by {trustme}
 	= register_op(system_call(281), operands: [R0, R1, R2], result: R0);
 
-fn connect(socket: isize, address: &array(u8, 16), length: usize) -> isize
-	where length == 16
+fn connect(socket: isize, address: &array(u8, 110), length: usize) -> isize
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(283), operands: [R0, R1, R2], result: R0);
-
-fn accept(socket: isize, address: &mut array(u8, 16), length: &mut u32) -> isize
-	where *length <= 16
-	by {trustme}
-	= register_op(
-		mov_ri(R3, 0) ++ system_call(366),
-		operands: [R0, R1, R2],
-		result: R0,
-		clobbers: [R3],
-	);
 
 fn sendto(
 	socket: isize,
@@ -59,28 +51,28 @@ fn recvfrom(
 	by {trustme}
 	= register_op(system_call(292), operands: [R0, R1, R2, R3, R4, R5], result: R0);
 
-fn sendto_internet(
+fn sendto_address(
 	socket: isize,
 	buffer: &array_head(u8, n: ideal count),
 	count: usize,
 	flags: isize,
-	address: &array(u8, 16),
+	address: &array(u8, 110),
 	length: usize,
 ) -> isize
-	where length == 16
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(290), operands: [R0, R1, R2, R3, R4, R5], result: R0);
 
 /// recvfrom with TRUNCATE (MSG_TRUNC): at most `count` bytes land in `buffer`, the sender's
 /// address in `address`, and the result is the datagram's whole size, which may pass `count`.
-fn recvfrom_internet(
+fn recvfrom_address(
 	socket: isize,
 	buffer: &mut array_head(u8, n: ideal count),
 	count: usize,
-	address: &mut array(u8, 16),
+	address: &mut array(u8, 110),
 	length: &mut u32,
 ) -> isize
-	where *length <= 16
+	where *length <= 110
 	by {trustme}
 	= register_op(
 		mov_ri(R3, TRUNCATE) ++ system_call(292),
@@ -93,8 +85,8 @@ fn shutdown(socket: isize, how: isize) -> isize
 	by {trustme}
 	= register_op(system_call(293), operands: [R0, R1], result: R0);
 
-fn bind(socket: isize, address: &array(u8, 16), length: usize) -> isize
-	where length == 16
+fn bind(socket: isize, address: &array(u8, 110), length: usize) -> isize
+	where length <= 110
 	by {trustme}
 	= register_op(system_call(282), operands: [R0, R1, R2], result: R0);
 
@@ -102,8 +94,8 @@ fn listen(socket: isize, backlog: isize) -> isize
 	by {trustme}
 	= register_op(system_call(284), operands: [R0, R1], result: R0);
 
-fn getsockname(socket: isize, address: &mut array(u8, 16), length: &mut u32) -> isize
-	where *length <= 16
+fn getsockname(socket: isize, address: &mut array(u8, 110), length: &mut u32) -> isize
+	where *length <= 110
 	by {trustme}
 	= register_op(system_call(286), operands: [R0, R1, R2], result: R0);
 
@@ -149,13 +141,24 @@ fn getsockopt(
 
 const LOCAL = 1;
 
-fn connect_local(socket: isize, address: &array(u8, 110), length: usize) -> isize
-	where length == 110
-	by {trustme}
-	= register_op(system_call(283), operands: [R0, R1, R2], result: R0);
-
 fn recvmsg(socket: isize, message: &mut MessageHeader, flags: isize) -> isize
 	= register_op(system_call(297), operands: [R0, R1, R2], result: R0);
 
 fn sendmsg(socket: isize, message: &MessageHeader, flags: isize) -> isize
 	= register_op(system_call(296), operands: [R0, R1, R2], result: R0);
+
+fn socketpair(family: isize, kind: isize, protocol: isize, pair: &mut array(i32, 2)) -> isize
+	by {trustme}
+	= register_op(system_call(288), operands: [R0, R1, R2, R3], result: R0);
+
+/// getsockopt for an option whose value is three 32-bit numbers, as the peer's credentials are.
+fn get_triple(
+	socket: isize,
+	level: isize,
+	option: isize,
+	value: &mut array(u32, 3),
+	length: &mut u32,
+) -> isize
+	where *length == 12
+	by {trustme}
+	= register_op(system_call(295), operands: [R0, R1, R2, R3, R4], result: R0);

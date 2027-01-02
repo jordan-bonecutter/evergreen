@@ -240,6 +240,36 @@ ideal fn access(
 	add_ri(IP, base, offset) ++ access(loading, value, IP, 0, size)
 }
 
+/// A load or a store at `base + index * by`, in one instruction where the machine has one: a
+/// word or a byte of a core register, the index shifted by the word's size or not at all, and
+/// a half word with the index as it is. Nothing otherwise, and the caller adds first.
+ideal fn access_element(
+	loading: Boolean,
+	value: Register,
+	base: Register,
+	index: Register,
+	by: Integer,
+	size: Integer,
+) -> list(Byte) {
+	if value.float || !(by == 1 || by == size) {
+		return [];
+	}
+	let fields = (if loading { 0x100000 } else { 0 })
+		| (base.code << 16)
+		| (value.code << 12)
+		| index.code;
+	if size == 2 && by == 1 {
+		return word(0xE18000B0 | fields);
+	}
+	if size == 4 {
+		return word(0xE7800000 | fields | (if by == 4 { 2 << 7 } else { 0 }));
+	}
+	if size == 1 {
+		return word(0xE7C00000 | fields);
+	}
+	[]
+}
+
 /// The offset field of a branch whose target lies `distance` bytes past its end.
 ideal fn reach(distance: Integer) -> Integer {
 	let offset = distance - 4;

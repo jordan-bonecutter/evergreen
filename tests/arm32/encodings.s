@@ -469,3 +469,9 @@ strex r12, r2, [r3]
 strex lr, r12, [r9]
 umull r12, r0, r1, r2
 umull r12, r9, r9, r8
+ldr r0, [r1, r2, lsl #2]
+str r9, [r8, r3]
+ldrb r4, [r5, r6]
+strb r4, [r5, r6]
+ldrh r7, [r0, r1]
+strh r7, [r0, r1]

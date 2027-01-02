@@ -17,6 +17,9 @@ source "$root/tests/shared/freestanding.sh"
 "$compiler" "$here/unix.evg" --check -o "$out/unix"
 "$compiler" "$here/unix.evg" --platform android/x86_64 --check -o "$out/unix.android"
 "$compiler" "$here/unix.evg" --machine aarch64 --platform android/aarch64 --check -o "$out/unix.arm"
+for program in net udp unix; do
+	"$compiler" "$here/$program.evg" --machine arm32 --platform arm32-linux --check -o "$out/$program.arm32"
+done
 "$compiler" "$here/lookup.evg" --machine x86_64/shared --platform android/x86_64/shared --check -o "$out/liblookup.android.so"
 "$compiler" "$here/lookup.evg" --machine aarch64/shared --platform android/aarch64/shared --check -o "$out/liblookup.arm64.so"
 "$compiler" "$here/lookup.evg" --machine arm32/shared --platform android/arm32/shared --check -o "$out/liblookup.arm32.so"
@@ -41,6 +44,15 @@ if [ -n "$arm" ]; then
 	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64 and aarch64"
 else
 	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64; aarch64 compiles, not run: no qemu-aarch64"
+fi
+arm32=$(command -v qemu-arm || command -v qemu-arm-static || true)
+if [ -n "$arm32" ]; then
+	fresh net.out "$arm32" "$out/net.arm32"
+	fresh unix.out "$arm32" "$out/unix.arm32"
+	"$arm32" "$out/udp.arm32" | cmp - "$here/udp.out"
+	echo "net ok: and on arm32"
+else
+	echo "net ok: arm32 compiles, not run: no qemu-arm"
 fi
 if command -v readelf > /dev/null; then
 	for object in "$out/liblookup.android.so" "$out/liblookup.arm64.so" "$out/liblookup.arm32.so"; do
