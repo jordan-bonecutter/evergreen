@@ -36,6 +36,13 @@ impl Hoist {
 		}
 	}
 
+	/// Whether `inst` gives its slot a value: what defines one, but for the operation that
+	/// `gives` a result's second word to its register, which has no slot of its own.
+	method& defining(inst: Inst) -> bool {
+		inst.defines()
+			&& !(inst.kind == Inst::OP && self.gives is Some && (self.gives as Some) == inst.number)
+	}
+
 	/// Counts what defines each slot of `routine` and notes the slots whose address is taken.
 	mut method& survey(routine: &Routine) {
 		self.surveyed = true;
@@ -48,7 +55,7 @@ impl Hoist {
 		}
 		for at in 0..routine.insts.len {
 			let inst = routine.insts[at];
-			if inst.defines() && inst.to.slot < self.defined.len {
+			if self.defining(inst) && inst.to.slot < self.defined.len {
 				self.defined[inst.to.slot] += 1;
 			}
 			if inst.kind == Inst::ADDRESS && inst.from.slot < self.exposed.len {
@@ -107,7 +114,7 @@ impl Hoist {
 	{
 		for at in start..end {
 			let inst = insts[at];
-			if inst.defines() && (inst.to.slot >= self.exposed.len || self.exposed[inst.to.slot]) {
+			if self.defining(inst) && (inst.to.slot >= self.exposed.len || self.exposed[inst.to.slot]) {
 				return false;
 			}
 		}
@@ -120,7 +127,7 @@ impl Hoist {
 	{
 		for at in start..end {
 			let inst = routine.insts[at];
-			if inst.defines() && inst.to.slot == pointer {
+			if self.defining(inst) && inst.to.slot == pointer {
 				return false;
 			}
 		}
@@ -152,7 +159,7 @@ impl Hoist {
 			{
 				reached.push(Place { slot: inst.pointer.slot, offset: inst.offset + inst.size });
 			}
-			if inst.defines() {
+			if self.defining(inst) {
 				redefined.push(inst.to.slot);
 			}
 		}
