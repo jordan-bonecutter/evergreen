@@ -54,6 +54,9 @@ pub fn parse(tokens: Vec<Token>, target: Rc<Target>) -> Res<Vec<Rc<Item>>> {
     Ok(items)
 }
 
+/// The type parameters of a declaration, their defaults, and the bound each is declared with.
+type Generics = (Vec<(String, Expr)>, Vec<Expr>, Vec<(String, Expr)>);
+
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.tokens[self.at].tok
@@ -194,11 +197,12 @@ impl Parser {
         false
     }
 
-    fn generics(&mut self) -> Res<(Vec<(String, Expr)>, Vec<Expr>)> {
+    fn generics(&mut self) -> Res<Generics> {
         let mut names = Vec::new();
         let mut defaults = Vec::new();
+        let mut bounds = Vec::new();
         if !self.eat("<") {
-            return Ok((names, defaults));
+            return Ok((names, defaults, bounds));
         }
         let outer = std::mem::replace(&mut self.angled, true);
         while !self.closes() {
@@ -209,9 +213,9 @@ impl Parser {
                 self.binary(UNION, false)?;
                 self.erased.push(name);
             } else {
-                names.push((name, Expr { kind: ExprKind::Name("type".to_owned()), span }));
+                names.push((name.clone(), Expr { kind: ExprKind::Name("type".to_owned()), span }));
                 if self.eat(":") {
-                    self.binary(UNION, false)?;
+                    bounds.push((name, self.binary(UNION, false)?));
                 }
             }
             if self.eat("=") {
@@ -224,7 +228,7 @@ impl Parser {
             }
         }
         self.angled = outer;
-        Ok((names, defaults))
+        Ok((names, defaults, bounds))
     }
 
     fn applied(&mut self) -> Res<Vec<Arg>> {
@@ -278,10 +282,10 @@ impl Parser {
         false
     }
 
-    fn template(name: String, (params, defaults): (Vec<(String, Expr)>, Vec<Expr>), value: Expr, makes: &str, span: Span) -> FnDecl {
+    fn template(name: String, (params, defaults, bounds): Generics, value: Expr, makes: &str, span: Span) -> FnDecl {
         let result = Some(Expr { kind: ExprKind::Name(makes.to_owned()), span });
         let body = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
-        FnDecl { name, ideal: true, generic: makes == "fn", params, defaults, result, body, span }
+        FnDecl { name, ideal: true, generic: makes == "fn", params, bounds, defaults, result, body, span }
     }
 
     fn members(&mut self) -> Res<Vec<Rc<Item>>> {
@@ -483,7 +487,7 @@ impl Parser {
             self.block()?;
         }
         let body = if self.eat("=") { FnBody::Op(self.expr()?) } else { FnBody::Block(self.block()?) };
-        let decl = FnDecl { name: name.clone(), ideal, generic: false, params, defaults: Vec::new(), result, body, span };
+        let decl = FnDecl { name: name.clone(), ideal, generic: false, params, bounds: Vec::new(), defaults: Vec::new(), result, body, span };
         if names.0.is_empty() {
             return Ok(decl);
         }
@@ -564,7 +568,7 @@ impl Parser {
         let mut body = Body::default();
         let mut declare = |called: String, params: Vec<(String, Expr)>, result: Expr, value: Expr| {
             let block = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
-            body.items.push(Rc::new(Item::Fn(Rc::new(FnDecl { name: called, ideal: false, generic: false, params, defaults: Vec::new(), result: Some(result), body: block, span }))));
+            body.items.push(Rc::new(Item::Fn(Rc::new(FnDecl { name: called, ideal: false, generic: false, params, bounds: Vec::new(), defaults: Vec::new(), result: Some(result), body: block, span }))));
         };
         for (tag, (variant, payload)) in variants.iter().enumerate() {
             let number = || own(ExprKind::Int(tag as i128));

@@ -125,6 +125,7 @@ pub struct FnDecl {
     pub ideal: bool,
     pub generic: bool,
     pub params: Vec<(String, Expr)>,
+    pub bounds: Vec<(String, Expr)>,
     pub defaults: Vec<Expr>,
     pub result: Option<Expr>,
     pub body: FnBody,

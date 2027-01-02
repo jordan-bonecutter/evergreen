@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::ast::{Arg, Binary, Block, Expr, ExprKind, FnBody, Piece, Stmt, StmtKind, Unary};
+use crate::ast::{Arg, Binary, Block, Expr, ExprKind, FnBody, FnDecl, Piece, Stmt, StmtKind, Unary};
 use crate::eval::{Eval, FnId, Kind, ScopeId, TypeId, Value, bytes_of};
 use crate::fault::{Fault, Res, Span, fail};
 use crate::ir::{Function, Inst, Place, Program, Slot, call_layout};
@@ -443,17 +443,25 @@ impl Cx<'_, '_> {
         for argument in arguments {
             operands.push(self.expr(&argument.value, None)?);
         }
-        let mut types = Vec::new();
+        let mut told = Vec::new();
         for (name, _) in &decl.params {
             let named = |annotation: &Expr| matches!(&annotation.kind, ExprKind::Name(found) if found == name);
             let offered = &inner.params[receiver.is_some() as usize..];
             if let Some(at) = offered.iter().position(|(_, annotation)| named(annotation)) {
-                types.push(Value::Type(operands[at].ty));
+                told.push(Some(operands[at].ty));
                 continue;
             }
             let lent = offered.iter().position(|(_, annotation)| matches!(&annotation.kind, ExprKind::Ref(_, behind) if named(behind)));
-            let Some(behind) = lent.and_then(|at| self.pointee(operands[at].ty)) else { return fail(span, format!("`{name}` cannot be told from the arguments; write `{}<...>(...)`", decl.name)) };
-            types.push(Value::Type(behind));
+            told.push(lent.and_then(|at| self.pointee(operands[at].ty)));
+        }
+        let mut types = Vec::new();
+        for (at, (name, _)) in decl.params.iter().enumerate() {
+            let found = match told[at] {
+                Some(found) => Some(found),
+                None => self.given_by_call(&decl, &told, name)?,
+            };
+            let Some(found) = found else { return fail(span, format!("`{name}` cannot be told from the arguments; write `{}<...>(...)`", decl.name)) };
+            types.push(Value::Type(found));
         }
         let Value::Fn(function) = self.eval().call(template, types, span)? else { return fail(span, "this cannot be called") };
         if let Some(receiver) = receiver {
@@ -461,6 +469,25 @@ impl Cx<'_, '_> {
             operands.insert(0, self.receiver(receiver, signature.params[0], span)?);
         }
         self.call(function, operands, span)
+    }
+
+    /// What the type parameter `name` of `decl` is when it is what a function given for another
+    /// parameter gives: that parameter is bounded `Call<.., name>`, `CallMut<.., name>` or
+    /// `CallOnce<.., name>`, whose last argument is the result of the call, and the function
+    /// given for it is known.
+    fn given_by_call(&mut self, decl: &FnDecl, told: &[Option<TypeId>], name: &str) -> Res<Option<TypeId>> {
+        for (holder, bound) in &decl.bounds {
+            let ExprKind::Call(callee, arguments) = &bound.kind else { continue };
+            let calls = matches!(&callee.kind, ExprKind::Name(found) if matches!(found.as_str(), "Call" | "CallMut" | "CallOnce"));
+            let gives = matches!(arguments.last(), Some(Arg { value: Expr { kind: ExprKind::Name(found), .. }, .. }) if found == name);
+            let held = decl.params.iter().position(|(param, _)| param == holder).and_then(|at| told[at]);
+            if let (true, true, Some(held)) = (calls, gives, held)
+                && let Kind::Item(function) = *self.low.eval.kind(held)
+            {
+                return Ok(Some(self.eval().signature(function)?.result));
+            }
+        }
+        Ok(None)
     }
 
     fn send(&mut self, receiver: Operand, name: &str, mut operands: Vec<Operand>, span: Span) -> Res<Operand> {
