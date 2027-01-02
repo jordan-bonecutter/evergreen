@@ -1,0 +1,71 @@
+use std::ml::{attention::{attend, embed, multiply, softmax}, math::exp, weights::Weights};
+
+/// How far `got` is from `wanted`, as a part of `wanted` or of one, whichever is larger.
+fn off(got: f32, wanted: f32) -> f32 {
+	(got - wanted).abs() / wanted.abs().max(1.0)
+}
+
+/// The kernels attention is made of, against the same sums worked out in Python with
+/// `math.exp`: the numbers wanted are written to nine digits.
+fn main() {
+	let worst = off(exp(1.0), 2.71828183)
+		.max(off(exp(-10.5), 0.0000275364493))
+		.max(off(exp(20.25), 622964442.0))
+		.max(off(exp(0.0), 1.0))
+		.max(off(exp(-0.3), 0.740818221));
+	print("exp within 0.000002: {worst < 0.000002}, below -87 {exp(-100.0)}\n");
+	let y: array(f32, 5) = [1.0, 2.0, 3.0, -1.0, 0.5];
+	softmax(&mut y[0..5], 5);
+	let wanted: array(f32, 5) = [
+		0.0843938556, 0.229406284, 0.623590933, 0.0114214663, 0.0511874609,
+	];
+	worst = 0.0;
+	for i in 0..5 {
+		worst = worst.max(off(y[i], wanted[i]));
+	}
+	print("softmax within 0.000002: {worst < 0.000002}\n");
+	let m: array(f32, 6) = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+	let n: array(f32, 6) = [0.5, -1.0, 2.0, 1.5, 0.25, -0.75];
+	let p: array(f32, 4) = [0.0; 4];
+	multiply(&m[0..6], 6, 3, &n[0..6], 6, 2, &mut p[0..4], 4);
+	print("multiplied {p[0]} {p[1]} {p[2]} {p[3]}\n");
+	let query: array(f32, 2) = [1.0, 2.0];
+	let weights: array(f32, 3) = [0.0; 3];
+	let out: array(f32, 2) = [0.0; 2];
+	attend(
+		&query[0..2],
+		2,
+		&m[0..6],
+		6,
+		&n[0..6],
+		6,
+		2,
+		3,
+		0.5,
+		&mut weights[0..3],
+		&mut out[0..2],
+	);
+	worst = off(out[0], 0.33338868)
+		.max(off(out[1], -0.644132059))
+		.max(off(weights[0], 0.00235563308))
+		.max(off(weights[2], 0.950330212));
+	print("attended within 0.000002: {worst < 0.000002}\n");
+	attend(
+		&query[0..2],
+		2,
+		&m[0..6],
+		6,
+		&n[0..6],
+		6,
+		2,
+		1,
+		0.5,
+		&mut weights[0..1],
+		&mut out[0..2],
+	);
+	print("one row seen {out[0]} {out[1]}\n");
+	let table: Weights = [0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 128, 64];
+	let found = embed(table, 1, &mut out[0..2], 2);
+	let missing = embed(table, 2, &mut out[0..2], 2);
+	print("embedded {found} {out[0]} {out[1]}, past the end {missing}\n");
+}

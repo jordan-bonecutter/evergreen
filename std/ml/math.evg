@@ -344,6 +344,59 @@ fn ln(x: f32) -> f32 {
 	e * LN2_HIGH + (e * LN2_LOW + s * series(odd_reciprocals(LN_TERMS))(s * s))
 }
 
+/// How many terms of `1 + r + r^2 / 2 + r^3 / 6 + ..` are within one part in `parts` of `e^r`
+/// for every `r` within 0.347 of zero, which is half of `ln(2)` and a little: what is left after
+/// the term in `r^n` is under `2 * 0.347^(n + 1) / (n + 1)!`.
+ideal fn exp_terms(parts: Integer) -> Integer {
+	let terms = 1;
+	let reach = 347;
+	let unit = 1000;
+	let factorial = 1;
+	while 2 * reach * parts > unit * factorial {
+		terms = terms + 1;
+		reach = reach * 347;
+		unit = unit * 1000;
+		factorial = factorial * terms;
+	}
+	terms
+}
+
+/// The bits of the `f32`s nearest `1`, `1`, `1 / 2`, `1 / 6` and so on, `count` of them.
+ideal fn factorial_reciprocals(count: Integer) -> list(Integer) {
+	let made: list(Integer) = [];
+	let factorial = 1;
+	for at in 0..count {
+		made = made ++ [nearest(0, 1, factorial, "a coefficient")];
+		factorial = factorial * (at + 1);
+	}
+	made
+}
+
+const PER_LN2: f32 = 1.0 / (LN2_HIGH + LN2_LOW);
+
+/// `e^x` in single precision, within one part in a million and its rounding: zero below -87
+/// and held at `e^88` above 88, past which single precision has no number.
+///
+/// `x` is `k * ln(2) + r` with `k` whole and `r` within half of `ln(2)` of zero, so `e^x` is
+/// `2^k * e^r`: `e^r` is its series, as many terms as `exp_terms` finds are enough, and `2^k` is
+/// written straight into a float's exponent.
+fn exp(x: f32) -> f32 {
+	if x != x {
+		return x;
+	}
+	if x < -87.0 {
+		return 0.0;
+	}
+	let held = x.min(88.0);
+	let turns = held * PER_LN2;
+	let whole = (if turns < 0.0 { turns - 0.5 } else { turns + 0.5 }).into_i32_trunc();
+	let k = whole.max(-126).min(127);
+	let e = k.into_f32();
+	let r = held - e * LN2_HIGH - e * LN2_LOW;
+	series(factorial_reciprocals(exp_terms(PARTS)))(r)
+		* ((k + 127).into_u32_bits() << 23).into_f32_bits()
+}
+
 /// The four numbers from `from` of `values`, zeros standing for those past the end.
 fn four_from(values: &const array_head(f32, n: ideal count), count: usize, from: usize) -> f32x4
 	where from <= count

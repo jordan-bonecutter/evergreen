@@ -1,0 +1,207 @@
+use std::ml::{math::exp, weights::Weights};
+
+/// The most numbers a run these kernels walk has, which keeps every place they step to inside
+/// a `usize` on a machine of 32 bits.
+const LONGEST = 1073741824;
+
+/// The products of `a`'s numbers with `b`'s, added up: four at a time, then the last few.
+fn dot(
+	a: &const array_head(f32, n: ideal count),
+	b: &const array_head(f32, n: ideal count),
+	count: usize,
+) -> f32
+	where count <= LONGEST
+{
+	let sums = f32x4::splat(0.0);
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		sums = sums.mul_add(
+			f32x4::read_lanes(f32)(&a[at..at + 4]),
+			f32x4::read_lanes(f32)(&b[at..at + 4]),
+		);
+		at += 4;
+	}
+	let sum = sums.sum();
+	for i in at..count {
+		sum += a[i] * b[i];
+	}
+	sum
+}
+
+/// Each of `count` numbers of `y` has `scale` times the one at its place in `x` added.
+fn add_scaled(
+	y: &mut array_head(f32, n: ideal count),
+	x: &const array_head(f32, n: ideal count),
+	scale: f32,
+	count: usize,
+)
+	where count <= LONGEST
+{
+	let by = f32x4::splat(scale);
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		let sums = f32x4::read_lanes(f32)(&y[at..at + 4]).mul_add(
+			f32x4::read_lanes(f32)(&x[at..at + 4]),
+			by,
+		);
+		f32x4::write_lanes(f32)(sums, &mut y[at..at + 4]);
+		at += 4;
+	}
+	for i in at..count {
+		y[i] += scale * x[i];
+	}
+}
+
+/// Each of `count` numbers of `y` becomes zero.
+fn clear(y: &mut array_head(f32, n: ideal count), count: usize) {
+	for i in 0..count {
+		y[i] = 0.0;
+	}
+}
+
+/// `y` becomes the rows of `b` added up, row `i` scaled by `scales[i]`: one row of a product of
+/// matrices. `b` is rows of `columns` numbers; rows past its end are not added.
+fn combine(
+	scales: &const array_head(f32, n: ideal inner),
+	inner: usize,
+	b: &const array_head(f32, n: ideal b_size),
+	b_size: usize,
+	y: &mut array_head(f32, n: ideal columns),
+	columns: usize,
+)
+	where b_size <= LONGEST && inner <= LONGEST && columns <= LONGEST
+{
+	clear(y, columns);
+	let at: usize = 0;
+	let row: usize = 0;
+	fact within = at <= b_size;
+	fact counted = row <= inner;
+	while row < inner && b_size - at >= columns {
+		add_scaled(y, &b[at..at + columns], scales[row], columns);
+		row += 1;
+		at += columns;
+	}
+}
+
+/// `y` becomes the matrix `a` times the matrix `b`, neither known before the program runs: `a`
+/// is rows of `inner` numbers, `b` is `inner` rows of `columns`, and `y` has a row of `columns`
+/// for each row of `a`. Each row of `y` is the rows of `b` added up, each scaled by its number
+/// of `a`'s row, so both are read along their rows. Rows past the end of `a`, `b` or `y` are
+/// not computed.
+fn multiply(
+	a: &const array_head(f32, n: ideal a_size),
+	a_size: usize,
+	inner: usize,
+	b: &const array_head(f32, n: ideal b_size),
+	b_size: usize,
+	columns: usize,
+	y: &mut array_head(f32, n: ideal y_size),
+	y_size: usize,
+)
+	where a_size <= LONGEST && b_size <= LONGEST && y_size <= LONGEST
+	where 1 <= inner && inner <= LONGEST && 1 <= columns && columns <= LONGEST
+{
+	let from: usize = 0;
+	let to: usize = 0;
+	fact inside = from <= a_size;
+	fact room = to <= y_size;
+	while a_size - from >= inner && y_size - to >= columns {
+		combine(&a[from..from + inner], inner, b, b_size, &mut y[to..to + columns], columns);
+		from += inner;
+		to += columns;
+	}
+}
+
+/// Each of `count` numbers becomes its softmax: `e` to the number, over the sum of them all.
+/// The largest is taken away from each first, which changes nothing but keeps every power at
+/// most one.
+fn softmax(values: &mut array_head(f32, n: ideal count), count: usize)
+	where count <= LONGEST
+{
+	if count == 0 {
+		return;
+	}
+	let most = values[0];
+	for i in 1..count {
+		most = most.max(values[i]);
+	}
+	let sum: f32 = 0.0;
+	for i in 0..count {
+		let power = exp(values[i] - most);
+		values[i] = power;
+		sum += power;
+	}
+	let over = 1.0 / sum;
+	for i in 0..count {
+		values[i] = values[i] * over;
+	}
+}
+
+/// One query of scaled dot-product attention: `y` becomes the rows of `values` added up, each
+/// weighted by the softmax, over the first `count` rows, of `scale` times the product of its
+/// row of `keys` with `query`. `keys` and `values` have room for `most` rows of `width` and
+/// `wide` numbers, so a program that adds a row at every step keeps them at their full size and
+/// says how many are filled; a query that may see only the rows before its own is given as
+/// many. `weights` is room for the `count` weights, left there.
+fn attend(
+	query: &const array_head(f32, n: ideal width),
+	width: usize,
+	keys: &const array_head(f32, n: ideal keys_size),
+	keys_size: usize,
+	values: &const array_head(f32, n: ideal values_size),
+	values_size: usize,
+	wide: usize,
+	count: usize,
+	scale: f32,
+	weights: &mut array_head(f32, n: ideal count),
+	y: &mut array_head(f32, n: ideal wide),
+)
+	where keys_size <= LONGEST && values_size <= LONGEST && width <= LONGEST && wide <= LONGEST
+	where count <= LONGEST
+{
+	let at: usize = 0;
+	let seen: usize = 0;
+	fact inside = at <= keys_size;
+	fact counted = seen <= count;
+	while seen < count && keys_size - at >= width {
+		weights[seen] = scale * dot(query, &keys[at..at + width], width);
+		seen += 1;
+		at += width;
+	}
+	let filled = seen.min(count);
+	softmax(&mut weights[0..filled], filled);
+	clear(y, wide);
+	let from: usize = 0;
+	let row: usize = 0;
+	fact within = from <= values_size;
+	fact rows = row <= filled;
+	while row < filled && values_size - from >= wide {
+		add_scaled(y, &values[from..from + wide], weights[row], wide);
+		row += 1;
+		from += wide;
+	}
+}
+
+/// `y` becomes row `index` of `table`, a constant of rows of `width` numbers: the embedding of
+/// a token. A row past the table's end leaves `y` as it was and gives `false`.
+fn embed(
+	table: Weights,
+	index: usize,
+	y: &mut array_head(f32, n: ideal width),
+	width: usize,
+) -> bool
+	where width <= 268435456 && index <= 268435456
+{
+	let row = 4 * width;
+	if table.len / 4 / (if width == 0 { 1 } else { width }) <= index || table.len < row {
+		return false;
+	}
+	let from = index * row;
+	if from > table.len - row {
+		return false;
+	}
+	table.slice(from, from + row).copy_to(y, width);
+	true
+}
