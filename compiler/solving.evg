@@ -749,6 +749,14 @@ impl Solving {
 		for i in 0..signature.parameters.count {
 			solving.measured(typing, typing.evaluator.binding(declaration.parameters, i).value);
 		}
+		for i in 0..typing.evaluator.tree.count(declaration.modifies) {
+			let entry = *typing.evaluator.tree.nodes
+				.try_index(typing.evaluator.tree.item(declaration.modifies, i))
+				.or_panic();
+			if entry.kind == IF {
+				solving.expr(typing, If::of(&entry).condition, Self::any());
+			}
+		}
 		for i in 0..typing.evaluator.tree.count(declaration.requires) {
 			solving.expr(typing, typing.evaluator.tree.item(declaration.requires, i), Self::any());
 		}
@@ -860,7 +868,8 @@ impl Solving {
 		}
 		let known = self.ideal(typing, node);
 		if known is Some {
-			let ty = typing.stated_type(known as Some, Self::raw(expected));
+			let plain = typing.evaluator.plain(known as Some, typing.evaluator.at(node));
+			let ty = typing.stated_type(plain, Self::raw(expected));
 			return if ty == typing.known.decimal { Self::unsolved() } else { Self::solved(ty) };
 		}
 		if found.kind == NAME {
@@ -1259,6 +1268,7 @@ impl Solving {
 			&& typing.listed(binary.right) != NONE
 			&& left.ty.into_usize() != typing.meta
 		{
+			self.matched(typing, left.ty.into_usize(), binary.right, at);
 			return Self::solved(typing.known.boolean);
 		}
 		let hint = if typing.float(left.ty.into_usize())
@@ -1270,6 +1280,28 @@ impl Solving {
 		};
 		let right = self.expr(typing, binary.right, hint)?;
 		Self::exact(typing, operator, left, right)
+	}
+
+	/// Reads what a value of the type `whole` is compared with in a proposition: a written tuple is
+	/// compared item by item, each item with the field of `whole` in its place.
+	mut method& matched(typing: &mut Typing, whole: usize, node: usize, at: usize) {
+		let members = typing.listed(node);
+		if members == NONE {
+			self.expr(
+				typing,
+				node,
+				if typing.float(whole) { type_named(whole) } else { Self::any() },
+			);
+			return;
+		}
+		let count = typing.evaluator.tree.count(members);
+		if !typing.evaluator.packs(whole, count) {
+			return;
+		}
+		for i in 0..count {
+			let field = typing.evaluator.types.field(typing.evaluator.fields(whole, at), i);
+			self.matched(typing, field.ty, typing.evaluator.binding(members, i).value, at);
+		}
 	}
 
 	/// What `operator` gives between two numbers as a proposition reads them, exactly: a truth when it compares,
@@ -2563,6 +2595,9 @@ impl Solving {
 			return Option::Some(typing.behind(pointer));
 		}
 		let inner = self.expr(typing, unary.operand, expected)?;
+		if self.stated && unary.operator == NEG && inner.ty.into_usize() == typing.rational {
+			return Self::solved(typing.rational);
+		}
 		let given = self.sent(typing, inner, if unary.operator == NEG { "neg" } else { "not" }, at);
 		self.last = self.drafted;
 		given
