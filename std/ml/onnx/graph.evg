@@ -69,27 +69,45 @@ ideal fn constant_of(tensor: Message) -> Entry {
 	}
 }
 
-/// The shape a `ValueInfoProto` gives a graph's input, every side of which must be a number.
-ideal fn shape_of(value: Message) -> list(Integer) {
+/// How long a side is that a model leaves open under `name`, as the program that compiles the
+/// model says it.
+type Side = struct {
+	name: list(Byte);
+	size: Integer;
+};
+
+/// The shape a `ValueInfoProto` gives a graph's input: every side a number the model gives, or
+/// one it leaves open under a name that `sides` gives a size.
+ideal fn shape_of(value: Message, sides: list(Side)) -> list(Integer) {
 	let shape: list(Integer) = [];
 	for side in value.message(2).message(1).message(2).messages(1) {
-		if !side.has(1) {
-			fail(
-				"the input `",
-				value.bytes(1),
-				"` has a side the model leaves open (`",
-				side.bytes(2),
-				"`): a model is compiled for one shape, so export it with every side a number",
-			);
+		if side.has(1) {
+			shape = shape ++ [side.signed(1, 0)];
+		} else {
+			let found: list(Integer) = [];
+			for given in sides {
+				if given.name == side.bytes(2) {
+					found = [given.size];
+				}
+			}
+			if found.len == 0 || found[0] < 1 {
+				fail(
+					"the input `",
+					value.bytes(1),
+					"` has a side the model leaves open (`",
+					side.bytes(2),
+					"`): a model is compiled for one shape, so give the side a size of at least one with `SizedModel`, or export the model with every side a number",
+				);
+			}
+			shape = shape ++ found;
 		}
-		shape = shape ++ [side.signed(1, 0)];
 	}
 	shape
 }
 
 /// The plan with the constants and the inputs of `graph` known, each input a field named after
-/// it.
-ideal fn opened(graph: Message) -> Plan {
+/// it, and each side a model leaves open as long as `sides` says.
+ideal fn opened(graph: Message, sides: list(Side)) -> Plan {
 	let plan = Plan::new();
 	for tensor in graph.messages(5) {
 		plan = plan.knowing(constant_of(tensor));
@@ -101,7 +119,7 @@ ideal fn opened(graph: Message) -> Plan {
 			known = known || entry.name == name;
 		}
 		if !known {
-			let shape = shape_of(input);
+			let shape = shape_of(input, sides);
 			let made = plan.holding(field_name(name), count_of(shape));
 			plan = made.knowing(Entry {
 				name: name,
