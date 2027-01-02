@@ -21,6 +21,7 @@ type Plan = struct {
 	entries: list(Entry);
 	fields: list(list(Byte));
 	counts: list(Integer);
+	between: list(Boolean);
 	ready: list(Step);
 	run: list(Step);
 	field: list(Byte);
@@ -29,7 +30,16 @@ type Plan = struct {
 
 impl Plan {
 	ideal fn new() -> Plan {
-		Plan { entries: [], fields: [], counts: [], ready: [], run: [], field: [], constant: false }
+		Plan {
+			entries: [],
+			fields: [],
+			counts: [],
+			between: [],
+			ready: [],
+			run: [],
+			field: [],
+			constant: false,
+		}
 	}
 
 	/// The plan with `entry` known.
@@ -38,6 +48,7 @@ impl Plan {
 			entries: self.entries ++ [entry],
 			fields: self.fields,
 			counts: self.counts,
+			between: self.between,
 			ready: self.ready,
 			run: self.run,
 			field: self.field,
@@ -65,6 +76,7 @@ impl Plan {
 			entries: self.entries,
 			fields: self.fields ++ [name],
 			counts: self.counts ++ [count],
+			between: self.between ++ [false],
 			ready: self.ready,
 			run: self.run,
 			field: name,
@@ -75,8 +87,147 @@ impl Plan {
 	/// The plan with a new field of `count` numbers for a tensor the model computes or, when
 	/// `constant`, one made ready once.
 	ideal fn fresh(self: Self, count: Integer, constant: Boolean) -> Plan {
-		self.holding((if constant { "c_" } else { "t_" }) ++ decimal(self.fields.len), count)
-			.marked(constant)
+		let held = self.holding(
+			(if constant { "c_" } else { "t_" }) ++ decimal(self.fields.len),
+			count,
+		);
+		Plan {
+			entries: held.entries,
+			fields: held.fields,
+			counts: held.counts,
+			between: self.between ++ [!constant],
+			ready: held.ready,
+			run: held.run,
+			field: held.field,
+			constant: constant,
+		}
+	}
+
+	/// Which of `fields` is the tensor in between that `value` lends, or `fields.len` when it
+	/// lends none: `fresh` names such a field by its place.
+	ideal fn lent_between(self: Self, value: Value) -> Integer {
+		let name = value.field;
+		if !(value.from == Value::LENT || value.from == Value::LENT_MUT)
+			|| name.len < 3
+			|| name[0] != 't'
+			|| name[1] != '_'
+		{
+			return self.fields.len;
+		}
+		let at = 0;
+		for digit in name[2..name.len] {
+			if digit < '0' || digit > '9' {
+				return self.fields.len;
+			}
+			at = at * 10 + (digit - '0');
+		}
+		if at < self.fields.len && self.between[at] && self.fields[at] == name {
+			at
+		} else {
+			self.fields.len
+		}
+	}
+
+	/// The plan with its tensors in between sharing fields: one whose last reader has run gives
+	/// its field to the next of as many numbers that a step writes. A tensor is alive from the
+	/// first step that takes it to the last, and two share a field only when one's last step is
+	/// before the other's first, so no step reads and writes the same field under two names.
+	/// Inputs, outputs and constants keep fields of their own, as does a tensor whose first step
+	/// reads it. What is left in a shared field after `run` is whatever used it last.
+	ideal fn sharing(self: Self) -> Plan {
+		let none = self.fields.len;
+		let first: list(Integer) = [];
+		let last: list(Integer) = [];
+		let written: list(Boolean) = [];
+		for field in self.fields {
+			first = first ++ [self.run.len];
+			last = last ++ [0];
+			written = written ++ [false];
+		}
+		for at in 0..self.run.len {
+			for value in self.run[at].arguments {
+				let field = self.lent_between(value);
+				if field != none {
+					if first[field] == self.run.len {
+						first = first[0..field] ++ [at] ++ first[field + 1..none];
+						written = written[0..field]
+							++ [value.from == Value::LENT_MUT]
+							++ written[field + 1..none];
+					}
+					last = last[0..field] ++ [at] ++ last[field + 1..none];
+				}
+			}
+		}
+		let owner: list(Integer) = [];
+		for field in 0..none {
+			owner = owner ++ [field];
+		}
+		let lenders: list(Integer) = [];
+		let busy: list(Integer) = [];
+		for at in 0..self.run.len {
+			for value in self.run[at].arguments {
+				let field = self.lent_between(value);
+				if field != none && first[field] == at && written[field] && owner[field] == field {
+					let taken = lenders.len;
+					for spare in 0..lenders.len {
+						if taken == lenders.len
+							&& busy[spare] < at
+							&& self.counts[lenders[spare]] == self.counts[field]
+						{
+							taken = spare;
+						}
+					}
+					if taken == lenders.len {
+						lenders = lenders ++ [field];
+						busy = busy ++ [last[field]];
+					} else {
+						owner = owner[0..field] ++ [lenders[taken]] ++ owner[field + 1..none];
+						busy = busy[0..taken] ++ [last[field]] ++ busy[taken + 1..busy.len];
+					}
+				}
+			}
+		}
+		let fields: list(list(Byte)) = [];
+		let counts: list(Integer) = [];
+		let between: list(Boolean) = [];
+		for field in 0..none {
+			if owner[field] == field {
+				fields = fields ++ [self.fields[field]];
+				counts = counts ++ [self.counts[field]];
+				between = between ++ [self.between[field]];
+			}
+		}
+		let run: list(Step) = [];
+		for step in self.run {
+			let arguments: list(Value) = [];
+			for value in step.arguments {
+				let field = self.lent_between(value);
+				arguments = arguments
+					++ [
+						if field == none {
+							value
+						} else if value.from == Value::LENT {
+							Value::lent(value.parameter, self.fields[owner[field]])
+						} else {
+							Value::lent_mut(value.parameter, self.fields[owner[field]])
+						}
+					];
+			}
+			run = run
+				++ [
+					Step::of(step.callee, arguments, step.made, step.fields, step.arms, step.bound)
+				];
+		}
+		Plan {
+			entries: self.entries,
+			fields: fields,
+			counts: counts,
+			between: between,
+			ready: self.ready,
+			run: run,
+			field: self.field,
+			constant: self.constant,
+		}
 	}
 
 	ideal fn marked(self: Self, constant: Boolean) -> Plan {
@@ -84,6 +235,7 @@ impl Plan {
 			entries: self.entries,
 			fields: self.fields,
 			counts: self.counts,
+			between: self.between,
 			ready: self.ready,
 			run: self.run,
 			field: self.field,
@@ -98,6 +250,7 @@ impl Plan {
 			entries: self.entries,
 			fields: self.fields,
 			counts: self.counts,
+			between: self.between,
 			ready: if constant { self.ready ++ [step] } else { self.ready },
 			run: if constant { self.run } else { self.run ++ [step] },
 			field: self.field,
@@ -135,6 +288,7 @@ impl Plan {
 			entries: self.entries,
 			fields: self.fields,
 			counts: self.counts,
+			between: self.between,
 			ready: self.ready,
 			run: self.run,
 			field: field,
