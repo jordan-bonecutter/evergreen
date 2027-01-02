@@ -206,7 +206,10 @@ impl Lexer {
 		}
 		let code = ESCAPES.find(self.text[at + 1]);
 		if code is None {
-			self.fail(at, "unknown escape");
+			self.fail(
+				at,
+				"a `\\` starts an escape, and this is not one of `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\\{` and `\\\}`; a raw string in backticks takes a `\\` as it is",
+			);
 		}
 		ESCAPED[code as Some]
 	}
@@ -228,24 +231,20 @@ impl Lexer {
 				"this `\{` opens a hole that no `\}` closes; write `\\\{` for a brace that is text",
 			);
 		}
+		let quote = self.text[open];
 		let width = delimiter_width(self.text, open, self.text.len);
-		let delimiter = self.text.try_slice(open, open + width).or_panic();
-		let kind = if self.text[open] == '`' { "raw string" } else { "string" };
-		if width == 3 {
-			self.fail(
-				open,
-				"this {kind} opens with `{delimiter}` and is never closed; it runs to the next `{delimiter}`, on this line or a later one".into(),
-			);
-		}
-		if self.text[open] == '`' {
-			self.fail(
-				open,
-				"this raw string opens with a backtick and is never closed; it runs to the next backtick, and one that holds a backtick opens and closes with three".into(),
-			);
-		}
+		let name = delimiter_name(quote, width);
+		let kind = if quote == '`' { "raw string" } else { "string" };
+		let rest = if width == 3 {
+			", on this line or a later one"
+		} else if quote == '`' {
+			"; one that holds a backtick opens and closes with three"
+		} else {
+			"; a `\"` inside it is written `\\\"`"
+		};
 		self.fail(
 			open,
-			"this string opens with `\"` and is never closed; it runs to the next `\"`, and a `\"` inside it is written `\\\"`",
+			"nothing closes this {kind}: it opens with {name} and runs until the same comes again{rest}".into(),
 		)
 	}
 
@@ -257,15 +256,15 @@ impl Lexer {
 		if width != 3 || from == open + width {
 			return TextBlock { from: open + width, end: close, margin: "" };
 		}
-		let delimiter = self.text.try_slice(open, open + width).or_panic();
 		let margin = close;
 		while margin > from && (self.text[margin - 1] == ' ' || self.text[margin - 1] == '\t') {
 			margin -= 1;
 		}
 		if self.text[margin - 1] != '\n' {
+			let name = delimiter_name(self.text[open], width);
 			self.fail(
 				close,
-				"a literal that starts on the line after its `{delimiter}` ends with a `{delimiter}` on a line of its own, and the tabs before that one come off every line; to end the text here, start it on the line of the opening `{delimiter}`".into(),
+				"a literal that starts on the line after {name} ends with {name} on a line of its own, and the tabs before them there come off every line; to end the text here, start it on the opening line".into(),
 			);
 		}
 		let end = if margin == from {
@@ -357,6 +356,14 @@ fn delimiter_width(text: str, open: usize, to: usize) -> usize {
 	}
 }
 
+/// How a message names the delimiter of `width` bytes of `quote`.
+fn delimiter_name(quote: u8, width: usize) -> str {
+	if quote == '`' {
+		return if width == 3 { "three backticks" } else { "a backtick" };
+	}
+	if width == 3 { "`\"\"\"`" } else { "`\"`" }
+}
+
 /// How many bytes of `text` at `at` end a line: `\n`, or `\r\n`.
 fn line_end_length(text: str, at: usize, to: usize) -> usize {
 	if at < to && text[at] == '\n' {
@@ -397,14 +404,20 @@ fn literal_end(text: str, open: usize, to: usize) -> Result<usize, usize> {
 }
 
 /// Where the `\}` is that closes the hole opened at `open`: braces are counted, and not
-/// those inside a literal the hole holds.
+/// those inside a literal the hole holds. A hole that is not closed runs into the quote
+/// that ends its own literal and reads it as the start of one, so a literal left open
+/// inside a hole is the hole left open.
 fn hole_end(text: str, open: usize, to: usize) -> Result<usize, usize> {
 	let depth: usize = 0;
 	let at = open;
 	while at < to {
 		let byte = text[at];
 		if byte == '"' || byte == '`' {
-			at = literal_end(text, at, to)?;
+			let end = literal_end(text, at, to);
+			if end is Err {
+				return Result::Err(open);
+			}
+			at = end as Ok;
 		} else if byte == '\'' {
 			at += if at + 1 < to && text[at + 1] == '\\' { 4 } else { 3 };
 		} else {

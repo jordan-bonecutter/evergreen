@@ -143,7 +143,7 @@ fn hole_end(file: u32, bytes: &[u8], open: usize) -> Res<usize> {
     while at < bytes.len() {
         let byte = bytes[at];
         if byte == b'"' || byte == b'`' {
-            at = literal_close(file, bytes, at)? + delimiter_width(bytes, at);
+            at = literal_close(file, bytes, at).map_err(|_| unclosed(file, bytes, open))? + delimiter_width(bytes, at);
         } else if byte == b'\'' {
             at += if bytes.get(at + 1) == Some(&b'\\') { 4 } else { 3 };
         } else {
