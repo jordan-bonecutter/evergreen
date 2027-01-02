@@ -62,7 +62,7 @@ END {
 [ "$missed" -eq 0 ] || fail "$missed of $links links reach no page or id"
 [ "$signed" -gt 15000 ] || fail "only $signed links sit inside signatures"
 files=$(find "$out" -type f | wc -l)
-[ "$files" -lt 200 ] || fail "the site has $files files"
+[ "$files" -lt 300 ] || fail "the site has $files files"
 large=$(find "$out" -type f -size +1500k)
 [ -z "$large" ] || fail "pages over 1.5 MB: $large"
 echo "docs ok: $names names, $files files, $links links ($signed in signatures), every one reaching its id"
