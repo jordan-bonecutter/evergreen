@@ -1,0 +1,78 @@
+use std::ml::onnx::model::Model;
+use std::time::instant::Instant;
+
+/// The model a reference run was made with, which is not in the repository: see `reference.sh`.
+type Net = Model(read_file("reference/dpdfnet4.onnx"));
+
+fn floats(path: str) -> Result<Vec<f32>, String> {
+	let bytes = std::fs::read_file(path).context("cannot read {path}")?;
+	let out = Vec<f32>::new();
+	for i in 0..bytes.len() / 4 {
+		out.push(f32::read_le(&bytes.as_str().data[4 * i..4 * i + 4]));
+	}
+	Result::Ok(out)
+}
+
+fn main() -> Result<(), String> {
+	let net = Net::new();
+	let spec = floats("tests/ml_files/reference/spec.f32")?;
+	let state = floats("tests/ml_files/reference/state0.f32")?;
+	let want = floats("tests/ml_files/reference/spec_e.f32")?;
+	let after = floats("tests/ml_files/reference/state_after_1_2_10_100_300.f32")?;
+	if state.len != 52592 || want.len != spec.len || after.len != 5 * 52592 {
+		return Result::Err("sizes");
+	}
+	for i in 0..52592 {
+		net.state_in.values[i] = state[i];
+	}
+	let frames = spec.len / 322;
+	let worst: f32 = 0.0;
+	let squares: f64 = 0.0;
+	let power: f64 = 0.0;
+	let longest: i64 = 0;
+	let total: i64 = 0;
+	for frame in 0..frames {
+		for i in 0..322 {
+			net.spec.values[i] = *spec.try_index(322 * frame + i).or_panic();
+		}
+		let start = Instant::now();
+		Net::run(&mut net);
+		let took = (Instant::now() - start).count;
+		total += took;
+		longest = longest.max(took);
+		for i in 0..322 {
+			let wanted = *want.try_index(322 * frame + i).or_panic();
+			let away = (net.spec_e.values[i] - wanted).abs();
+			worst = worst.max(away);
+			squares += away.into_f64() * away.into_f64();
+			power += wanted.into_f64() * wanted.into_f64();
+		}
+		net.state_in.copy_from(&net.state_out);
+		let check: usize = if frame == 0 {
+			1
+		} else if frame == 1 {
+			2
+		} else if frame == 9 {
+			3
+		} else if frame == 99 {
+			4
+		} else if frame == 299 {
+			5
+		} else {
+			0
+		};
+		if check != 0 {
+			let apart: f32 = 0.0;
+			for i in 0..52592 {
+				apart = apart.max(
+					(net.state_out.values[i]
+						- *after.try_index(52592 * (check - 1) + i).or_panic()).abs()
+				);
+			}
+			print("state after frame {frame + 1}: max abs error {apart}\n");
+		}
+	}
+	print("{frames} frames: max abs error {worst}, relative rms {(squares / power).sqrt()}\n");
+	print("mean {total / 300} ns, longest {longest} ns\n");
+	Result::Ok(())
+}
