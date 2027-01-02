@@ -7,6 +7,7 @@ const DATAGRAM = 2;
 const TRUNCATE = 0x20;
 const SOCKET_LEVEL = 1;
 const REUSE_ADDRESS = 2;
+const REUSE_PORT = 15;
 const NO_SIGNAL = 0x4000;
 const STOP_WRITING = 1;
 const SOCKET_ERROR = 4;
@@ -50,6 +51,32 @@ fn recvfrom(
 	ensures result <= count
 	by {trustme}
 	= register_op(system_call(292), operands: [R0, R1, R2, R3, R4, R5], result: R0);
+
+fn raw_receive(
+	socket: isize,
+	buffer: &mut array_head(u8 | shape(u8), n: ideal count),
+	count: usize,
+) -> isize
+	= register_op(
+		mov_ri(R3, 0) ++ mov_ri(R4, 0) ++ mov_ri(R5, 0) ++ system_call(292),
+		operands: [R0, R1, R2],
+		result: R0,
+		clobbers: [R3, R4, R5],
+	);
+
+/// recvfrom into room that need not hold bytes yet: the kernel writes the bytes below the count
+/// it returns, and each holds a `u8` after.
+fn receive_into_spare(
+	socket: isize,
+	buffer: &mut array_head(u8 | shape(u8), n: ideal count),
+	count: usize,
+) -> isize
+	ensures result <= count
+	ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
+	by {trustme}
+{
+	raw_receive(socket, buffer, count)
+}
 
 fn sendto_address(
 	socket: isize,
