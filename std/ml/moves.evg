@@ -21,15 +21,42 @@ ideal fn gathered(
 	where base + (d0 - 1) * s0 + (d1 - 1) * s1 + (d2 - 1) * s2 + (d3 - 1) * s3 < size
 {
 	fn(x: &const Tensor(size), y: &mut Tensor(d0 * d1 * d2 * d3)) {
+		gathered_runs(size, base, d0, s0, d1, s1, d2, s2, d3, s3)(
+			x.part(0, size),
+			y.part(0, d0 * d1 * d2 * d3),
+		);
+	}
+}
+
+/// `gathered` over the numbers themselves, which a loop reads fastest: the runs are held in
+/// registers, where a tensor's are found again through it at every step.
+ideal fn gathered_runs(
+	size: Integer,
+	base: Integer,
+	d0: Integer,
+	s0: Integer,
+	d1: Integer,
+	s1: Integer,
+	d2: Integer,
+	s2: Integer,
+	d3: Integer,
+	s3: Integer,
+) -> fn(&const array_head(f32, n: ideal size), &mut array_head(f32, n: ideal d0 * d1 * d2 * d3))
+	where d0 >= 1 && d1 >= 1 && d2 >= 1 && d3 >= 1
+	where s0 >= 0 && s1 >= 0 && s2 >= 0 && s3 >= 0 && base >= 0
+	where base + (d0 - 1) * s0 + (d1 - 1) * s1 + (d2 - 1) * s2 + (d3 - 1) * s3 < size
+{
+	fn(
+		x: &const array_head(f32, n: ideal size),
+		y: &mut array_head(f32, n: ideal d0 * d1 * d2 * d3),
+	) {
 		for i0 in 0..d0 {
 			for i1 in 0..d1 {
 				for i2 in 0..d2 {
+					let from = base + i0 * s0 + i1 * s1 + i2 * s2;
+					let to = ((i0 * d1 + i1) * d2 + i2) * d3;
 					for i3 in 0..d3 {
-						y.values[((i0 * d1 + i1) * d2 + i2) * d3 + i3] = x.values[base
-							+ i0 * s0
-							+ i1 * s1
-							+ i2 * s2
-							+ i3 * s3];
+						y[to + i3] = x[from + i3 * s3];
 					}
 				}
 			}
@@ -84,11 +111,30 @@ ideal fn filled(count: Integer) -> fn(Weights, &mut Tensor(count)) {
 }
 
 /// A kernel that copies a tensor of `count` numbers.
-ideal fn copied(count: Integer) -> fn(&const Tensor(count), &mut Tensor(count)) {
+ideal fn copied(count: Integer) -> fn(&const Tensor(count), &mut Tensor(count))
+	where count <= 1073741824
+{
 	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
-		for i in 0..count {
-			y.values[i] = x.values[i];
-		}
+		copy(x.part(0, count), y.part(0, count), count);
+	}
+}
+
+/// `y` becomes `x`, four numbers at a time.
+fn copy(
+	x: &const array_head(f32, n: ideal count),
+	y: &mut array_head(f32, n: ideal count),
+	count: usize,
+)
+	where count <= 1073741824
+{
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		f32x4::write_lanes(f32)(f32x4::read_lanes(f32)(&x[at..at + 4]), &mut y[at..at + 4]);
+		at += 4;
+	}
+	for i in at..count {
+		y[i] = x[i];
 	}
 }
 

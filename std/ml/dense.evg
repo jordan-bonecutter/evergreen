@@ -4,6 +4,93 @@ use std::ml::weights::Weights;
 /// machine of 32 bits.
 const WIDEST = 16384;
 
+/// The most numbers a tensor or a constant a kernel here walks has, which keeps every place it
+/// steps to inside a `usize` on a machine of 32 bits.
+const FARTHEST = 1073741824;
+
+/// `y`, a run of 32 numbers, has `count` runs of `x` added to it, each scaled by a weight: run
+/// `c` starts `start + c * step` into `x` and its weight is the one at `first + c * apart`. The
+/// sums stay in registers from the first run to the last, which is how a convolution adds its
+/// channels into a stretch of one output row.
+fn add_runs_32(
+	x: &const array_head(f32, n: ideal size),
+	size: usize,
+	start: usize,
+	step: usize,
+	weights: Weights,
+	first: usize,
+	apart: usize,
+	count: usize,
+	y: &mut array_head(f32, n: ideal 32),
+)
+	where size <= FARTHEST && step <= FARTHEST && apart <= FARTHEST && weights.len <= FARTHEST
+{
+	let a0 = f32x4::read_lanes(f32)(&y[0..4]);
+	let a1 = f32x4::read_lanes(f32)(&y[4..8]);
+	let a2 = f32x4::read_lanes(f32)(&y[8..12]);
+	let a3 = f32x4::read_lanes(f32)(&y[12..16]);
+	let a4 = f32x4::read_lanes(f32)(&y[16..20]);
+	let a5 = f32x4::read_lanes(f32)(&y[20..24]);
+	let a6 = f32x4::read_lanes(f32)(&y[24..28]);
+	let a7 = f32x4::read_lanes(f32)(&y[28..32]);
+	let at = start;
+	let weight = first;
+	let turn: usize = 0;
+	while turn < count && at <= size && size - at >= 32 && weight < weights.len / 4 {
+		let scale = f32x4::splat(weights.at(weight));
+		a0 = a0.mul_add(f32x4::read_lanes(f32)(&x[at + 0..at + 4]), scale);
+		a1 = a1.mul_add(f32x4::read_lanes(f32)(&x[at + 4..at + 8]), scale);
+		a2 = a2.mul_add(f32x4::read_lanes(f32)(&x[at + 8..at + 12]), scale);
+		a3 = a3.mul_add(f32x4::read_lanes(f32)(&x[at + 12..at + 16]), scale);
+		a4 = a4.mul_add(f32x4::read_lanes(f32)(&x[at + 16..at + 20]), scale);
+		a5 = a5.mul_add(f32x4::read_lanes(f32)(&x[at + 20..at + 24]), scale);
+		a6 = a6.mul_add(f32x4::read_lanes(f32)(&x[at + 24..at + 28]), scale);
+		a7 = a7.mul_add(f32x4::read_lanes(f32)(&x[at + 28..at + 32]), scale);
+		at += step;
+		weight += apart;
+		turn += 1;
+	}
+	f32x4::write_lanes(f32)(a0, &mut y[0..4]);
+	f32x4::write_lanes(f32)(a1, &mut y[4..8]);
+	f32x4::write_lanes(f32)(a2, &mut y[8..12]);
+	f32x4::write_lanes(f32)(a3, &mut y[12..16]);
+	f32x4::write_lanes(f32)(a4, &mut y[16..20]);
+	f32x4::write_lanes(f32)(a5, &mut y[20..24]);
+	f32x4::write_lanes(f32)(a6, &mut y[24..28]);
+	f32x4::write_lanes(f32)(a7, &mut y[28..32]);
+}
+
+/// `add_runs_32` for a run of 8 numbers.
+fn add_runs_8(
+	x: &const array_head(f32, n: ideal size),
+	size: usize,
+	start: usize,
+	step: usize,
+	weights: Weights,
+	first: usize,
+	apart: usize,
+	count: usize,
+	y: &mut array_head(f32, n: ideal 8),
+)
+	where size <= FARTHEST && step <= FARTHEST && apart <= FARTHEST && weights.len <= FARTHEST
+{
+	let a0 = f32x4::read_lanes(f32)(&y[0..4]);
+	let a1 = f32x4::read_lanes(f32)(&y[4..8]);
+	let at = start;
+	let weight = first;
+	let turn: usize = 0;
+	while turn < count && at <= size && size - at >= 8 && weight < weights.len / 4 {
+		let scale = f32x4::splat(weights.at(weight));
+		a0 = a0.mul_add(f32x4::read_lanes(f32)(&x[at + 0..at + 4]), scale);
+		a1 = a1.mul_add(f32x4::read_lanes(f32)(&x[at + 4..at + 8]), scale);
+		at += step;
+		weight += apart;
+		turn += 1;
+	}
+	f32x4::write_lanes(f32)(a0, &mut y[0..4]);
+	f32x4::write_lanes(f32)(a1, &mut y[4..8]);
+}
+
 /// `start` and the products of `row`'s numbers with `x`'s, added up: four at a time, then the
 /// last few one by one.
 fn dot(

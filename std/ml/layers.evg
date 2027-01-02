@@ -1,4 +1,9 @@
-use std::ml::{dense::{InputRows, OutputRows, WIDEST}, gru::Gru, tensor::Tensor, weights::Weights};
+use std::ml::{
+	dense::{InputRows, OutputRows, WIDEST, add_runs_32, add_runs_8},
+	gru::Gru,
+	tensor::Tensor,
+	weights::Weights,
+};
 
 /// A kernel for ONNX's `MatMul` by a constant: `stack` matrices of `inputs` rows of `outputs`,
 /// and a tensor of `outer` times `stack` blocks of `rows` rows of `inputs` numbers, each block
@@ -203,12 +208,29 @@ ideal fn normalized(rows: Integer, width: Integer) -> fn(
 	}
 }
 
-/// A kernel for ONNX's `Conv` over one picture of `channels` planes of `height` by `width`:
-/// `maps` kernels of `tall` by `wide` in `groups` groups, stepped by `down` and `along`, their
-/// taps `apart_down` and `apart_along` apart, over a picture padded by `above` rows and `before`
-/// columns of zeros (those past the far edges are as many as the output's size asks). The output
-/// has `maps` planes of `out_height` by `out_width`.
-ideal fn convolved(
+/// A kernel that starts a convolution: each of `maps` planes of `plane` numbers filled with its
+/// map's bias.
+ideal fn biased(maps: Integer, plane: Integer) -> fn(Weights, &mut Tensor(maps * plane)) {
+	fn(bias: Weights, y: &mut Tensor(maps * plane)) where bias.len == 4 * maps {
+		for map in 0..maps {
+			let start = bias.at(map);
+			for i in 0..plane {
+				y.values[map * plane + i] = start;
+			}
+		}
+	}
+}
+
+/// A kernel for one tap of ONNX's `Conv` over one picture of `channels` planes of `height` by
+/// `width`: the tap at row `tap` and column `across` of `maps` kernels of `tall` by `wide` in
+/// `groups` groups, added into an output of `maps` planes of `out_height` by `out_width` that
+/// holds the bias and the taps before. Output row `r` reads input row `r * down + add_down -
+/// take_down` and output column `c` input column `c * along + add_along - take_along`; the rows
+/// `first_row` up to `last_row` and the columns `first_column` up to `last_column` are those
+/// that read inside the picture, so its zero padding is never read. A whole convolution is
+/// `biased` and then this once for each tap, each call made for its own place, so the loop over
+/// a row is one run with no test in it, four numbers at a time.
+ideal fn tapped(
 	channels: Integer,
 	height: Integer,
 	width: Integer,
@@ -216,60 +238,92 @@ ideal fn convolved(
 	groups: Integer,
 	tall: Integer,
 	wide: Integer,
+	tap: Integer,
+	across: Integer,
 	down: Integer,
+	add_down: Integer,
+	take_down: Integer,
+	first_row: Integer,
+	last_row: Integer,
 	along: Integer,
-	apart_down: Integer,
-	apart_along: Integer,
-	above: Integer,
-	before: Integer,
+	add_along: Integer,
+	take_along: Integer,
+	first_column: Integer,
+	last_column: Integer,
 	out_height: Integer,
 	out_width: Integer,
 ) -> fn(
 	&const Tensor(channels * height * width),
 	Weights,
-	Weights,
 	&mut Tensor(maps * out_height * out_width),
 )
 	where groups >= 1 && channels % groups == 0 && maps % groups == 0
+	where tap < tall && across < wide && down >= 1 && along >= 1
+	where first_row < last_row && last_row <= out_height
+	where first_column < last_column && last_column <= out_width
+	where first_row * down + add_down >= take_down
+	where (last_row - 1) * down + add_down - take_down < height
+	where first_column * along + add_along >= take_along
+	where (last_column - 1) * along + add_along - take_along < width
 	where channels * height * width <= 16777216 && maps * out_height * out_width <= 16777216
-	where (out_height - 1) * down + (tall - 1) * apart_down <= 16777216
-	where (out_width - 1) * along + (wide - 1) * apart_along <= 16777216
+	where maps * (channels / groups) * tall * wide <= 16777216
 {
 	fn(
 		x: &const Tensor(channels * height * width),
 		weights: Weights,
-		bias: Weights,
 		y: &mut Tensor(maps * out_height * out_width),
 	)
-		where weights.len == 4 * maps * (channels / groups) * tall * wide && bias.len == 4 * maps
+		where weights.len == 4 * maps * (channels / groups) * tall * wide
 	{
 		let deep: usize = channels / groups;
 		let each: usize = maps / groups;
+		let run: usize = last_column - first_column;
 		for map in 0..maps {
-			let first = map / each * deep;
-			for row in 0..out_height {
-				for column in 0..out_width {
-					y.values[(map * out_height + row) * out_width + column] = bias.at(map);
-				}
-				for channel in 0..deep {
-					for tap in 0..tall {
-						let from = row * down + tap * apart_down;
-						if from >= above && from - above < height && first + channel < channels {
-							for across in 0..wide {
-								let weight = weights.at(
-									((map * deep + channel) * tall + tap) * wide + across
-								);
-								for column in 0..out_width {
-									let place = column * along + across * apart_along;
-									if place >= before && place - before < width {
-										y.values[(map * out_height + row) * out_width
-											+ column] += weight
-											* x.values[((first + channel) * height + (from - above))
-												* width
-												+ (place - before)];
-									}
-								}
-							}
+			let first: usize = if groups == 1 { 0 } else { map / each * deep };
+			if first + deep <= channels {
+				for row in first_row..last_row {
+					let target = (map * out_height + row) * out_width + first_column;
+					let source = (first * height + (row * down + add_down - take_down)) * width
+						+ (first_column * along + add_along - take_along);
+					let weight = map * deep * tall * wide + tap * wide + across;
+					let done: usize = 0;
+					if along == 1 {
+						fact wide_inside = done <= run;
+						while done + 32 <= run {
+							add_runs_32(
+								x.part(0, channels * height * width),
+								channels * height * width,
+								source + done,
+								height * width,
+								weights,
+								weight,
+								tall * wide,
+								deep,
+								y.part(target + done, target + done + 32),
+							);
+							done += 32;
+						}
+						fact inside = done <= run;
+						while done + 8 <= run {
+							add_runs_8(
+								x.part(0, channels * height * width),
+								channels * height * width,
+								source + done,
+								height * width,
+								weights,
+								weight,
+								tall * wide,
+								deep,
+								y.part(target + done, target + done + 8),
+							);
+							done += 8;
+						}
+					}
+					for channel in 0..deep {
+						let scale = weights.at(weight + channel * (tall * wide));
+						for i in done..run {
+							y.values[target + i] += scale
+								* x.values[source + channel * (height * width) + i * along];
 						}
 					}
 				}

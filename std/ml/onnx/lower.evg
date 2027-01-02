@@ -3,7 +3,7 @@ use std::ml::{
 	each::{
 		difference, joined, mapped, mapped_singly, product, quotient, raised, rectified, root, sum,
 	},
-	layers::{affine, convolved, multiplied, normalized, recurrent},
+	layers::{affine, biased, multiplied, normalized, recurrent, tapped},
 	math::{ln, sigmoid, tanh},
 	moves::{laid, summed},
 	onnx::{
@@ -687,32 +687,63 @@ ideal fn conv(plan: Plan, node: Node) -> Plan {
 	};
 	let from = plan.tensor(a, node.kind);
 	let made = given(from, node.outputs[0], [1, maps, out_height, out_width], false);
-	made.call(
+	let target = made.field;
+	let weights = weights_of(kernels, node.kind);
+	made = made.call(
 		false,
-		convolved(
-			a.shape[1],
-			a.shape[2],
-			a.shape[3],
-			maps,
-			groups,
-			tall,
-			wide,
-			steps[0],
-			steps[1],
-			apart[0],
-			apart[1],
-			pads[0],
-			pads[1],
-			out_height,
-			out_width,
-		),
-		[
-			Value::lent(0, from.field),
-			Value::text(weights_of(kernels, node.kind)),
-			Value::text(bias),
-			Value::lent_mut(0, made.field),
-		],
-	)
+		biased(maps, out_height * out_width),
+		[Value::text(bias), Value::lent_mut(0, target)],
+	);
+	for tap in 0..tall {
+		let rows = reach(tap * apart[0], pads[0], steps[0], a.shape[2], out_height);
+		for across in 0..wide {
+			let columns = reach(across * apart[1], pads[1], steps[1], a.shape[3], out_width);
+			if rows[2] < rows[3] && columns[2] < columns[3] {
+				made = made.call(
+					false,
+					tapped(
+						a.shape[1],
+						a.shape[2],
+						a.shape[3],
+						maps,
+						groups,
+						tall,
+						wide,
+						tap,
+						across,
+						steps[0],
+						rows[0],
+						rows[1],
+						rows[2],
+						rows[3],
+						steps[1],
+						columns[0],
+						columns[1],
+						columns[2],
+						columns[3],
+						out_height,
+						out_width,
+					),
+					[Value::lent(0, from.field), Value::text(weights), Value::lent_mut(0, target)],
+				);
+			}
+		}
+	}
+	made
+}
+
+/// Where one tap of a convolution reads along one axis: output place `p` reads input place
+/// `p * step + shift - pad`. Gives what is added and what is taken away to get there, neither
+/// below zero, then the first output place that reads inside an input of `size` and the place
+/// after the last, out of `count`.
+ideal fn reach(shift: Integer, pad: Integer, step: Integer, size: Integer, count: Integer) -> list(
+	Integer
+) {
+	let add = if shift >= pad { shift - pad } else { 0 };
+	let take = if shift >= pad { 0 } else { pad - shift };
+	let first = (take - add + step - 1) / step;
+	let last = if size + take <= add { 0 } else { (size - 1 + take - add) / step + 1 };
+	[add, take, if add >= take { 0 } else { first }, if last > count { count } else { last }]
 }
 
 /// The plan after `node`: its outputs known and the steps that compute them added.

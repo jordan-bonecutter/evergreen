@@ -6,15 +6,27 @@ ideal fn mapped(count: Integer, change: fn(f32x4) -> f32x4) -> fn(
 	&mut Tensor(count),
 ) {
 	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
-		let from: usize = 0;
-		while from < count {
-			four_into(
-				change(four_from(x.part(0, count), count, from)),
-				y.part(0, count),
-				count,
-				from,
+		changed(count, change)(x.part(0, count), y.part(0, count));
+	}
+}
+
+/// `mapped` over the numbers themselves, which a loop reads fastest.
+ideal fn changed(count: Integer, change: fn(f32x4) -> f32x4) -> fn(
+	&const array_head(f32, n: ideal count),
+	&mut array_head(f32, n: ideal count),
+) {
+	fn(x: &const array_head(f32, n: ideal count), y: &mut array_head(f32, n: ideal count)) {
+		let at: usize = 0;
+		fact inside = at <= count;
+		while at + 4 <= count {
+			f32x4::write_lanes(f32)(
+				change(f32x4::read_lanes(f32)(&x[at..at + 4])),
+				&mut y[at..at + 4],
 			);
-			from += 4;
+			at += 4;
+		}
+		if at < count {
+			four_into(change(four_from(&x[0..count], count, at)), &mut y[0..count], count, at);
 		}
 	}
 }
@@ -39,18 +51,40 @@ ideal fn joined(count: Integer, join: fn(f32x4, f32x4) -> f32x4) -> fn(
 	&mut Tensor(count),
 ) {
 	fn(a: &const Tensor(count), b: &const Tensor(count), y: &mut Tensor(count)) {
-		let from: usize = 0;
-		while from < count {
-			four_into(
+		zipped(count, join)(a.part(0, count), b.part(0, count), y.part(0, count));
+	}
+}
+
+/// `joined` over the numbers themselves, which a loop reads fastest.
+ideal fn zipped(count: Integer, join: fn(f32x4, f32x4) -> f32x4) -> fn(
+	&const array_head(f32, n: ideal count),
+	&const array_head(f32, n: ideal count),
+	&mut array_head(f32, n: ideal count),
+) {
+	fn(
+		a: &const array_head(f32, n: ideal count),
+		b: &const array_head(f32, n: ideal count),
+		y: &mut array_head(f32, n: ideal count),
+	) {
+		let at: usize = 0;
+		fact inside = at <= count;
+		while at + 4 <= count {
+			f32x4::write_lanes(f32)(
 				join(
-					four_from(a.part(0, count), count, from),
-					four_from(b.part(0, count), count, from),
+					f32x4::read_lanes(f32)(&a[at..at + 4]),
+					f32x4::read_lanes(f32)(&b[at..at + 4]),
 				),
-				y.part(0, count),
-				count,
-				from,
+				&mut y[at..at + 4],
 			);
-			from += 4;
+			at += 4;
+		}
+		if at < count {
+			four_into(
+				join(four_from(&a[0..count], count, at), four_from(&b[0..count], count, at)),
+				&mut y[0..count],
+				count,
+				at,
+			);
 		}
 	}
 }
