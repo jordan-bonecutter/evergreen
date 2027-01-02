@@ -1,7 +1,14 @@
 use core::bytes::*;
 
+/// What a shared object is made from. `word` is 8 for ELF64, whose relocations carry their
+/// addends, and 4 for ELF32, whose addends lie where the relocation points. `sizes` has one
+/// number for each export: 0 for a function, and for a datum the bytes of room it is given,
+/// zeroed, past the code. `loaded` is empty, or holds where in the code the function the
+/// loader runs once (`DT_INIT`) starts.
 type Object = struct {
 	machine: Integer;
+	word: Integer;
+	flags: Integer;
 	page: Integer;
 	bound: Integer;
 	name: list(Byte);
@@ -10,17 +17,47 @@ type Object = struct {
 	weak: list(list(Byte));
 	exports: list(list(Byte));
 	addresses: list(Integer);
+	sizes: list(Integer);
+	loaded: list(Integer);
 	storage: Integer;
 };
 
-const SEGMENTS: Integer = 5;
-const SECTIONS: Integer = 9;
-const SYMBOLS_AT: Integer = 64 + 56 * SEGMENTS;
-const SYMBOL: Integer = 24;
-const RELOCATION: Integer = 24;
-const DYNAMIC_ENTRY_SIZE: Integer = 16;
-const SECTION: Integer = 64;
-const FIXED_ENTRIES: Integer = 12;
+const SEGMENTS: Integer = 6;
+const SECTIONS: Integer = 10;
+const FIXED_ENTRIES: Integer = 13;
+const DATUM_ALIGNMENT: Integer = 16;
+
+ideal fn wide(object: Object) -> Boolean {
+	object.word == 8
+}
+
+ideal fn file_header_size(object: Object) -> Integer {
+	if wide(object) { 64 } else { 52 }
+}
+
+ideal fn segment_size(object: Object) -> Integer {
+	if wide(object) { 56 } else { 32 }
+}
+
+ideal fn symbols_at(object: Object) -> Integer {
+	file_header_size(object) + segment_size(object) * SEGMENTS
+}
+
+ideal fn symbol_size(object: Object) -> Integer {
+	if wide(object) { 24 } else { 16 }
+}
+
+ideal fn relocation_size(object: Object) -> Integer {
+	if wide(object) { 24 } else { 8 }
+}
+
+ideal fn dynamic_entry_size(object: Object) -> Integer {
+	2 * object.word
+}
+
+ideal fn section_size(object: Object) -> Integer {
+	if wide(object) { 64 } else { 40 }
+}
 
 const LOADED: Integer = 1;
 const HEADERS: Integer = 6;
@@ -31,12 +68,22 @@ const READ_WRITE: Integer = 6;
 const READ_EXECUTE: Integer = 5;
 
 const GLOBAL_FUNCTION: Integer = 0x12;
+const GLOBAL_DATUM: Integer = 0x11;
 const WEAK_FUNCTION: Integer = 0x22;
 const TEXT_SECTION: Integer = 7;
+const DATA_SECTION: Integer = 8;
 
-ideal fn exporting(object: Object, exports: list(list(Byte)), addresses: list(Integer)) -> Object {
+ideal fn exporting(
+	object: Object,
+	exports: list(list(Byte)),
+	addresses: list(Integer),
+	sizes: list(Integer),
+	loaded: list(Integer),
+) -> Object {
 	Object {
 		machine: object.machine,
+		word: object.word,
+		flags: object.flags,
 		page: object.page,
 		bound: object.bound,
 		name: object.name,
@@ -45,6 +92,8 @@ ideal fn exporting(object: Object, exports: list(list(Byte)), addresses: list(In
 		weak: object.weak,
 		exports: exports,
 		addresses: addresses,
+		sizes: sizes,
+		loaded: loaded,
 		storage: object.storage,
 	}
 }
@@ -53,16 +102,36 @@ ideal fn ended(text: list(Byte)) -> list(Byte) {
 	text ++ zeros(1)
 }
 
-ideal fn section_names() -> list(Byte) {
-	zeros(1)
-		++ ended(".dynsym")
-		++ ended(".dynstr")
-		++ ended(".hash")
-		++ ended(".rela.dyn")
-		++ ended(".dynamic")
-		++ ended(".got")
-		++ ended(".text")
-		++ ended(".shstrtab")
+ideal fn section_titles(object: Object) -> list(list(Byte)) {
+	[
+		".dynsym",
+		".dynstr",
+		".hash",
+		if wide(object) { ".rela.dyn" } else { ".rel.dyn" },
+		".dynamic",
+		".got",
+		".text",
+		".bss",
+		".shstrtab",
+	]
+}
+
+ideal fn section_names(object: Object) -> list(Byte) {
+	let titles = section_titles(object);
+	let bytes = zeros(1);
+	for i in 0..titles.len() {
+		bytes = bytes ++ ended(titles[i]);
+	}
+	bytes
+}
+
+ideal fn section_name_at(object: Object, index: Integer) -> Integer {
+	let titles = section_titles(object);
+	let at = 1;
+	for i in 0..index {
+		at = at + titles[i].len() + 1;
+	}
+	at
 }
 
 ideal fn round_up(value: Integer, to: Integer) -> Integer {
@@ -100,11 +169,11 @@ ideal fn buckets(object: Object) -> Integer {
 }
 
 ideal fn relocations_at(object: Object) -> Integer {
-	SYMBOLS_AT + SYMBOL * symbol_count(object)
+	symbols_at(object) + symbol_size(object) * symbol_count(object)
 }
 
 ideal fn storage_at(object: Object) -> Integer {
-	relocations_at(object) + RELOCATION * object.imports.len()
+	round_up(relocations_at(object) + relocation_size(object) * object.imports.len(), 8)
 }
 
 ideal fn table_at(object: Object) -> Integer {
@@ -112,7 +181,7 @@ ideal fn table_at(object: Object) -> Integer {
 }
 
 ideal fn hash_at(object: Object) -> Integer {
-	table_at(object) + 8 * object.imports.len()
+	round_up(table_at(object) + object.word * object.imports.len(), 8)
 }
 
 ideal fn hash_size(object: Object) -> Integer {
@@ -124,7 +193,7 @@ ideal fn dynamic_at(object: Object) -> Integer {
 }
 
 ideal fn dynamic_size(object: Object) -> Integer {
-	DYNAMIC_ENTRY_SIZE * (object.needed.len() + FIXED_ENTRIES)
+	dynamic_entry_size(object) * (object.needed.len() + FIXED_ENTRIES)
 }
 
 ideal fn sections_at(object: Object) -> Integer {
@@ -132,11 +201,11 @@ ideal fn sections_at(object: Object) -> Integer {
 }
 
 ideal fn section_names_at(object: Object) -> Integer {
-	sections_at(object) + SECTION * SECTIONS
+	sections_at(object) + section_size(object) * SECTIONS
 }
 
 ideal fn strings_at(object: Object) -> Integer {
-	section_names_at(object) + section_names().len()
+	section_names_at(object) + section_names(object).len()
 }
 
 ideal fn code_offset(object: Object) -> Integer {
@@ -147,10 +216,29 @@ ideal fn code_address(object: Object) -> Integer {
 	code_offset(object) + object.page
 }
 
+/// Where the data the object exports begin: the first page past the code, which the loader
+/// gives zeroed.
+ideal fn data_address(object: Object, code_size: Integer) -> Integer {
+	round_up(code_address(object) + code_size, object.page)
+}
+
+/// How far into the exported data the datum of export `index` lies.
+ideal fn datum_at(sizes: list(Integer), index: Integer) -> Integer {
+	let at = 0;
+	for i in 0..index {
+		at = at + round_up(sizes[i], DATUM_ALIGNMENT);
+	}
+	at
+}
+
+ideal fn data_size(object: Object) -> Integer {
+	datum_at(object.sizes, object.sizes.len())
+}
+
 ideal fn import_at(object: Object, name: list(Byte)) -> Integer {
 	for i in 0..object.imports.len() {
 		if object.imports[i] == name {
-			return table_at(object) + 8 * i;
+			return table_at(object) + object.word * i;
 		}
 	}
 	fail("this platform imports no `", name, "`")
@@ -215,23 +303,72 @@ ideal fn symbol(
 		++ little_endian(size, 8)
 }
 
-ideal fn symbols(object: Object) -> list(Byte) {
-	let bytes = zeros(SYMBOL);
+/// An ELF32 symbol, whose fields come in another order than ELF64's.
+ideal fn symbol32(
+	name: Integer,
+	binding: Integer,
+	section: Integer,
+	address: Integer,
+	size: Integer,
+) -> list(Byte) {
+	little_endian(name, 4)
+		++ little_endian(address, 4)
+		++ little_endian(size, 4)
+		++ [Byte::from(binding), 0]
+		++ little_endian(section, 2)
+}
+
+ideal fn symbol_of(
+	object: Object,
+	name: Integer,
+	binding: Integer,
+	section: Integer,
+	address: Integer,
+	size: Integer,
+) -> list(Byte) {
+	if wide(object) {
+		symbol(name, binding, section, address, size)
+	} else {
+		symbol32(name, binding, section, address, size)
+	}
+}
+
+ideal fn symbols(object: Object, code_size: Integer) -> list(Byte) {
+	let bytes = zeros(symbol_size(object));
 	let named = 1 + object.needed.len();
 	for i in 0..object.imports.len() {
 		bytes = bytes
-			++ symbol(string_at(object, named + i), binding(object, object.imports[i]), 0, 0, 0);
+			++ symbol_of(
+				object,
+				string_at(object, named + i),
+				binding(object, object.imports[i]),
+				0,
+				0,
+				0,
+			);
 	}
 	named = named + object.imports.len();
 	for i in 0..object.exports.len() {
 		bytes = bytes
-			++ symbol(
-				string_at(object, named + i),
-				GLOBAL_FUNCTION,
-				TEXT_SECTION,
-				code_address(object) + object.addresses[i],
-				0,
-			);
+			++ (if object.sizes[i] == 0 {
+				symbol_of(
+					object,
+					string_at(object, named + i),
+					GLOBAL_FUNCTION,
+					TEXT_SECTION,
+					code_address(object) + object.addresses[i],
+					0,
+				)
+			} else {
+				symbol_of(
+					object,
+					string_at(object, named + i),
+					GLOBAL_DATUM,
+					DATA_SECTION,
+					data_address(object, code_size) + datum_at(object.sizes, i),
+					object.sizes[i],
+				)
+			});
 	}
 	bytes
 }
@@ -239,10 +376,13 @@ ideal fn symbols(object: Object) -> list(Byte) {
 ideal fn relocations(object: Object) -> list(Byte) {
 	let bytes: list(Byte) = [];
 	for i in 0..object.imports.len() {
+		let at = table_at(object) + object.word * i;
 		bytes = bytes
-			++ little_endian(table_at(object) + 8 * i, 8)
-			++ little_endian(((1 + i) << 32) | object.bound, 8)
-			++ zeros(8);
+			++ (if wide(object) {
+				little_endian(at, 8) ++ little_endian(((1 + i) << 32) | object.bound, 8) ++ zeros(8)
+			} else {
+				little_endian(at, 4) ++ little_endian(((1 + i) << 8) | object.bound, 4)
+			});
 	}
 	bytes
 }
@@ -251,24 +391,34 @@ ideal fn entry(tag: Integer, value: Integer) -> list(Byte) {
 	little_endian(tag, 8) ++ little_endian(value, 8)
 }
 
+ideal fn entry_of(object: Object, tag: Integer, value: Integer) -> list(Byte) {
+	little_endian(tag, object.word) ++ little_endian(value, object.word)
+}
+
 ideal fn dynamic(object: Object) -> list(Byte) {
 	let bytes: list(Byte) = [];
 	for i in 0..object.needed.len() {
-		bytes = bytes ++ entry(1, string_at(object, 1 + i));
+		bytes = bytes ++ entry_of(object, 1, string_at(object, 1 + i));
 	}
+	let relocated = if wide(object) { 7 } else { 17 };
 	bytes
-		++ entry(14, string_at(object, 0))
-		++ entry(4, hash_at(object))
-		++ entry(5, strings_at(object))
-		++ entry(6, SYMBOLS_AT)
-		++ entry(10, strings(object).len())
-		++ entry(11, SYMBOL)
-		++ entry(7, relocations_at(object))
-		++ entry(8, RELOCATION * object.imports.len())
-		++ entry(9, RELOCATION)
-		++ entry(30, 8)
-		++ entry(0x6FFFFFFB, 1)
-		++ entry(0, 0)
+		++ entry_of(object, 14, string_at(object, 0))
+		++ entry_of(object, 4, hash_at(object))
+		++ entry_of(object, 5, strings_at(object))
+		++ entry_of(object, 6, symbols_at(object))
+		++ entry_of(object, 10, strings(object).len())
+		++ entry_of(object, 11, symbol_size(object))
+		++ entry_of(object, relocated, relocations_at(object))
+		++ entry_of(object, relocated + 1, relocation_size(object) * object.imports.len())
+		++ entry_of(object, relocated + 2, relocation_size(object))
+		++ entry_of(object, 30, 8)
+		++ entry_of(object, 0x6FFFFFFB, 1)
+		++ (if object.loaded.len() == 0 {
+			entry_of(object, 0, 0)
+		} else {
+			entry_of(object, 12, code_address(object) + object.loaded[0])
+		})
+		++ entry_of(object, 0, 0)
 }
 
 ideal fn segment(
@@ -313,7 +463,77 @@ ideal fn section(
 		++ little_endian(each, 8)
 }
 
+ideal fn segment_of(
+	object: Object,
+	kind: Integer,
+	access: Integer,
+	offset: Integer,
+	address: Integer,
+	in_file: Integer,
+	size: Integer,
+	alignment: Integer,
+) -> list(Byte) {
+	if wide(object) {
+		return little_endian(kind, 4)
+			++ little_endian(access, 4)
+			++ little_endian(offset, 8)
+			++ little_endian(address, 8)
+			++ little_endian(address, 8)
+			++ little_endian(in_file, 8)
+			++ little_endian(size, 8)
+			++ little_endian(alignment, 8);
+	}
+	little_endian(kind, 4)
+		++ little_endian(offset, 4)
+		++ little_endian(address, 4)
+		++ little_endian(address, 4)
+		++ little_endian(in_file, 4)
+		++ little_endian(size, 4)
+		++ little_endian(access, 4)
+		++ little_endian(alignment, 4)
+}
+
+ideal fn section_of(
+	object: Object,
+	name: Integer,
+	kind: Integer,
+	flags: Integer,
+	address: Integer,
+	offset: Integer,
+	size: Integer,
+	link: Integer,
+	info: Integer,
+	alignment: Integer,
+	each: Integer,
+) -> list(Byte) {
+	if wide(object) {
+		return section(
+			section_name_at(object, name),
+			kind,
+			flags,
+			address,
+			offset,
+			size,
+			link,
+			info,
+			alignment,
+			each,
+		);
+	}
+	little_endian(section_name_at(object, name), 4)
+		++ little_endian(kind, 4)
+		++ little_endian(flags, 4)
+		++ little_endian(address, 4)
+		++ little_endian(offset, 4)
+		++ little_endian(size, 4)
+		++ little_endian(link, 4)
+		++ little_endian(info, 4)
+		++ little_endian(alignment, 4)
+		++ little_endian(each, 4)
+}
+
 ideal fn mapped(
+	object: Object,
 	name: Integer,
 	kind: Integer,
 	flags: Integer,
@@ -323,15 +543,28 @@ ideal fn mapped(
 	info: Integer,
 	each: Integer,
 ) -> list(Byte) {
-	section(name, kind, flags, at, at, size, link, info, 8, each)
+	section_of(object, name, kind, flags, at, at, size, link, info, object.word, each)
 }
 
 ideal fn sections(object: Object, code_size: Integer) -> list(Byte) {
 	let imports = object.imports.len();
-	zeros(SECTION)
-		++ mapped(1, 11, 2, SYMBOLS_AT, SYMBOL * symbol_count(object), 2, 1, SYMBOL)
-		++ section(
-			9,
+	let relocation = relocation_size(object);
+	let data = data_address(object, code_size);
+	zeros(section_size(object))
+		++ mapped(
+			object,
+			0,
+			11,
+			2,
+			symbols_at(object),
+			symbol_size(object) * symbol_count(object),
+			2,
+			1,
+			symbol_size(object),
+		)
+		++ section_of(
+			object,
+			1,
 			3,
 			2,
 			strings_at(object),
@@ -342,57 +575,153 @@ ideal fn sections(object: Object, code_size: Integer) -> list(Byte) {
 			1,
 			0,
 		)
-		++ mapped(17, 5, 2, hash_at(object), hash_size(object), 1, 0, 4)
-		++ mapped(23, 4, 2, relocations_at(object), RELOCATION * imports, 1, 0, RELOCATION)
-		++ mapped(33, 6, 3, dynamic_at(object), dynamic_size(object), 2, 0, DYNAMIC_ENTRY_SIZE)
-		++ mapped(42, 1, 3, table_at(object), 8 * imports, 0, 0, 8)
-		++ section(47, 1, 6, code_address(object), code_offset(object), code_size, 0, 0, 16, 0)
-		++ section(53, 3, 0, 0, section_names_at(object), section_names().len(), 0, 0, 1, 0)
+		++ mapped(object, 2, 5, 2, hash_at(object), hash_size(object), 1, 0, 4)
+		++ mapped(
+			object,
+			3,
+			if wide(object) { 4 } else { 9 },
+			2,
+			relocations_at(object),
+			relocation * imports,
+			1,
+			0,
+			relocation,
+		)
+		++ mapped(
+			object,
+			4,
+			6,
+			3,
+			dynamic_at(object),
+			dynamic_size(object),
+			2,
+			0,
+			dynamic_entry_size(object),
+		)
+		++ mapped(object, 5, 1, 3, table_at(object), object.word * imports, 0, 0, object.word)
+		++ section_of(
+			object,
+			6,
+			1,
+			6,
+			code_address(object),
+			code_offset(object),
+			code_size,
+			0,
+			0,
+			16,
+			0,
+		)
+		++ section_of(
+			object,
+			7,
+			8,
+			3,
+			data,
+			data - object.page,
+			data_size(object),
+			0,
+			0,
+			DATUM_ALIGNMENT,
+			0,
+		)
+		++ section_of(
+			object,
+			8,
+			3,
+			0,
+			0,
+			section_names_at(object),
+			section_names(object).len(),
+			0,
+			0,
+			1,
+			0,
+		)
 }
 
 ideal fn padded(bytes: list(Byte), to: Integer) -> list(Byte) {
 	bytes ++ zeros(to - bytes.len())
 }
 
-ideal fn image(object: Object, code_size: Integer) -> list(Byte) {
-	let offset = code_offset(object);
-	let identity = [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ++ zeros(8);
-	let header = little_endian(3, 2)
+ideal fn file_header(object: Object) -> list(Byte) {
+	let identity = [0x7F, 0x45, 0x4C, 0x46, if wide(object) { 2 } else { 1 }, 1, 1, 0] ++ zeros(8);
+	identity
+		++ little_endian(3, 2)
 		++ little_endian(object.machine, 2)
 		++ little_endian(1, 4)
-		++ little_endian(0, 8)
-		++ little_endian(64, 8)
-		++ little_endian(sections_at(object), 8)
-		++ little_endian(0, 4)
-		++ little_endian(64, 2)
-		++ little_endian(56, 2)
+		++ little_endian(0, object.word)
+		++ little_endian(file_header_size(object), object.word)
+		++ little_endian(sections_at(object), object.word)
+		++ little_endian(object.flags, 4)
+		++ little_endian(file_header_size(object), 2)
+		++ little_endian(segment_size(object), 2)
 		++ little_endian(SEGMENTS, 2)
-		++ little_endian(SECTION, 2)
+		++ little_endian(section_size(object), 2)
 		++ little_endian(SECTIONS, 2)
-		++ little_endian(SECTIONS - 1, 2);
-	let segments = segment(HEADERS, READ, 64, 64, 56 * SEGMENTS, 8)
-		++ segment(LOADED, READ_WRITE, 0, 0, offset, object.page)
-		++ segment(LOADED, READ_EXECUTE, offset, code_address(object), code_size, object.page)
-		++ segment(
+		++ little_endian(SECTIONS - 1, 2)
+}
+
+ideal fn image(object: Object, code_size: Integer) -> list(Byte) {
+	let offset = code_offset(object);
+	let data = data_address(object, code_size);
+	let headers_at = file_header_size(object);
+	let segments = segment_of(
+		object,
+		HEADERS,
+		READ,
+		headers_at,
+		headers_at,
+		segment_size(object) * SEGMENTS,
+		segment_size(object) * SEGMENTS,
+		object.word,
+	)
+		++ segment_of(object, LOADED, READ_WRITE, 0, 0, offset, offset, object.page)
+		++ segment_of(
+			object,
+			LOADED,
+			READ_EXECUTE,
+			offset,
+			code_address(object),
+			code_size,
+			code_size,
+			object.page,
+		)
+		++ (if data_size(object) == 0 {
+			zeros(segment_size(object))
+		} else {
+			segment_of(
+				object,
+				LOADED,
+				READ_WRITE,
+				data - object.page,
+				data,
+				0,
+				data_size(object),
+				object.page,
+			)
+		})
+		++ segment_of(
+			object,
 			DYNAMIC,
 			READ_WRITE,
 			dynamic_at(object),
 			dynamic_at(object),
 			dynamic_size(object),
-			8,
+			dynamic_size(object),
+			object.word,
 		)
-		++ segment(GNU_STACK, READ_WRITE, 0, 0, 0, 16);
-	let tables = identity
-		++ header
+		++ segment_of(object, GNU_STACK, READ_WRITE, 0, 0, 0, 0, 16);
+	let tables = file_header(object)
 		++ segments
-		++ symbols(object)
+		++ symbols(object, code_size)
 		++ relocations(object)
-		++ zeros(hash_at(object) - storage_at(object))
+		++ zeros(hash_at(object) - relocations_at(object) - relocations(object).len())
 		++ hashes(object);
 	let described = padded(tables, dynamic_at(object))
 		++ dynamic(object)
 		++ sections(object, code_size)
-		++ section_names()
+		++ section_names(object)
 		++ strings(object);
 	padded(described, offset)
 }

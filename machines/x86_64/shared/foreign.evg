@@ -26,7 +26,7 @@ const CALL_R11: list(Byte) = [0x41, 0xFF, 0xD3];
 const SWAP_R11_RSP: list(Byte) = [0x4C, 0x87, 0xDC];
 
 ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
-	kinds[index] == "f"[0]
+	kinds[index] == "f"[0] || kinds[index] == "s"[0]
 }
 
 ideal fn earlier(kinds: list(Byte), index: Integer) -> Integer {
@@ -308,4 +308,15 @@ ideal fn storage(result: Register) -> list(Byte) {
 
 ideal fn initial_stack(result: Register) -> list(Byte) {
 	lea(result, R15, NOTHING_AT)
+}
+
+/// A C function of no arguments that hands each datum to the C entry that fills it:
+/// `places[i]` and `entries[i]` are how far the datum and the entry lie from this code's start.
+ideal fn filling(places: list(Integer), entries: list(Integer)) -> list(Byte) {
+	let code = push_r(RBX);
+	for i in 0..places.len() {
+		code = code ++ lea_ahead(RDI, places[i] - code.len() - lea_ahead(RDI, 0).len());
+		code = code ++ call(entries[i] - code.len() - call(0).len());
+	}
+	code ++ pop_r(RBX) ++ RETURN
 }

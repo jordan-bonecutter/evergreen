@@ -12,6 +12,48 @@ struct header {
 	unsigned short size, segment_size, segments, section_size, sections, names;
 };
 
+enum { LOAD = 1, DYNAMIC = 2, EXECUTE = 1, WRITE = 2 };
+enum { HASH = 4, STRINGS = 5, SYMBOLS = 6, INIT = 12 };
+
+#ifdef __arm__
+/* ELF32, whose relocations keep their addends where they point. */
+struct segment {
+	unsigned type;
+	word offset, address, physical, file_size, size;
+	unsigned flags;
+	word alignment;
+};
+
+struct symbol {
+	unsigned name;
+	word value, size;
+	unsigned char info, other;
+	unsigned short section;
+};
+
+struct relocation {
+	word offset, info;
+};
+
+enum { RELOCATIONS = 17, RELOCATIONS_SIZE = 18 };
+enum { ABSOLUTE = 2, GLOBAL = 21, JUMP = 22, RELATIVE = 23 };
+enum { EXIT = 248, WRITE_TO = 4, OPEN_AT = 322, READ = 3, MAP = 192, PROTECT = 125 };
+#define KIND(info) ((info) & 0xff)
+#define SYMBOL(info) ((info) >> 8)
+#define ADDEND(relocation, where) (*(where))
+
+static long system(long number, long a, long b, long c, long d, long e, long f) {
+	register long r7 __asm__("r7") = number;
+	register long r0 __asm__("r0") = a;
+	register long r1 __asm__("r1") = b;
+	register long r2 __asm__("r2") = c;
+	register long r3 __asm__("r3") = d;
+	register long r4 __asm__("r4") = e;
+	register long r5 __asm__("r5") = f;
+	__asm__ volatile("svc #0" : "+r"(r0) : "r"(r7), "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5) : "memory");
+	return r0;
+}
+#else
 struct segment {
 	unsigned type, flags;
 	word offset, address, physical, file_size, size, alignment;
@@ -29,9 +71,12 @@ struct relocation {
 	long addend;
 };
 
-enum { LOAD = 1, DYNAMIC = 2, EXECUTE = 1, WRITE = 2 };
-enum { HASH = 4, STRINGS = 5, SYMBOLS = 6, RELOCATIONS = 7, RELOCATIONS_SIZE = 8 };
+enum { RELOCATIONS = 7, RELOCATIONS_SIZE = 8 };
 enum { ABSOLUTE = 257, GLOBAL = 1025, JUMP = 1026, RELATIVE = 1027 };
+enum { EXIT = 94, WRITE_TO = 64, OPEN_AT = 56, READ = 63, MAP = 222, PROTECT = 226 };
+#define KIND(info) ((unsigned)(info))
+#define SYMBOL(info) ((info) >> 32)
+#define ADDEND(relocation, where) ((relocation).addend)
 
 static long system(long number, long a, long b, long c, long d, long e, long f) {
 	register long x8 __asm__("x8") = number;
@@ -44,6 +89,7 @@ static long system(long number, long a, long b, long c, long d, long e, long f) 
 	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
 	return x0;
 }
+#endif
 
 void *memcpy(void *to, const void *from, word count) {
 	for (word i = 0; i < count; i++)
@@ -65,7 +111,7 @@ static int same(const char *a, const char *b) {
 
 static void stop(const char *why, const char *what) {
 	say("%s %s\n", why, what);
-	system(94, 1, 0, 0, 0, 0, 0);
+	system(EXIT, 1, 0, 0, 0, 0, 0);
 }
 
 static char *digits(char *out, char *end, unsigned long value) {
@@ -122,7 +168,7 @@ int say(const char *pattern, ...) {
 	va_start(arguments, pattern);
 	int count = format(text, sizeof text, pattern, arguments);
 	va_end(arguments);
-	system(64, 1, (long)text, count, 0, 0, 0);
+	system(WRITE_TO, 1, (long)text, count, 0, 0, 0);
 	return count;
 }
 
@@ -149,11 +195,11 @@ static word offered(const char *name) {
 
 void *load(const char *path, const char *name) {
 	static char file[8 << 20];
-	long descriptor = system(56, -100, (long)path, 0, 0, 0, 0);
+	long descriptor = system(OPEN_AT, -100, (long)path, 0, 0, 0, 0);
 	if (descriptor < 0)
 		stop("cannot open", path);
 	long size = 0, got;
-	while ((got = system(63, descriptor, (long)file + size, sizeof file - size, 0, 0, 0)) > 0)
+	while ((got = system(READ, descriptor, (long)file + size, sizeof file - size, 0, 0, 0)) > 0)
 		size += got;
 	if (size == sizeof file)
 		stop("the library is larger than the loader's buffer", path);
@@ -164,7 +210,7 @@ void *load(const char *path, const char *name) {
 		if (segments[i].type == LOAD && segments[i].address + segments[i].size > span)
 			span = segments[i].address + segments[i].size;
 	span = (span + 0xffff) & ~0xfffful;
-	char *base = (char *)system(222, 0, span, 3, 0x22, -1, 0);
+	char *base = (char *)system(MAP, 0, span, 3, 0x22, -1, 0);
 	word *dynamic = 0;
 	for (int i = 0; i < header->segments; i++) {
 		if (segments[i].type == DYNAMIC)
@@ -183,8 +229,10 @@ void *load(const char *path, const char *name) {
 	const char *strings = 0;
 	struct symbol *symbols = 0;
 	struct relocation *relocations = 0;
-	word relocations_size = 0;
+	word relocations_size = 0, init = 0;
 	for (word *entry = dynamic; entry[0]; entry += 2) {
+		if (entry[0] == INIT)
+			init = entry[1];
 		if (entry[0] == HASH)
 			buckets = (unsigned *)(base + entry[1]);
 		if (entry[0] == STRINGS)
@@ -200,18 +248,20 @@ void *load(const char *path, const char *name) {
 		stop("no symbols in", path);
 	for (word i = 0; i < relocations_size / sizeof *relocations; i++) {
 		word *where = (word *)(base + relocations[i].offset);
-		unsigned kind = relocations[i].info;
-		const char *wanted = strings + symbols[relocations[i].info >> 32].name;
+		unsigned kind = KIND(relocations[i].info);
+		const char *wanted = strings + symbols[SYMBOL(relocations[i].info)].name;
 		if (kind == RELATIVE)
-			*where = (word)base + relocations[i].addend;
+			*where = (word)base + ADDEND(relocations[i], where);
 		else if (kind == GLOBAL || kind == JUMP || kind == ABSOLUTE)
-			*where = offered(wanted) + relocations[i].addend;
+			*where = offered(wanted) + ADDEND(relocations[i], where);
 		else
 			stop("unknown relocation in", path);
 	}
 	for (int i = 0; i < header->segments; i++)
 		if (segments[i].type == LOAD && (segments[i].flags & EXECUTE))
-			system(226, (long)base + (segments[i].address & ~0xffful), ((segments[i].address & 0xfff) + segments[i].size + 0xfff) & ~0xffful, 5, 0, 0, 0);
+			system(PROTECT, (long)base + (segments[i].address & ~0xffful), ((segments[i].address & 0xfff) + segments[i].size + 0xfff) & ~0xffful, 5, 0, 0, 0);
+	if (init)
+		((void (*)(void))(base + init))();
 	for (unsigned at = buckets[2 + hash(name) % buckets[0]]; at; at = buckets[2 + buckets[0] + at])
 		if (same(strings + symbols[at].name, name) && symbols[at].section)
 			return base + symbols[at].value;
@@ -228,7 +278,11 @@ void *entry(int argc, char **argv, const char *name) {
 int main(int argc, char **argv);
 
 void begin(long *stack) {
-	system(94, main(stack[0], (char **)(stack + 1)), 0, 0, 0, 0, 0);
+	system(EXIT, main(stack[0], (char **)(stack + 1)), 0, 0, 0, 0, 0);
 }
 
+#ifdef __arm__
+__asm__(".globl _start\n.arm\n_start:\n\tmov fp, #0\n\tmov r0, sp\n\tbl begin\n");
+#else
 __asm__(".globl _start\n_start:\n\tmov x29, #0\n\tmov x0, sp\n\tbl begin\n");
+#endif

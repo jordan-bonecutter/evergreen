@@ -791,16 +791,64 @@ impl Backend {
 		self.put(entry as Some, self.evaluator.pending.len - base);
 	}
 
-	mut method& headed(size: usize, addresses: &Vec<usize>) {
+	mut method& headed(size: usize, addresses: &Vec<usize>, loaded: Option<usize>) {
 		let base = self.evaluator.pending.len;
 		self.count(size);
 		self.exported_names();
+		self.counts(addresses);
+		self.exported_sizes();
+		let run = self.evaluator.pending.len;
+		if loaded is Some {
+			self.count(loaded as Some);
+		}
+		self.pass(self.evaluator.collect(run));
+		self.put(self.header, self.evaluator.pending.len - base);
+	}
+
+	mut method& counts(numbers: &Vec<usize>) {
 		let listed = self.evaluator.pending.len;
-		for i in 0..addresses.len {
-			self.count(addresses[i]);
+		for i in 0..numbers.len {
+			self.count(numbers[i]);
 		}
 		self.pass(self.evaluator.collect(listed));
-		self.put(self.header, self.evaluator.pending.len - base);
+	}
+
+	/// For each export, 0 if it is a function and the bytes of its room if it is a datum.
+	mut method& exported_sizes() {
+		let sizes = self.evaluator.pending.len;
+		let program = self.program;
+		for i in 0..program.exports.len {
+			self.count(program.exports.try_index(i).or_panic().size);
+		}
+		self.pass(self.evaluator.collect(sizes));
+	}
+
+	method& exports_data() -> bool {
+		for i in 0..self.program.exports.len {
+			if self.program.exports[i].size != 0 {
+				return true;
+			}
+		}
+		false
+	}
+
+	/// The platform's `loader`, the code the loader of shared objects runs once to fill each
+	/// exported datum, written at the end of the code `size` bytes long; its own length.
+	mut method& loader(size: usize, addresses: &Vec<usize>) -> usize {
+		let platform = self.evaluator.target_module("platform");
+		let loader = self.evaluator.function_named(platform, "loader", 0);
+		if loader is None {
+			self.fail("this platform has no `loader`, so nothing fills a datum it exports");
+		}
+		let start = self.code.bytes.len;
+		let base = self.evaluator.pending.len;
+		self.count(start - self.code.begun);
+		self.count(size);
+		self.exported_names();
+		self.exported_sizes();
+		self.counts(addresses);
+		self.put(loader as Some, self.evaluator.pending.len - base);
+		self.code.bytes.len - start
 	}
 
 	mut method& exported_names() {
@@ -2227,9 +2275,9 @@ fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) 
 			.try_index(backend.evaluator.functions.try_index(backend.header).or_panic().declaration)
 			.or_panic().parameters
 	)
-		== 3;
+		== 5;
 	let header: usize = if exporting {
-		backend.headed(0, &Vec<usize>::filled(0, program.exports.len));
+		backend.headed(0, &Vec<usize>::filled(0, program.exports.len), Option::None());
 		0
 	} else {
 		backend.placeholder(backend.header, Option::None(), Option::None(), 0)
@@ -2250,8 +2298,18 @@ fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) 
 			let routine = program.exports[i].routine;
 			addresses.push(entries.try_index(routine).or_panic().start - backend.code.begun);
 		}
+		let loaded: Option<usize> = Option::None();
+		if backend.exports_data() {
+			let measured = backend.loader(size, &addresses);
+			backend.code.bytes.truncate(backend.code.begun + size);
+			loaded = Option::Some(size);
+			size += measured;
+			if backend.loader(size, &addresses) != measured {
+				backend.fail("the platform's `loader` must be as long for every code size");
+			}
+		}
 		let written = backend.code.bytes.take();
-		backend.headed(size, &addresses);
+		backend.headed(size, &addresses, loaded);
 		if backend.code.bytes.len != backend.code.begun {
 			backend.fail("the platform's `header` must be as long for every code size");
 		}

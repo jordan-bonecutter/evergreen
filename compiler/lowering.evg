@@ -3480,10 +3480,6 @@ impl Lowering {
 		if !self.typing.evaluator.bytes_into(named, &mut bytes) || bytes.len == 0 {
 			self.fail(at, "`export(name, f)` names its symbol with a string known while compiling");
 		}
-		let name = String::new();
-		for i in 0..bytes.len {
-			name.push(bytes[i]);
-		}
 		let abstract = false;
 		let routine = self.c_callable(
 			self.typing.evaluator.binding(call.arguments, 1).value,
@@ -3493,19 +3489,113 @@ impl Lowering {
 		if abstract {
 			return self.draft.nothing;
 		}
-		for i in 0..self.program.exports.len {
-			if self.program.exports[i].name == name.as_str() {
-				if self.program.exports[i].routine != routine {
-					self.fail(at, "`{name}` is already exported as another function".into());
-				}
-				return self.draft.nothing;
-			}
-		}
-		self.program.exports.push(Export { name: name.leak(), routine: routine, at: at });
+		self.export_as(&bytes, routine, 0, at);
 		self.draft.nothing
 	}
 
+	/// `export_data(name, fill)`: the object gives C a datum named `name`, the `T` that
+	/// `fill: fn(&mut T)` takes. Its bytes are zero when the object is loaded, and the loader
+	/// then runs `fill` on it once, before anything else can read it.
+	mut method& exported_data(call: Call, at: usize) -> Operand {
+		if self.typing.evaluator.tree.count(call.arguments) != 2 {
+			self.fail(
+				at,
+				"`export_data(name, fill)` takes the symbol's name and the function that fills the datum",
+			);
+		}
+		let named = self.typing.evaluator.eval(
+			self.typing.evaluator.binding(call.arguments, 0).value,
+			self.draft.scope,
+		);
+		let bytes = Vec<u8>::new();
+		if !self.typing.evaluator.bytes_into(named, &mut bytes) || bytes.len == 0 {
+			self.fail(
+				at,
+				"`export_data(name, fill)` names its symbol with a string known while compiling",
+			);
+		}
+		if self.typing.evaluator.platform_function("platform", "loader") is None {
+			self.fail(
+				at,
+				"a datum is filled when a loader brings the object into memory, and a program built for this platform is no such object; a shared object's platform, such as `x86_64-linux/shared`, has a `loader`",
+			);
+		}
+		let abstract = false;
+		let function = self.c_function(
+			self.typing.evaluator.binding(call.arguments, 1).value,
+			&mut abstract,
+			at,
+		);
+		if function == 0 {
+			return self.draft.nothing;
+		}
+		if abstract {
+			self.request(function);
+			return self.draft.nothing;
+		}
+		let signature = self.signed(function, at);
+		let filled = if signature.parameters.count == 1 {
+			self.typing.evaluator.parameter(signature, 0)
+		} else {
+			0
+		};
+		let info = *self.typing.evaluator.types.all.try_index(filled).or_panic();
+		if filled == 0
+			|| info.kind != TypeInfo::REF
+			|| !info.mutable
+			|| signature.result != self.typing.evaluator.types.unit
+		{
+			self.fail(
+				at,
+				"the function that fills a datum takes it as its one parameter, a `&mut T`, and gives nothing back; the datum is that `T`",
+			);
+		}
+		let size = self.typing.size(self.typing.pointee(filled), at);
+		if size == 0 {
+			self.fail(at, "a datum has bytes for C to read, and this type has none");
+		}
+		self.export_as(&bytes, self.request(function), size, at);
+		self.draft.nothing
+	}
+
+	mut method& export_as(bytes: &Vec<u8>, routine: usize, size: usize, at: usize) {
+		let name = String::new();
+		for i in 0..bytes.len {
+			name.push(bytes[i]);
+		}
+		for i in 0..self.program.exports.len {
+			if self.program.exports[i].name == name.as_str() {
+				if self.program.exports[i].routine != routine
+					|| self.program.exports[i].size != size
+				{
+					self.fail(
+						at,
+						if size == 0 && self.program.exports[i].size == 0 {
+							"`{name}` is already exported as another function".into()
+						} else {
+							"`{name}` is already exported, as another datum or as a function".into()
+						},
+					);
+				}
+				return;
+			}
+		}
+		self.program.exports.push(Export {
+			name: name.leak(),
+			routine: routine,
+			size: size,
+			at: at,
+		});
+	}
+
 	mut method& c_callable(given: usize, abstract: &mut bool, at: usize) -> usize {
+		let function = self.c_function(given, abstract, at);
+		if function == 0 { 0 } else { self.request(function) }
+	}
+
+	/// The function a C entry is asked for, checked to be one C can call; 0 where its type is
+	/// not yet known, and `abstract` says so too where it belongs to a generic not yet made.
+	mut method& c_function(given: usize, abstract: &mut bool, at: usize) -> usize {
 		if self.typing.evaluator.platform_function("platform", "entry") is None {
 			self.fail(
 				at,
@@ -3534,7 +3624,7 @@ impl Lowering {
 		let scope = self.typing.evaluator.functions.try_index(function).or_panic().scope;
 		if self.typing.evaluator.marked(scope) is Some {
 			*abstract = true;
-			return self.request(function);
+			return function;
 		}
 		let declaration = *self.typing.evaluator.tree.declarations
 			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
@@ -3553,6 +3643,12 @@ impl Lowering {
 				self.fail(
 					at,
 					"C passes numbers, `bool`s and references, so `{declaration.name}` cannot take a `{self.typing.show(ty)}` from it".into(),
+				);
+			}
+			if !self.c_placed(ty, at) {
+				self.fail(
+					at,
+					"C gives a number wider than a register in a pair of registers that starts at an even one, which a C entry for this machine does not read; `{declaration.name}` can take the two halves of its `{self.typing.show(ty)}` as two parameters".into(),
 				);
 			}
 			trusting = trusting || !self.any_bits(ty, at);
@@ -3581,7 +3677,7 @@ impl Lowering {
 				self.program.stack = Option::Some(self.request(stack as Some));
 			}
 		}
-		self.request(function)
+		function
 	}
 
 	/// Whether every bit pattern of `ty` is one of its values: a number C may pass as it likes.
@@ -3598,6 +3694,14 @@ impl Lowering {
 		let kind = self.typing.kind(ty);
 		(size == 1 || size == 2 || size == 4 || size == 8)
 			&& (kind == TypeInfo::MADE || kind == TypeInfo::REF)
+	}
+
+	/// Whether C and Evergreen agree on where a parameter of `ty` is: they do unless it is an
+	/// integer of more than one register, which C gives in a pair of registers that starts at
+	/// an even one and Evergreen takes a word at a time.
+	mut method& c_placed(ty: usize, at: usize) -> bool {
+		self.typing.size(ty, at) <= self.typing.evaluator.types.word
+			|| self.typing.evaluator.types.all.try_index(ty).or_panic().float
 	}
 
 	mut method& active(value: Operand, at: usize) -> Operand {
@@ -8072,6 +8176,9 @@ impl Lowering {
 		}
 		if callee is Builtin && (callee as Builtin) == builtin::EXPORT {
 			return self.exported(call, at);
+		}
+		if callee is Builtin && (callee as Builtin) == builtin::EXPORT_DATA {
+			return self.exported_data(call, at);
 		}
 		let later = self.typing.answered_later(callee, call.arguments, self.draft.scope);
 		if later != 0 {
