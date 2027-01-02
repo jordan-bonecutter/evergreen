@@ -959,9 +959,11 @@ impl Solving {
 		}
 		let mark = self.names.len;
 		self.give(all.name, Self::solved(held));
-		self.expr(typing, tail, Self::any());
+		let body = self.expr(typing, tail, Self::any());
+		self.truth(typing, body, tail);
 		if all.guard != NONE {
-			self.expr(typing, all.guard, Self::any());
+			let guard = self.expr(typing, all.guard, Self::any());
+			self.truth(typing, guard, all.guard);
 		}
 		self.names.truncate(mark);
 		self.held.truncate(mark);
@@ -1106,8 +1108,8 @@ impl Solving {
 		passed
 	}
 
-	/// Refuses the proposition at `node`, a clause of a contract, which gives `read`, when that
-	/// is not a truth.
+	/// Refuses the proposition at `node`, which gives `read`, when that is not a truth: a clause
+	/// of a contract, a fact stated in a body, and the body and the guard of a quantifier.
 	mut method& truth(typing: &mut Typing, read: Option<Typed>, node: usize) {
 		if read is Some {
 			self.fit(
@@ -2049,7 +2051,8 @@ impl Solving {
 		}
 		if found.kind == FACT {
 			let before = self.held.clone();
-			self.said(typing, Fact::of(&found).value, Self::any());
+			let read = self.said(typing, Fact::of(&found).value, Self::any());
+			self.truth(typing, read, Fact::of(&found).value);
 			self.held = before;
 			return Self::solved(typing.evaluator.types.unit);
 		}
