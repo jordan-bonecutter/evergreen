@@ -1,0 +1,41 @@
+use std::ml::onnx::{graph::Side, model::SizedModel};
+
+/// A speech encoder in small, which `ml_files/attention_model.py` writes and works out in
+/// plain Python: a signal of twenty samples through everything the lowering was given for
+/// transformers.
+type Small = SizedModel(read_file("ml_files/attention.onnx"), [Side { name: "frames", size: 20 }]);
+
+/// The same file for a longer signal: another type, with its own shapes worked out.
+type Longer = SizedModel(read_file("ml_files/attention.onnx"), [Side { name: "frames", size: 50 }]);
+
+fn main() {
+	let model = Small::new();
+	let given: array(f32, 20) = [
+		0.0, 0.744217687, 1.18544973, 0.863209367, 0.43498815, -0.150783228, -0.871575772,
+		-0.882452613, -0.431266638, 0.0168139005, 0.756986599, 1.18816823, 0.854598908, 0.419098362,
+		-0.166479129, -0.87969576, -0.879177729, -0.418137112, 0.0336230472, 0.769569762,
+	];
+	let wanted: array(f32, 20) = [
+		-0.92870289, -0.144772867, 0.772005223, 3.70746847, 1.26835406, 2.39586759, 1.33783154,
+		-1.62630549, -0.898090835, -0.417684572, 0.990326528, 5.49823616, -0.919355688,
+		-0.244319391, 0.487667016, 3.64981518, 0.221801217, 1.51212031, 0.787503613, 3.31532964,
+	];
+	for i in 0..20 {
+		model.x.values[i] = given[i];
+	}
+	model.run();
+	let worst: f32 = 0.0;
+	for i in 0..20 {
+		worst = worst.max((model.y.values[i] - wanted[i]).abs());
+	}
+	print("{model.y.values.len} {worst < 0.00002}\n");
+	model.run();
+	let again: f32 = 0.0;
+	for i in 0..20 {
+		again = again.max((model.y.values[i] - wanted[i]).abs());
+	}
+	print("{again == worst}\n");
+	let longer = Longer::new();
+	longer.run();
+	print("{longer.y.values.len}\n");
+}
