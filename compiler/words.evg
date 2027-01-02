@@ -3,7 +3,7 @@ use {
 	program::Program, routine::Routine, sized::Sized, storage::Storage, type_info::TypeInfo,
 	value::Value,
 };
-use homes::{Homes, bit};
+use {homes::bit, program::padded};
 
 type Words = struct {
 	splits: Vec<u32>;
@@ -13,15 +13,17 @@ type Words = struct {
 	results: Vec<u32>;
 	takes: usize;
 	output: Vec<Inst>;
+	word: usize;
 };
 
 impl Words {
 	const MOST = 3;
+	const BITS = 8;
 	const RETURNED = 2;
 	const UNKNOWN = 0xFFFFFFFF;
 	const REFUSED = 63;
 
-	fn new() -> Self {
+	fn new(word: usize) -> Self {
 		Self {
 			splits: Vec<u32>::new(),
 			first: Vec<usize>::new(),
@@ -30,6 +32,7 @@ impl Words {
 			results: Vec<u32>::new(),
 			takes: 0,
 			output: Vec<Inst>::new(),
+			word: word,
 		}
 	}
 
@@ -105,7 +108,8 @@ impl Words {
 		{
 			let split = self.taken(index, slot);
 			let old = *routine.slots.try_index(slot).or_panic();
-			let offset = old.incoming.or_panic() - (own != 0).into_usize() * Homes::WORD;
+			let offset = old.incoming.or_panic()
+				- (own != 0).into_usize() * (padded(RETURNED * self.word) - padded(self.word));
 			(routine.slots.try_index(slot) as Some).incoming = if split == 0 {
 				Option::Some(offset)
 			} else {
@@ -118,14 +122,14 @@ impl Words {
 					size: size,
 					vague: true,
 					alignment: size,
-					incoming: Option<usize>::Some(offset + word * Homes::WORD),
+					incoming: Option<usize>::Some(offset + word * self.word),
 					ty: old.ty,
 					name: old.name,
 					at: old.at,
 				});
 				self.output.push(
 					Inst::copy(
-						Place { slot: slot, offset: word * Homes::WORD },
+						Place { slot: slot, offset: word * self.word },
 						Place { slot: routine.slots.len - 1, offset: 0 },
 						size,
 					)
@@ -165,7 +169,7 @@ impl Words {
 				let word: usize = 0;
 				while length(split, word) != 0 {
 					arguments.push(Sized {
-						place: shifted_words(argument.place, word),
+						place: shifted(argument.place, word * self.word),
 						size: length(split, word),
 						ty: 0,
 					});
@@ -188,7 +192,7 @@ impl Words {
 			};
 			if inst.kind == Inst::RETURN && inst.size != 0 && own != 0 {
 				arguments.push(Sized {
-					place: shifted_words(inst.from, 1),
+					place: shifted(inst.from, self.word),
 					size: length(own, 1),
 					ty: 0,
 				});
@@ -210,7 +214,7 @@ impl Words {
 					self.takes,
 					0,
 					0,
-					shifted_words(inst.to, 1),
+					shifted(inst.to, self.word),
 					length(split, 1),
 				);
 				take.at = inst.at;
@@ -219,10 +223,6 @@ impl Words {
 		}
 		routine.insts = self.output.take();
 	}
-}
-
-fn shifted_words(place: Place, words: usize) -> Place {
-	Place { slot: place.slot, offset: place.offset + words * Homes::WORD }
 }
 
 fn second_word(evaluator: &mut Evaluator, registers: usize, take: bool) -> OpInfo {
@@ -257,7 +257,7 @@ fn second_word(evaluator: &mut Evaluator, registers: usize, take: bool) -> OpInf
 
 fn length(split: u32, word: usize) -> usize {
 	if word < Words::MOST {
-		((split >> (word * Homes::WORD).into_u32()) & 0xFF).into_usize()
+		((split >> (word * Words::BITS).into_u32()) & 0xFF).into_usize()
 	} else {
 		0
 	}
@@ -265,13 +265,17 @@ fn length(split: u32, word: usize) -> usize {
 
 fn split_of(evaluator: &mut Evaluator, ty: usize) -> u32 {
 	let size = evaluator.types.all.try_index(ty).or_panic().size;
-	if size <= Homes::WORD || size > Words::MOST * Homes::WORD {
+	let wide = evaluator.types.word;
+	if wide == 0 || size <= wide || size > Words::MOST * wide {
 		return 0;
 	}
 	let cover = covered(evaluator, ty, 0);
 	let split: u32 = 0;
-	for word in 0..(size + Homes::WORD - 1) / Homes::WORD {
-		let bytes = (cover >> (word * Homes::WORD).into_u64()) & 0xFF;
+	for word in 0..Words::MOST {
+		if word * wide >= size {
+			return split;
+		}
+		let bytes = (cover >> (word * wide).into_u64()) & (bit(wide) - 1);
 		let length: u32 = if bytes == 0xFF {
 			8
 		} else if bytes == 0x0F {
@@ -286,7 +290,7 @@ fn split_of(evaluator: &mut Evaluator, ty: usize) -> u32 {
 		if length == 0 || cover & bit(Words::REFUSED) != 0 {
 			return 0;
 		}
-		split = split | length << (word * Homes::WORD).into_u32();
+		split = split | length << (word * Words::BITS).into_u32();
 	}
 	split
 }
@@ -294,7 +298,7 @@ fn split_of(evaluator: &mut Evaluator, ty: usize) -> u32 {
 fn covered(evaluator: &mut Evaluator, ty: usize, base: usize) -> u64 {
 	let info = *evaluator.types.all.try_index(ty).or_panic();
 	if info.kind != TypeInfo::STRUCT {
-		return if info.float && info.size > Homes::WORD {
+		return if info.float && info.size > evaluator.types.word {
 			bit(Words::REFUSED)
 		} else {
 			(bit(info.size) - 1) << base.into_u64()
@@ -324,7 +328,7 @@ fn addressed(program: &Program) -> Vec<bool> {
 }
 
 fn part(evaluator: &mut Evaluator, program: &mut Program) {
-	let words = Words::new();
+	let words = Words::new(evaluator.types.word);
 	let machine = evaluator.target_module("machine");
 	let registers = evaluator.call(evaluator.target_function(machine, "registers"), 0, 0).list();
 	words.takes = evaluator.ops.len;

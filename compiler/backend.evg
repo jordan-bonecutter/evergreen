@@ -43,6 +43,7 @@ type Backend = struct {
 	kept: u64;
 	shapes: HashMap<Transfer, Shape>;
 	checking: bool;
+	word: usize;
 };
 
 impl Backend {
@@ -52,7 +53,6 @@ impl Backend {
 	const MOST_REGISTERS = 64;
 	/// The distance past which `shifted` leaves an address to be worked out first.
 	const FARTHEST_SHIFT = 32768;
-	const LINKED = 16;
 
 	fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
 		let machine = evaluator.target_module("machine");
@@ -88,6 +88,8 @@ impl Backend {
 			returns.push(program.returns(i));
 		}
 		Self {
+			word: evaluator.types.word,
+			homes: Homes::new(evaluator.types.word),
 			encoders: Encoders::of(evaluator, machine),
 			start: evaluator.target_function(shape, if linked { "linked_start" } else { "start" }),
 			header: evaluator.target_function(
@@ -115,9 +117,14 @@ impl Backend {
 			chosen: Vec<usize>::new(),
 			moves: Vec<Move>::new(),
 			frame: Frame::new(),
-			homes: Homes::new(),
 			returns: returns,
 		}
+	}
+
+	/// The bytes `enter` saves above the frame register: the caller's frame register and the
+	/// address to return to.
+	method& linked() -> usize {
+		2 * self.word
 	}
 
 	method& fail(message: String) -> never {
@@ -194,7 +201,7 @@ impl Backend {
 	}
 
 	mut method& carry(to: usize, from: usize, size: usize) {
-		if to == from && size == 8 {
+		if to == from && size == self.word {
 			return;
 		}
 		let transfer = Transfer {
@@ -297,7 +304,7 @@ impl Backend {
 
 	mut method& bring(place: Place, size: usize, register: usize) {
 		let from = self.fetch(place, size, register);
-		self.carry(register, from, 8);
+		self.carry(register, from, self.word);
 	}
 
 	mut method& keep(place: Place, size: usize, register: usize) {
@@ -484,7 +491,13 @@ impl Backend {
 	}
 
 	method& piece(left: usize) -> usize {
-		if left >= self.block { self.block } else if left >= 16 { 16 } else { chunk(left) }
+		if left >= self.block {
+			self.block
+		} else if left >= 16 {
+			16
+		} else {
+			chunk(left, self.word)
+		}
 	}
 
 	method& scratch(step: usize, register: usize) -> usize {
@@ -848,7 +861,7 @@ impl Backend {
 				);
 			}
 		}
-		let locals = round_up(self.place_slots(routine), Homes::WORD);
+		let locals = round_up(self.place_slots(routine), self.word);
 		self.frame.saves = -signed64(locals);
 		self.frame.saved = if *self.returns.try_index(index).or_panic() {
 			self.used() & self.kept
@@ -858,10 +871,10 @@ impl Backend {
 		let size = framed(
 			self.evaluator,
 			routine,
-			round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16),
+			round_up(locals + self.word * self.saving() + self.largest_call(routine), 16),
 		);
 		self.frame.outgoing = -signed64(size);
-		*self.frames.try_index(index).or_panic() = size + LINKED;
+		*self.frames.try_index(index).or_panic() = size + self.linked();
 		for i in 0..routine.slots.len {
 			if self.homes.slots.try_index(i).or_panic().site == Homes::OUTGOING {
 				*self.frame.offsets.try_index(i).or_panic() = self.frame.outgoing;
@@ -957,7 +970,7 @@ impl Backend {
 			self.frame.late.push(slot);
 			self.trade(slot);
 		} else if carrier is Some && home is Some {
-			self.carry(home as Some, carrier as Some, 8);
+			self.carry(home as Some, carrier as Some, self.word);
 		} else if carrier is Some {
 			self.move_frame(
 				self.encoders.store_frame,
@@ -1013,7 +1026,7 @@ impl Backend {
 		let size: usize = 0;
 		if tested {
 			encoder = self.encoders.jump_if_zero_at;
-			first = self.fetch(inst.pointer, 8, FIRST);
+			first = self.fetch(inst.pointer, self.word, FIRST);
 			constant = Option<u64>::Some(inst.offset.into_u64());
 			size = inst.size;
 		} else if constant is Some {
@@ -1022,7 +1035,7 @@ impl Backend {
 			encoder = plan.branch_immediate.or_panic();
 			first = self.fetch(
 				argument.place,
-				self.word(argument.size, argument.ty),
+				self.operand(argument.size, argument.ty),
 				*self.plans.operands.try_index(plan.operands.start).or_panic(),
 			);
 		} else if decided {
@@ -1074,7 +1087,7 @@ impl Backend {
 		if load.kind != Inst::LOAD
 			|| at + 1 >= routine.insts.len
 			|| load.to.offset != 0
-			|| !whole(load.size)
+			|| !whole(load.size, self.word)
 		{
 			return false;
 		}
@@ -1196,7 +1209,7 @@ impl Backend {
 	mut method& stored(routine: &Routine, at: usize) -> bool {
 		let literal = *routine.insts.try_index(at).or_panic();
 		if literal.kind != Inst::LITERAL
-			|| !whole(literal.count)
+			|| !whole(literal.count, self.word)
 			|| at + 1 >= routine.insts.len
 			|| !self.homes.brief(literal.to.slot, at)
 			|| literal.to.offset != 0
@@ -1215,7 +1228,7 @@ impl Backend {
 		if value >= 0x80000000 {
 			return false;
 		}
-		let pointer = self.fetch(store.pointer, 8, FIRST);
+		let pointer = self.fetch(store.pointer, self.word, FIRST);
 		let before = self.code.bytes.len;
 		self.fixed_store(
 			self.encoders.store_constant,
@@ -1261,7 +1274,7 @@ impl Backend {
 	mut method& compared(routine: &Routine, at: usize) -> Option<u64> {
 		let literal = *routine.insts.try_index(at).or_panic();
 		if literal.kind != Inst::LITERAL
-			|| literal.count > 8
+			|| literal.count > self.word
 			|| at + 1 >= routine.insts.len
 			|| !self.decides(routine, at + 1)
 		{
@@ -1360,9 +1373,9 @@ impl Backend {
 		if span.count == 0 {
 			return false;
 		}
-		self.bring(argument.place, self.word(argument.size, argument.ty), from);
+		self.bring(argument.place, self.operand(argument.size, argument.ty), from);
 		self.paste(span);
-		self.keep(inst.to, self.word(inst.size, inst.ty), result);
+		self.keep(inst.to, self.operand(inst.size, inst.ty), result);
 		true
 	}
 
@@ -1427,8 +1440,8 @@ impl Backend {
 		let offset = self.frame.saves;
 		for register in 0..self.allocatable {
 			if self.frame.saved & bit(register) != 0 {
-				offset -= Homes::WORD as i64;
-				self.move_frame(encoder, register, offset, Homes::WORD);
+				offset -= signed64(self.word);
+				self.move_frame(encoder, register, offset, self.word);
 			}
 		}
 	}
@@ -1439,9 +1452,9 @@ impl Backend {
 		for i in 0..routine.slots.len {
 			let slot = routine.slots[i];
 			if slot.incoming is Some {
-				self.frame.offsets.push(16 + signed64(slot.incoming as Some));
+				self.frame.offsets.push(signed64(self.linked() + (slot.incoming as Some)));
 			} else if self.homes.slots.try_index(i).or_panic().site != Homes::LOCAL {
-				self.frame.offsets.push(16);
+				self.frame.offsets.push(signed64(self.linked()));
 			} else {
 				locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
 				self.frame.offsets.push(-signed64(locals));
@@ -1638,7 +1651,7 @@ impl Backend {
 			self.ahead(register, Span { start: inst.list, count: inst.count });
 			return;
 		}
-		if inst.count > 8 && self.floating(register) {
+		if inst.count > self.word && self.floating(register) {
 			self.pass(*self.registers.try_index(register).or_panic());
 			self.number(0);
 			self.put(self.encoders.constant, 2);
@@ -1646,7 +1659,7 @@ impl Backend {
 		}
 		let done: usize = 0;
 		while done < inst.count {
-			let step = chunk(inst.count - done);
+			let step = chunk(inst.count - done, self.word);
 			let value = self.bits(inst.list + done, step);
 			if home is Some {
 				self.constant(register, value);
@@ -1701,7 +1714,7 @@ impl Backend {
 	mut method& address(inst: Inst) {
 		let register = self.target(inst.to);
 		self.place(self.encoders.frame_address, register, self.frame.at(inst.from));
-		self.keep(inst.to, 8, register);
+		self.keep(inst.to, self.word, register);
 	}
 
 	mut method& data_address(inst: Inst) {
@@ -1712,7 +1725,7 @@ impl Backend {
 			Option<usize>::None(),
 			*(self.code.data_fixups.try_index(inst.number) as Some),
 		);
-		self.keep(inst.to, 8, register);
+		self.keep(inst.to, self.word, register);
 	}
 
 	mut method& entry_address(inst: Inst) {
@@ -1724,7 +1737,7 @@ impl Backend {
 				Option::None(),
 				*self.code.address_fixups.try_index(inst.number).or_panic(),
 			);
-			self.keep(inst.to, 8, register);
+			self.keep(inst.to, self.word, register);
 			return;
 		}
 		*self.code.entry_fixups.try_index(inst.number).or_panic() = self.placeholder(
@@ -1733,14 +1746,14 @@ impl Backend {
 			Option::None(),
 			*self.code.entry_fixups.try_index(inst.number).or_panic(),
 		);
-		self.keep(inst.to, 8, register);
+		self.keep(inst.to, self.word, register);
 	}
 
 	mut method& load(inst: Inst) {
 		if inst.size == 0 {
 			return;
 		}
-		let pointer = self.fetch(inst.pointer, 8, FIRST);
+		let pointer = self.fetch(inst.pointer, self.word, FIRST);
 		let home = self.home(inst.to);
 		if home is Some {
 			self.memory(self.encoders.load, home as Some, pointer, inst.offset, inst.size);
@@ -1767,7 +1780,7 @@ impl Backend {
 		if inst.size == 0 {
 			return;
 		}
-		let pointer = self.fetch(inst.pointer, 8, FIRST);
+		let pointer = self.fetch(inst.pointer, self.word, FIRST);
 		let home = self.home(inst.from);
 		if home is Some {
 			self.memory(self.encoders.store, home as Some, pointer, inst.offset, inst.size);
@@ -1794,12 +1807,12 @@ impl Backend {
 			into = SECOND;
 		}
 		let index = self.fetch(inst.from, inst.size, SECOND);
-		let pointer = self.fetch(inst.pointer, 8, FIRST);
+		let pointer = self.fetch(inst.pointer, self.word, FIRST);
 		let transfer = Transfer {
 			encoder: self.encoders.element,
 			register: ((into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index).into_u64(),
 			offset: signed64(inst.number),
-			size: whole(inst.number).into_u64(),
+			size: whole(inst.number, self.word).into_u64(),
 		};
 		if !self.known(transfer) {
 			let start = self.code.bytes.len;
@@ -1810,12 +1823,12 @@ impl Backend {
 			self.put(self.encoders.element, 4);
 			self.learn(transfer, start);
 		}
-		self.keep(inst.to, 8, into);
+		self.keep(inst.to, self.word, into);
 	}
 
 	mut method& offset(inst: Inst) {
 		let register = self.target(inst.to);
-		let pointer = self.fetch(inst.pointer, 8, register);
+		let pointer = self.fetch(inst.pointer, self.word, register);
 		let transfer = Transfer {
 			encoder: self.encoders.add_constant,
 			register: (register * MOST_REGISTERS + pointer).into_u64(),
@@ -1830,7 +1843,7 @@ impl Backend {
 			self.put(self.encoders.add_constant, 3);
 			self.learn(transfer, start);
 		}
-		self.keep(inst.to, 8, register);
+		self.keep(inst.to, self.word, register);
 	}
 
 	mut method& gather(inst: Inst, plan: Plan) -> u64 {
@@ -1843,11 +1856,11 @@ impl Backend {
 			if *self.plans.pinned.try_index(plan.operands.start + i).or_panic()
 				|| (suited is None && self.home(argument.place) is Some)
 			{
-				self.bring(argument.place, self.word(argument.size, argument.ty), register);
+				self.bring(argument.place, self.operand(argument.size, argument.ty), register);
 			} else {
 				register = self.fetch(
 					argument.place,
-					self.word(argument.size, argument.ty),
+					self.operand(argument.size, argument.ty),
 					if i == 0 { self.landing(inst, plan, register) } else { register },
 				);
 			}
@@ -1895,7 +1908,7 @@ impl Backend {
 			result,
 		);
 		if plan.result is Some {
-			self.keep(inst.to, self.word(inst.size, inst.ty), result);
+			self.keep(inst.to, self.operand(inst.size, inst.ty), result);
 		}
 	}
 
@@ -1920,10 +1933,10 @@ impl Backend {
 		self.forms.insert(form, Span { start: start, count: self.code.bytes.len - start });
 	}
 
-	mut method& word(size: usize, ty: usize) -> usize {
-		if !whole(size) && !self.is_float(ty) {
+	mut method& operand(size: usize, ty: usize) -> usize {
+		if !whole(size, self.word) && !self.is_float(ty) {
 			self.fail(
-				"a machine operation takes values of 1, 2, 4 or 8 bytes, or of a type that lives in a float register"
+				"a machine operation takes values of 1, 2, 4 or 8 bytes that fit one register, or of a type that lives in a float register"
 			);
 		}
 		size
@@ -1940,7 +1953,7 @@ impl Backend {
 				continue;
 			}
 			let carrier = Option<usize>::None();
-			if whole(argument.size) {
+			if whole(argument.size, self.word) {
 				carrier = self.homes.carrier(rank);
 				rank += 1;
 			}
@@ -1963,7 +1976,7 @@ impl Backend {
 				*(self.code.call_fixups.try_index(inst.number) as Some),
 			);
 		}
-		if whole(inst.size) {
+		if whole(inst.size, self.word) {
 			self.keep(inst.to, inst.size, FIRST);
 		} else {
 			self.receive(inst.to, self.frame.outgoing, inst.size);
@@ -1992,7 +2005,7 @@ impl Backend {
 					continue;
 				}
 				if move.from is Some {
-					self.carry(move.to, move.from as Some, 8);
+					self.carry(move.to, move.from as Some, self.word);
 				} else {
 					self.move_frame(
 						self.encoders.load_frame,
@@ -2018,7 +2031,7 @@ impl Backend {
 
 	mut method& detour(register: usize) {
 		let spare: usize = FIRST;
-		self.carry(spare, register, 8);
+		self.carry(spare, register, self.word);
 		for i in 0..self.moves.len {
 			if self.moves[i].from is Some && (self.moves[i].from as Some) == register {
 				self.moves[i].from = Option<usize>::Some(spare);
@@ -2108,10 +2121,10 @@ impl Backend {
 	}
 
 	mut method& leave(inst: Inst) {
-		if whole(inst.size) {
+		if whole(inst.size, self.word) {
 			self.bring(inst.from, inst.size, FIRST);
 		} else {
-			self.send(16, inst.from, inst.size);
+			self.send(signed64(self.linked()), inst.from, inst.size);
 		}
 		if self.frame.entered {
 			self.preserve(self.encoders.load_frame);
@@ -2160,8 +2173,8 @@ fn writes_whole(routine: &Routine, at: usize, slot: usize) -> bool {
 		&& inst.size == routine.slots.try_index(slot).or_panic().size
 }
 
-fn chunk(left: usize) -> usize {
-	if left >= 8 {
+fn chunk(left: usize, word: usize) -> usize {
+	if left >= 8 && word >= 8 {
 		return 8;
 	}
 	if left >= 4 {

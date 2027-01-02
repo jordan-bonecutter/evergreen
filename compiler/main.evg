@@ -8,6 +8,7 @@ use {
 	unwritten::unwritten, trace::trace, verifier::Verifier, words::part,
 };
 use program::{returners, Program};
+use types::Types;
 use options::{Options, stop};
 use path::{join, parent};
 use proofs::{Proofs, stamp};
@@ -50,6 +51,7 @@ fn compile(options: &Options) -> Result<(), String> {
 	let machine = evaluator.target_module("machine");
 	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
 	let registers = evaluator.member(machine, "registers", 0) is Some;
+	evaluator.types.word = if registers { evaluator.types.pointer_size } else { Types::WIDEST };
 	let lowering = Lowering::new(&mut evaluator);
 	if options.library {
 		for index in 0..options.inputs.len {
@@ -92,7 +94,7 @@ fn compile(options: &Options) -> Result<(), String> {
 	}
 	let origins = Inline::new(&mut lowering.program, lowering.apart()).all();
 	thread(lowering.typing.evaluator, &mut lowering.program);
-	localize(&mut lowering.program);
+	localize(&mut lowering.program, lowering.typing.evaluator.types.word);
 	if registers {
 		part(lowering.typing.evaluator, &mut lowering.program);
 	}

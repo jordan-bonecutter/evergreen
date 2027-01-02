@@ -15,6 +15,7 @@ type Pieces = struct {
 	kinds: Vec<usize>;
 	output: Vec<Inst>;
 	solid: Vec<u64>;
+	word: usize;
 };
 
 impl Pieces {
@@ -22,7 +23,7 @@ impl Pieces {
 	const UNKNOWN = 0xAAAAAAAAAAAAAAAA;
 	const WHOLE = usize::MAX;
 
-	fn new() -> Self {
+	fn new(word: usize) -> Self {
 		Self {
 			sizes: Vec<usize>::new(),
 			cuts: Vec<u64>::new(),
@@ -34,6 +35,7 @@ impl Pieces {
 			kinds: Vec<usize>::new(),
 			output: Vec<Inst>::new(),
 			solid: Vec<u64>::new(),
+			word: word,
 		}
 	}
 
@@ -76,22 +78,22 @@ impl Pieces {
 			self.range(inst.to, inst.size);
 		} else if kind == Inst::ADDRESS {
 			*self.fixed.try_index(inst.from.slot).or_panic() = true;
-			self.atom(inst.to, 8, 0);
+			self.atom(inst.to, self.word, 0);
 		} else if kind == Inst::DATA_ADDRESS || kind == Inst::ENTRY {
-			self.atom(inst.to, 8, 0);
+			self.atom(inst.to, self.word, 0);
 		} else if kind == Inst::LOAD {
-			self.atom(inst.pointer, 8, 0);
+			self.atom(inst.pointer, self.word, 0);
 			self.range(inst.to, inst.size);
 		} else if kind == Inst::STORE {
-			self.atom(inst.pointer, 8, 0);
+			self.atom(inst.pointer, self.word, 0);
 			self.range(inst.from, inst.size);
 		} else if kind == Inst::ELEMENT {
-			self.atom(inst.pointer, 8, 0);
+			self.atom(inst.pointer, self.word, 0);
 			self.atom(inst.from, inst.size, 0);
-			self.atom(inst.to, 8, 0);
+			self.atom(inst.to, self.word, 0);
 		} else if kind == Inst::OFFSET {
-			self.atom(inst.pointer, 8, 0);
-			self.atom(inst.to, 8, 0);
+			self.atom(inst.pointer, self.word, 0);
+			self.atom(inst.to, self.word, 0);
 		} else if kind == Inst::OP || kind == Inst::CALL {
 			for i in 0..inst.count {
 				let argument = arguments.try_index(inst.list + i).or_panic();
@@ -104,7 +106,7 @@ impl Pieces {
 	}
 
 	mut method& passed(place: Place, size: usize, ty: usize) {
-		if whole(size) {
+		if whole(size, self.word) {
 			self.atom(place, size, ty);
 		} else if size != 0 {
 			*self.fixed.try_index(place.slot).or_panic() = true;
@@ -168,8 +170,8 @@ impl Pieces {
 		let start: usize = 0;
 		while start < *self.sizes.try_index(slot).or_panic() {
 			let length = self.length(slot, start);
-			if !whole(length) {
-				self.cut(slot, start + largest_whole(length));
+			if !whole(length, self.word) {
+				self.cut(slot, start + largest_whole(length, self.word));
 				return true;
 			}
 			start += length;
@@ -410,9 +412,9 @@ impl Pieces {
 		}
 		let old = *routine.slots.try_index(pointer.slot).or_panic();
 		routine.slots.push(Storage {
-			size: 8,
+			size: self.word,
 			vague: false,
-			alignment: 8,
+			alignment: self.word,
 			incoming: Option<usize>::None(),
 			ty: old.ty,
 			name: old.name,
@@ -420,11 +422,11 @@ impl Pieces {
 		});
 		self.first.push(WHOLE);
 		self.typed.push(true);
-		self.sizes.push(8);
+		self.sizes.push(self.word);
 		self.cuts.push(0);
 		self.fixed.push(true);
 		let kept = Place { slot: routine.slots.len - 1, offset: 0 };
-		let copy = Inst::copy(kept, pointer, 8);
+		let copy = Inst::copy(kept, pointer, self.word);
 		copy.at = inst.at;
 		self.output.push(copy);
 		kept
@@ -469,8 +471,8 @@ fn shifted(place: Place, by: usize) -> Place {
 	Place { slot: place.slot, offset: place.offset + by }
 }
 
-fn largest_whole(length: usize) -> usize {
-	if length >= 8 {
+fn largest_whole(length: usize, word: usize) -> usize {
+	if length >= 8 && word >= 8 {
 		return 8;
 	}
 	if length >= 4 {
@@ -505,7 +507,7 @@ fn solid(evaluator: &mut Evaluator, ty: usize, base: usize) -> u64 {
 }
 
 fn spread(evaluator: &mut Evaluator, program: &mut Program) {
-	let pieces = Pieces::new();
+	let pieces = Pieces::new(evaluator.types.word);
 	for index in 0..program.routines.len {
 		if pieces.plan(&program.routines[index], &program.arguments) {
 			pieces.rewrite(evaluator, &mut program.routines[index], &mut program.arguments);
