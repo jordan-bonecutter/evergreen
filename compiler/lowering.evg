@@ -4626,35 +4626,8 @@ impl Lowering {
 	}
 
 	mut method& unfit(found: usize, want: usize, at: usize) -> never {
-		if self.typing.widens(found, want) {
-			self.fail(
-				at,
-				"expected `{self.typing.show(want)}`, found `{self.typing.show(found)}`: a union is widened only by `as ({self.typing.show(want)})`".into(),
-			);
-		}
-		if self.typing.evaluator.ideals != 0 && self.typing.show(want) == self.typing.show(found) {
-			self.fail(
-				at,
-				"expected `{self.typing.show(want)}`, found `{self.typing.show(found)}`: the two name different values, because the one named was replaced or declared again".into(),
-			);
-		}
-		if self.typing.show(want) == self.typing.show(found) {
-			self.fail(
-				at,
-				"expected `{self.typing.evaluator.contrast(want, found)}`, found `{self.typing.evaluator.contrast(found, want)}`{self.since(found)}".into(),
-			);
-		}
-		let formed = self.typing.evaluator.types.all.try_index(want).or_panic().root != 0
-			|| self.typing.evaluator.types.all.try_index(found).or_panic().root != 0;
-		let told = if formed {
-			": a struct with `&T` fields takes the least of the references it is built from, and only a `mut` one writes through them"
-		} else {
-			""
-		};
-		self.fail(
-			at,
-			"expected `{self.typing.show(want)}`, found `{self.typing.show(found)}`{told}{self.typing.crossing(found, want, at)}{self.since(found)}".into(),
-		)
+		let since = self.since(found);
+		self.fail(at, self.typing.unfit(found, want, since.as_str(), at))
 	}
 
 	method& since(ty: usize) -> String {
@@ -6055,6 +6028,20 @@ impl Lowering {
 		}
 	}
 
+	/// Reports what the solver said of the expression or the statement at `node` of the body being
+	/// lowered, which has just been lowered, when it refused what it gives where it is given.
+	method& refused(node: usize) {
+		let solved = self.product();
+		if solved is None {
+			return;
+		}
+		let held = (solved as Some).complaint(node);
+		if held is Some {
+			let said = (solved as Some).complaints.try_index(held as Some).or_panic();
+			self.fail(said.at, "{said.message}".into());
+		}
+	}
+
 	/// How many calls the solver answered for the node `node` of the body being lowered.
 	method& calls_at(node: usize) -> usize {
 		let solved = self.product();
@@ -6120,6 +6107,7 @@ impl Lowering {
 				self.hidden_from(answer.function, signature, first + i, value, within);
 			}
 			let operand = self.expr(value, want);
+			self.refused(value);
 			let given = self.passing(answer.first + first + i);
 			self.operands.push(
 				Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(
@@ -7149,6 +7137,7 @@ impl Lowering {
 			return value;
 		}
 		let value = self.expr(node, self.typing.known.boolean);
+		self.refused(node);
 		self.fits(value.ty, self.typing.known.boolean, self.typing.evaluator.at(node));
 		value
 	}
@@ -10158,6 +10147,7 @@ impl Lowering {
 		if unset {
 			value = self.temp(ty, at);
 		}
+		self.refused(node);
 		self.fits(value.ty, ty, at);
 		self.keeps(value, ty, at);
 		let fore = if self.typing.evaluator.heads.len != 0 && self.local(binding.name) is None {

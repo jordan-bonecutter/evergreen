@@ -1011,6 +1011,37 @@ impl Solving {
 		method
 	}
 
+	/// Whether a `found` is given where a `want` is taken and fits. One that does not refuses the
+	/// expression or the statement at `node`, with what to say of it at `at`.
+	mut method& fit(
+		typing: &mut Typing,
+		found: usize,
+		want: usize,
+		node: usize,
+		at: usize,
+	) -> bool {
+		if found == want || typing.relaxed(found, want) {
+			return true;
+		}
+		let since = self.since(typing, found);
+		self.solved.refuse(node, at, typing.unfit(found, want, since.as_str(), at));
+		false
+	}
+
+	/// Refuses the condition at `node`, which gives `read`, when that is not a truth, where the
+	/// program tests it as it runs.
+	mut method& tests(typing: &mut Typing, read: Option<Typed>, node: usize) {
+		if read is Some && !self.stated {
+			self.fit(
+				typing,
+				(read as Some).ty.into_usize(),
+				typing.known.boolean,
+				node,
+				typing.evaluator.at(node),
+			);
+		}
+	}
+
 	/// Which local became a `ty` by an `as`, and where, said after a refusal that turns on it; empty
 	/// when none did.
 	method& since(typing: &Typing, ty: usize) -> String {
@@ -1678,6 +1709,7 @@ impl Solving {
 		}
 		if solved is Some {
 			self.solved.found.insert(node, solved as Some);
+			self.solved.reread(node);
 		}
 		if Self::calls(found.kind) && solved is Some && self.last is Some {
 			self.solved.note(node, self.last as Some);
@@ -1931,7 +1963,8 @@ impl Solving {
 		}
 		if found.kind == WHILE {
 			let repeat = While::of(&found);
-			self.expr(typing, repeat.condition, type_named(typing.known.boolean));
+			let test = self.expr(typing, repeat.condition, type_named(typing.known.boolean));
+			self.tests(typing, test, repeat.condition);
 			let before = self.held.clone();
 			self.loops.push(self.names.len);
 			let broke = replace(usize)(&mut self.broke, 0);
@@ -2553,13 +2586,15 @@ impl Solving {
 			read.push(Self::raw(Self::type_of(argument)));
 			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
 			all = all && (argument is Some || apart);
-			given.push(
-				if argument is Some {
-					typing.passed_as((argument as Some).ty.into_usize(), wanted, false)
-				} else {
-					wanted
+			let passed = wanted;
+			if argument is Some {
+				let found = (argument as Some).ty.into_usize();
+				passed = typing.passed_as(found, wanted, false);
+				if !(self.stated && passed == typing.rational && found == typing.integer) {
+					self.fit(typing, found, passed, value, typing.evaluator.at(value));
 				}
-			);
+			}
+			given.push(passed);
 		}
 		self.argued = arguments;
 		if !all || signature.result == 0 {
@@ -4310,6 +4345,7 @@ impl Solving {
 			return self.expr(typing, taken, expected);
 		}
 		let condition = self.expr(typing, branch.condition, type_named(typing.known.boolean));
+		self.tests(typing, condition, branch.condition);
 		let before = self.held.clone();
 		let then = self.expr(typing, branch.then, expected);
 		let ours = replace(Vec<Walked>)(&mut self.held, before);
@@ -4488,6 +4524,7 @@ impl Solving {
 		}
 		let binding = Let::of(&found);
 		self.seen.insert(node, true);
+		self.solved.reread(node);
 		let annotation = Self::any();
 		if binding.annotation != 0 {
 			annotation = type_named(self.written_value(typing, binding.annotation));
@@ -4506,6 +4543,12 @@ impl Solving {
 			typing.evaluator.opened.insert(opened, (value as Some).ty.into_usize());
 		}
 		let ty = Self::raw(if annotation is None { Self::type_of(value) } else { annotation });
+		if annotation is Some && value is Some {
+			let given = (value as Some).ty.into_usize();
+			if !typing.shapes(given, ty) {
+				self.fit(typing, given, ty, node, typing.evaluator.at(binding.value));
+			}
+		}
 		let fore = if typing.evaluator.heads.len != 0 && !self.holds(binding.name) {
 			typing.evaluator.peeked(binding.name)
 		} else {

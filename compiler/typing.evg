@@ -2645,6 +2645,28 @@ impl Typing {
 		"`{self.spoken(function, at)}` takes {wanted} arguments{self.parameter_names(function)}, found {count}".into()
 	}
 
+	/// What to say of a `found` given where a `want` is taken and does not fit: `since` says which
+	/// local became a `found` and where, empty for none.
+	mut method& unfit(found: usize, want: usize, since: str, at: usize) -> String {
+		if self.widens(found, want) {
+			return "expected `{self.show(want)}`, found `{self.show(found)}`: a union is widened only by `as ({self.show(want)})`".into();
+		}
+		if self.evaluator.ideals != 0 && self.show(want) == self.show(found) {
+			return "expected `{self.show(want)}`, found `{self.show(found)}`: the two name different values, because the one named was replaced or declared again".into();
+		}
+		if self.show(want) == self.show(found) {
+			return "expected `{self.evaluator.contrast(want, found)}`, found `{self.evaluator.contrast(found, want)}`{since}".into();
+		}
+		let formed = self.evaluator.types.all.try_index(want).or_panic().root != 0
+			|| self.evaluator.types.all.try_index(found).or_panic().root != 0;
+		let told = if formed {
+			": a struct with `&T` fields takes the least of the references it is built from, and only a `mut` one writes through them"
+		} else {
+			""
+		};
+		"expected `{self.show(want)}`, found `{self.show(found)}`{told}{self.crossing(found, want, at)}{since}".into()
+	}
+
 	/// The body `function` is declared with.
 	method& body_of(function: usize) -> usize {
 		self.evaluator.tree.declarations
