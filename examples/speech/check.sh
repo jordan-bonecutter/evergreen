@@ -17,4 +17,5 @@ trap 'rm -rf "$work"' EXIT
 cd "$here"
 "$compiler" main.evg --root "$root" ${CHECK:+--check} -o "$work/speech"
 "$work/speech" model/beckett.wav | cmp - "$here/check.out" || { "$work/speech" model/beckett.wav; exit 1; }
-echo "speech ok: ten seconds of speech transcribed token for token as onnxruntime transcribes them"
+"$work/speech" rehearse model/beckett.wav | cmp - "$here/rehearse.out" || { "$work/speech" rehearse model/beckett.wav | tr '\r' '\n'; exit 1; }
+echo "speech ok: ten seconds of speech transcribed token for token as onnxruntime transcribes them, and found and shown as it is said when heard a tenth of a second at a time over a hiss"
