@@ -1,5 +1,6 @@
 use std::{
-	async::{reactor::Reactor, source::Source, task::Task},
+	async::{reactor::Reactor, source::Source, task::Task, waker::Waker, wakes::Wakes},
+	ops::clone::Clone,
 	time::{duration::Nanoseconds, instant::Instant},
 };
 
@@ -8,11 +9,18 @@ type Context = struct {
 	task: Task;
 	deadline: Option<Instant>;
 	unwatched: Vec<Source>;
+	wakes: Option<Wakes>;
 };
 
 impl Context {
 	fn new(now: Instant) -> Self {
-		Self { now: now, task: 0, deadline: Option<Instant>::None(), unwatched: Vec<Source>::new() }
+		Self {
+			now: now,
+			task: 0,
+			deadline: Option<Instant>::None(),
+			unwatched: Vec<Source>::new(),
+			wakes: Option<Wakes>::None(),
+		}
 	}
 
 	mut method& begin(task: Task) {
@@ -54,5 +62,32 @@ impl Context {
 			reactor.watch(*source, self.task);
 		}
 		self.unwatched.clear();
+	}
+
+	/// What wakes the running task, for a wait that is neither a `Source` nor a time: the other
+	/// end of a channel keeps it and calls `wake` when there is something to take. The first one
+	/// asked for makes the executor's `Wakes`, so a program that never asks pays nothing.
+	mut method& waker() -> Waker {
+		if self.wakes is None {
+			self.wakes = Option<Wakes>::Some(Wakes::new());
+		}
+		Waker { wakes: (&self.wakes as Some).clone(), task: self.task }
+	}
+
+	/// Whether a `Waker` has woken a task that `woken` has not taken yet.
+	method& waking() -> bool {
+		match &self.wakes {
+			Some(wakes) => wakes.waiting(),
+			None => false,
+		}
+	}
+
+	/// Moves the tasks their `Waker`s woke onto `tasks` and says whether there were any: what an
+	/// executor does before it waits, and then it does not wait.
+	method& woken(tasks: &mut Vec<Task>) -> bool {
+		match &self.wakes {
+			Some(wakes) => wakes.take(tasks),
+			None => false,
+		}
 	}
 }

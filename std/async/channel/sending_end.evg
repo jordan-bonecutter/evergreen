@@ -1,0 +1,21 @@
+use std::{async::{channel::line::Line, waker::Waker}, mem::replace, sync::{arc::Arc, spin::Spin}};
+
+/// The one end every `Sender` of a channel shares: it hangs up when the last of them drops it,
+/// and wakes a receiver that waits so that it sees the end.
+type SendingEnd<T> = struct {
+	line: Arc<Spin<Line<T>>>;
+};
+
+impl<T> Drop for SendingEnd<T> {
+	method drop() {
+		let waiting = Spin<Line<T>>::with(self.line.view(), fn(
+			line: &mut Line<T>
+		) -> Option<Waker> {
+			line.sending = false;
+			replace(Option<Waker>)(&mut line.waiting, Option<Waker>::None())
+		});
+		if waiting is Some {
+			(waiting as Some).wake();
+		}
+	}
+}

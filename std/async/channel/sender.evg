@@ -1,0 +1,42 @@
+use std::{
+	async::{channel::{line::Line, sending_end::SendingEnd}, waker::Waker},
+	ops::clone::Clone,
+	result::Result,
+	sync::{arc::Arc, spin::Spin},
+};
+
+/// The end of a channel values go into. A clone sends into the same channel; the receiver sees
+/// the end once the last one is dropped, after it has taken all they sent.
+type Sender<T> = struct {
+	end: Arc<SendingEnd<T>>;
+};
+
+impl<T> Sender<T> where !lends_mut(T) {
+	/// Sends `value` and wakes the task that waits for it; gives `value` back when the receiver
+	/// is gone. It never waits, so it is called from a task's `poll`, from the code a combinator
+	/// runs, and from code that is no task at all.
+	method& send(value: T) -> Result<(), T> {
+		let waiting = Spin<Line<T>>::with(self.end.get().line.view(), fn(
+			line: &mut Line<T>
+		) -> Result<Option<Waker>, T> {
+			line.push(value)
+		})?;
+		if waiting is Some {
+			(waiting as Some).wake();
+		}
+		Result::Ok(())
+	}
+
+	/// Whether the receiver is gone, so that nothing sent will be taken.
+	method& is_closed() -> bool {
+		Spin<Line<T>>::with(self.end.get().line.view(), fn(line: &mut Line<T>) -> bool {
+			!line.receiving
+		})
+	}
+}
+
+impl<T> Clone for Sender<T> where !lends_mut(T) {
+	method& clone() -> Self {
+		Self { end: self.end.clone() }
+	}
+}

@@ -1,0 +1,34 @@
+use std::{functional::call_once::CallOnce, sync::seat::Seat};
+
+/// A `T` its holders take turns using, through a `&volatile` of this that any of them may have:
+/// a `Mutex` that looks until the `T` is free and never sleeps. It is for turns as short as a
+/// push or a pop, and it is all a single thread needs to share a `T` between the ends that hold
+/// it, where the first look always finds it free. A turn that takes this same `Spin` again would
+/// look forever, so nothing of its holders' runs inside one.
+///
+/// Who may use the `T` is `Seat`'s to prove; this adds only the looking.
+type Spin<T> = struct {
+	seat: Seat<T>;
+};
+
+impl<T> Spin<T> {
+	fn new(value: T) -> Self {
+		Self { seat: Seat<T> { data: value, word: 0 } }
+	}
+
+	fn try_take(spin: &volatile Self) -> bool ensures result => consistent(spin.seat.data) {
+		Seat<T>::take(&volatile spin.seat) == 0
+	}
+
+	/// Runs `f` on the `T` once no other holder is using it, and gives what `f` gives.
+	fn with<R, F: CallOnce<&mut T, R>>(spin: &volatile Self, f: F) -> R {
+		while !Self::try_take(spin) {}
+		let result = f(&mut spin.seat.data as &mut T);
+		Seat<T>::give(&volatile spin.seat);
+		result
+	}
+
+	method into_inner() -> T {
+		self.seat.into_inner()
+	}
+}
