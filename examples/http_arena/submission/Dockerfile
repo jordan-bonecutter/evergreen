@@ -10,9 +10,9 @@ RUN curl -fsSL -o /usr/local/bin/evg "$EVERGREEN_URL" \
     && chmod +x /usr/local/bin/evg
 WORKDIR /src
 COPY app app
-RUN cd app && evg . -o /arena
+RUN cd app && evg . --machine x86_64/v3/aes -o /arena
 
 FROM ubuntu:24.04
 COPY --from=build /arena /arena
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["/arena"]

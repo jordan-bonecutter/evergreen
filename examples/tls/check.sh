@@ -31,7 +31,7 @@ if command -v openssl > /dev/null; then
 		local wanted=$1 key=$2 roots=$3 host=$4
 		shift 4
 		local runner=${runner:-loopback}
-		local port=$((20000 + RANDOM % 20000))
+		local port=$((20000 + RANDOM % 12000))
 		openssl s_server -quiet -accept "127.0.0.1:$port" -cert "$key.pem" -key "$key.key" -www "$@" \
 			> /dev/null 2>&1 &
 		server=$!
@@ -73,7 +73,7 @@ if command -v openssl > /dev/null; then
 	served() {
 		local wanted=$1 answer=$2 key=$3
 		shift 3
-		local port=$((20000 + RANDOM % 20000)) got reply
+		local port=$((20000 + RANDOM % 12000)) got reply
 		"$work/serve" "$port" "$key.pem" "$key.key" 1 > served.txt 2>&1 &
 		server=$!
 		for wait in $(seq 50); do
