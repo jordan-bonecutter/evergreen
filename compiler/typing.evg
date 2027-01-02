@@ -1417,7 +1417,7 @@ impl Typing {
 		} else if place.perfect {
 			"this is behind a `&T`, which reads where it is taken, so it cannot be assigned: what writes through one takes a `&mut T`, or a `mut` struct where a struct holds it, as `mut Slice<u8>`"
 		} else {
-			"this is behind a `&`, so it cannot be assigned"
+			"this is behind a `&const`, which only reads, so it cannot be assigned: a reference writes where it is taken with `&mut`, and a struct holding one where it is wanted as its `mut` form, as `let items: mut Slice<u8> = ..`"
 		}
 	}
 
@@ -1926,6 +1926,33 @@ impl Typing {
 			seen.ty = type_named(wanted).or_panic();
 		}
 		seen
+	}
+
+	/// Whether a value sent `method` is lent to it only to be read. A method that takes its receiver by a perfect reference and gives a struct holding references gives one as writing as the receiver is lent, so a value is lent to be read unless what the call gives is `wanted` as something only the writing struct is.
+	mut method& read_by(
+		receiver: usize,
+		lent: usize,
+		method: usize,
+		signature: Signature,
+		wanted: usize,
+	) -> bool {
+		if self.kind(receiver) == TypeInfo::REF
+			|| !self.evaluator.types.all.try_index(lent).or_panic().mutable
+			|| !self.evaluator.types.all
+				.try_index(self.evaluator.parameter(signature, 0))
+				.or_panic()
+				.is_perfect()
+			|| signature.constant == signature.result
+		{
+			return false;
+		}
+		let writing = self.evaluator.mutable_result(method);
+		if !self.evaluator.wields(writing) {
+			return false;
+		}
+		let reads = wanted == signature.constant || self.lendable(signature.constant, wanted);
+		let writes = wanted == writing || self.lendable(writing, wanted);
+		wanted == 0 || reads || !writes
 	}
 
 	/// The type an argument that is a `found` is passed as where a `want` is taken: its own when

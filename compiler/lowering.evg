@@ -615,7 +615,7 @@ impl Lowering {
 			return holds;
 		}
 		let teller = self.typing.part(make, Declaration::TELLER);
-		self.aim(teller, subject, 1, at);
+		self.aim(teller, subject, 1, 0, at);
 		let told = self.call(teller, 1, at);
 		let number = self.typing.evaluator.eval(
 			self.typing.evaluator.tree.item(self.typing.parts(make), Declaration::NUMBER),
@@ -762,7 +762,7 @@ impl Lowering {
 				"`{self.typing.name(make)}` of `{self.typing.show(ty)}` has no `{if lent { "get" } else { "take" }}`".into(),
 			);
 		}
-		self.aim(method, value, 1, at);
+		self.aim(method, value, 1, 0, at);
 		self.call(method, 1, at)
 	}
 
@@ -6193,7 +6193,7 @@ impl Lowering {
 		}
 		let method = self.find_method(receiver.ty, name, at);
 		if !self.typing.is_ideal(method) {
-			return self.sent(receiver, method, arguments, at);
+			return self.sent(receiver, method, arguments, expected, at);
 		}
 		if self.typing.is_generic(method) {
 			if self.typing.evaluator.templated(method) is None {
@@ -6205,7 +6205,7 @@ impl Lowering {
 			}
 			return self.inferred(method, receiver, 1, arguments, expected, at);
 		}
-		self.made(receiver, method, arguments, 0, at)
+		self.made(receiver, method, arguments, 0, expected, at)
 	}
 
 	mut method& made(
@@ -6213,6 +6213,7 @@ impl Lowering {
 		method: usize,
 		known: usize,
 		given: usize,
+		expected: usize,
 		at: usize,
 	) -> Operand {
 		let values = self.typing.evaluator.arguments(known, self.draft.scope);
@@ -6223,17 +6224,23 @@ impl Lowering {
 				"`{self.typing.name(method)}` is ideal, so it must return the function to call".into(),
 			);
 		}
-		self.sent(receiver, made.id(), given, at)
+		self.sent(receiver, made.id(), given, expected, at)
 	}
 
-	mut method& sent(receiver: Operand, method: usize, given: usize, at: usize) -> Operand {
+	mut method& sent(
+		receiver: Operand,
+		method: usize,
+		given: usize,
+		expected: usize,
+		at: usize,
+	) -> Operand {
 		let count = self.typing.evaluator.tree.count(given) + 1;
 		let wanted = self.typing.evaluator.signature(method).parameters.count;
 		let receiving = self.receiving;
 		self.receiving = 0;
 		let tying = self.typing.evaluator.ideals != 0 && self.depends(method);
 		if wanted == count || (wanted != 2 && count != 2) {
-			let signature = self.aim(method, receiver, count, at);
+			let signature = self.aim(method, receiver, count, expected, at);
 			if tying {
 				signature = self.typing.tied_to(
 					method,
@@ -6249,7 +6256,7 @@ impl Lowering {
 			self.arguments(given, method, signature, 1);
 			return self.dispatch(method, signature, count, at);
 		}
-		let signature = self.aim(method, receiver, wanted, at);
+		let signature = self.aim(method, receiver, wanted, expected, at);
 		if tying {
 			let texts = self.spellings(
 				method,
@@ -6316,16 +6323,18 @@ impl Lowering {
 		}
 	}
 
-	mut method& aim(method: usize, receiver: Operand, count: usize, at: usize) -> Signature {
+	/// Passes `receiver` to `method` as its first argument, where the call is `wanted` as a type, 0 for any.
+	mut method& aim(
+		method: usize,
+		receiver: Operand,
+		count: usize,
+		wanted: usize,
+		at: usize,
+	) -> Signature {
 		let signature = self.signature(method, count, at);
 		let want = self.typing.evaluator.parameter(signature, 0);
 		let this = self.receiver(receiver, want, at);
-		if self.typing.kind(receiver.ty) != TypeInfo::REF
-			&& self.typing.evaluator.types.all.try_index(this.ty).or_panic().mutable
-			&& self.typing.evaluator.types.all.try_index(want).or_panic().is_perfect()
-			&& signature.constant != signature.result
-			&& self.typing.evaluator.wields(self.typing.evaluator.mutable_result(method))
-		{
+		if self.typing.read_by(receiver.ty, this.ty, method, signature, wanted) {
 			this.ty = self.typing.evaluator.types.lent(
 				self.typing.pointee(this.ty),
 				TypeInfo::CONSTANT,
@@ -6365,7 +6374,7 @@ impl Lowering {
 
 	mut method& send(receiver: Operand, name: str, at: usize) -> Operand {
 		let method = self.find_method(receiver.ty, name, at);
-		self.aim(method, receiver, 1, at);
+		self.aim(method, receiver, 1, 0, at);
 		self.call(method, 1, at)
 	}
 
@@ -6385,7 +6394,7 @@ impl Lowering {
 
 	mut method& send_with(receiver: Operand, name: str, argument: Operand, at: usize) -> Operand {
 		let method = self.find_method(receiver.ty, name, at);
-		self.aim(method, receiver, 2, at);
+		self.aim(method, receiver, 2, 0, at);
 		self.operands.push(argument);
 		self.call(method, 2, at)
 	}
@@ -6736,7 +6745,7 @@ impl Lowering {
 		if item != NONE {
 			return self.item_at(base, method, item, index, at);
 		}
-		let signature = self.aim(method, base, 2, at);
+		let signature = self.aim(method, base, 2, 0, at);
 		if self.depends(method) {
 			let texts = Vec<str>::new();
 			texts.push(if self.receiving == 0 { "" } else { self.spelled(self.receiving) });
@@ -6798,7 +6807,7 @@ impl Lowering {
 				"`{self.typing.show(first.ty)}` has no `{member_name(found.operator)}`{self.typing.evaluator.elsewhere(first.ty, member_name(found.operator))}".into(),
 			);
 		}
-		let signature = self.aim(found.method, first, 2, at);
+		let signature = self.aim(found.method, first, 2, 0, at);
 		let second = self.receive(other, self.typing.evaluator.parameter(signature, 1), at)
 			.or(other);
 		self.operands.push(second);
@@ -8006,7 +8015,7 @@ impl Lowering {
 				if !self.typing.is_generic(method) {
 					self.fail(at, "`{access.name}` takes no type arguments".into());
 				}
-				return self.made(receiver, method, applied.arguments, call.arguments, at);
+				return self.made(receiver, method, applied.arguments, call.arguments, expected, at);
 			}
 		}
 		if self.draft.ghost && target.kind == NAME {
