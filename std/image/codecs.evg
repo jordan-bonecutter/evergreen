@@ -1,0 +1,79 @@
+use std::image::{any::AnyImage, decoder::{decode_any, Decoder}, metadata::Metadata};
+
+/// A picture format as a value: its `name`, whether a file `claims` to be of it, and the
+/// picture and the metadata of a file, each failing with words that say why.
+type Codec = struct {
+	name: str;
+	claims: fn(str) -> bool;
+	decode: fn(str) -> Result<AnyImage, String>;
+	metadata: fn(str) -> Result<Metadata, String>;
+};
+
+/// The picture formats a program reads, asked in the order they were added.
+type Codecs = struct {
+	known: Vec<Codec>;
+};
+
+/// The picture of `file` by the decoder `D`, its fault as words.
+fn decoded<D: Decoder>(file: str) -> Result<AnyImage, String> {
+	let image = decode_any<D>(file);
+	if image is Err {
+		return Result::Err("{image as Err}".into());
+	}
+	Result::Ok(image as Ok)
+}
+
+/// The metadata of `file` by the decoder `D`, its fault as words.
+fn described<D: Decoder>(file: str) -> Result<Metadata, String> {
+	let opened = D::open(file);
+	if opened is Err {
+		return Result::Err("{opened as Err}".into());
+	}
+	Result::Ok((opened as Ok).metadata())
+}
+
+impl Codec {
+	/// The format the decoder `D` reads, called `name`.
+	fn of<D: Decoder>(name: str) -> Codec {
+		Codec { name: name, claims: D::claims, decode: decoded<D>, metadata: described<D> }
+	}
+}
+
+impl Codecs {
+	/// No formats.
+	fn new() -> Codecs {
+		Codecs { known: Vec<Codec>::new() }
+	}
+
+	mut method& add(codec: Codec) {
+		self.known.push(codec);
+	}
+
+	/// The first format whose files `file` claims to be one of.
+	method& of(file: str) -> Option<Codec> {
+		for codec in &self.known {
+			if (codec.claims)(file) {
+				return Option::Some(*codec);
+			}
+		}
+		Option::None()
+	}
+
+	/// The picture of `file` by the format it claims to be of.
+	method& decode(file: str) -> Result<AnyImage, String> {
+		let codec = self.of(file);
+		if codec is None {
+			return Result::Err("the file is of no picture format known here".into());
+		}
+		((codec as Some).decode)(file)
+	}
+
+	/// The metadata of `file` by the format it claims to be of.
+	method& metadata(file: str) -> Result<Metadata, String> {
+		let codec = self.of(file);
+		if codec is None {
+			return Result::Err("the file is of no picture format known here".into());
+		}
+		((codec as Some).metadata)(file)
+	}
+}

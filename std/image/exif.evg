@@ -1,0 +1,193 @@
+use std::image::{metadata::Place, orientation::Orientation};
+
+const MAKE: u16 = 0x010f;
+const MODEL: u16 = 0x0110;
+const ORIENTATION: u16 = 0x0112;
+const CHANGED: u16 = 0x0132;
+const DETAILS: u16 = 0x8769;
+const POSITION: u16 = 0x8825;
+const TAKEN: u16 = 0x9003;
+const LATITUDE_SIDE: u16 = 1;
+const LATITUDE: u16 = 2;
+const LONGITUDE_SIDE: u16 = 3;
+const LONGITUDE: u16 = 4;
+const BYTES: u16 = 1;
+const TEXT: u16 = 2;
+const SHORT: u16 = 3;
+const LONG: u16 = 4;
+const RATIONAL: u16 = 5;
+
+/// An Exif block, from its TIFF header: `little` says which end of a number comes first, and
+/// `first` is where its first directory begins.
+type Exif = struct {
+	bytes: str;
+	little: bool;
+	first: usize;
+};
+
+/// One entry of a directory: what it names, the type and count of its values, and where the
+/// four bytes are that hold them or say where they are.
+type Entry = struct {
+	kind: u16;
+	count: u32;
+	at: usize;
+};
+
+/// `at + count` when that fits a `usize`.
+fn past(at: usize, count: usize) -> Option<usize> {
+	if at > usize::MAX - count {
+		return Option::None();
+	}
+	Option::Some(at + count)
+}
+
+impl Exif {
+	/// The block `bytes` begins with, `None` unless it has a TIFF header.
+	fn parse(bytes: str) -> Option<Exif> {
+		if bytes.len < 8 || bytes.data[0] != bytes.data[1] {
+			return Option::None();
+		}
+		if bytes.data[0] != 'I' && bytes.data[0] != 'M' {
+			return Option::None();
+		}
+		let exif = Exif { bytes: bytes, little: bytes.data[0] == 'I', first: 0 };
+		if exif.short(2)? != 42 {
+			return Option::None();
+		}
+		exif.first = exif.long(4)?.into_usize_trunc();
+		Option::Some(exif)
+	}
+
+	/// The two byte number at `at`.
+	method& short(at: usize) -> Option<u16> {
+		let pair = self.bytes.try_after(at)?;
+		if pair.len < 2 {
+			return Option::None();
+		}
+		let near = pair.data[0].into_u16();
+		let far = pair.data[1].into_u16();
+		Option::Some(if self.little { near + far * 256 } else { near * 256 + far })
+	}
+
+	/// The four byte number at `at`.
+	method& long(at: usize) -> Option<u32> {
+		let near = self.short(at)?.into_u32();
+		let far = self.short(past(at, 2)?)?.into_u32();
+		Option::Some(if self.little { near + far * 65536 } else { near * 65536 + far })
+	}
+
+	/// The entry named `tag` of the directory at `directory`.
+	method& entry(directory: usize, tag: u16) -> Option<Entry> {
+		let count = self.short(directory)?.into_usize();
+		let entries = self.bytes.try_after(directory)?.try_after(2)?;
+		let start = self.bytes.len - entries.len;
+		for index in 0..count.min(entries.len / 12) {
+			let at = start + index * 12;
+			if self.short(at)? == tag {
+				return Option::Some(Entry {
+					kind: self.short(at + 2)?,
+					count: self.long(at + 4)?,
+					at: at + 8,
+				});
+			}
+		}
+		Option::None()
+	}
+
+	/// The text of the entry named `tag` of the directory at `directory`, without the zero
+	/// byte and the spaces that end it.
+	method& text(directory: usize, tag: u16) -> Option<str> {
+		let entry = self.entry(directory, tag)?;
+		if entry.kind != TEXT {
+			return Option::None();
+		}
+		let count = entry.count.into_usize_trunc();
+		let from = if count <= 4 { entry.at } else { self.long(entry.at)?.into_usize_trunc() };
+		let held = self.bytes.try_after(from)?;
+		if held.len < count {
+			return Option::None();
+		}
+		let text = held.slice(0, count);
+		let end = text.find(0);
+		if end is Some {
+			return Option::Some(text.slice(0, end as Some).trim());
+		}
+		Option::Some(text.trim())
+	}
+
+	/// The whole number of the entry named `tag` of the directory at `directory`, which holds
+	/// one two byte or four byte number.
+	method& number(directory: usize, tag: u16) -> Option<u32> {
+		let entry = self.entry(directory, tag)?;
+		if entry.count != 1 {
+			return Option::None();
+		}
+		if entry.kind == SHORT {
+			Option::Some(self.short(entry.at)?.into_u32())
+		} else if entry.kind == LONG {
+			self.long(entry.at)
+		} else {
+			Option::None()
+		}
+	}
+
+	method& orientation() -> Option<Orientation> {
+		Orientation::exif(self.number(self.first, ORIENTATION)?.min(65535).into_u16_trunc())
+	}
+
+	method& make() -> Option<str> {
+		self.text(self.first, MAKE)
+	}
+
+	method& model() -> Option<str> {
+		self.text(self.first, MODEL)
+	}
+
+	/// When the picture was taken, as the file writes it: `2027:01:01 12:00:00`. The time the
+	/// file was last changed when it does not say when the picture was taken.
+	method& taken() -> Option<str> {
+		let details = self.number(self.first, DETAILS);
+		if details is Some {
+			let taken = self.text((details as Some).into_usize_trunc(), TAKEN);
+			if taken is Some {
+				return taken;
+			}
+		}
+		self.text(self.first, CHANGED)
+	}
+
+	/// The degrees of the entry named `tag` of the directory at `directory`: three fractions,
+	/// of degrees, minutes and seconds.
+	method& degrees(directory: usize, tag: u16) -> Option<f64> {
+		let entry = self.entry(directory, tag)?;
+		if entry.kind != RATIONAL || entry.count != 3 {
+			return Option::None();
+		}
+		let from = self.long(entry.at)?.into_usize_trunc();
+		let total: f64 = 0.0;
+		let scale: f64 = 1.0;
+		for part in 0..3 {
+			let top = self.long(past(from, part * 8)?)?;
+			let bottom = self.long(past(from, part * 8 + 4)?)?;
+			if bottom == 0 {
+				return Option::None();
+			}
+			total += top.into_f64() / bottom.into_f64() / scale;
+			scale *= 60.0;
+		}
+		Option::Some(total)
+	}
+
+	/// Where the picture was taken.
+	method& place() -> Option<Place> {
+		let position = self.number(self.first, POSITION)?.into_usize_trunc();
+		let latitude = self.degrees(position, LATITUDE)?;
+		let longitude = self.degrees(position, LONGITUDE)?;
+		let south = self.text(position, LATITUDE_SIDE)? == "S";
+		let west = self.text(position, LONGITUDE_SIDE)? == "W";
+		Option::Some(Place {
+			latitude: if south { 0.0 - latitude } else { latitude },
+			longitude: if west { 0.0 - longitude } else { longitude },
+		})
+	}
+}

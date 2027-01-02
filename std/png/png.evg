@@ -1,7 +1,20 @@
 use std::{
-	image::{any::AnyImage, error::Error, layout::{Interleaved, Pixel}, Image},
+	image::{
+		any::AnyImage,
+		decoder::{decode as decode_as, decode_any as decode_any_as, Decoder, Described},
+		encoder::Encoder,
+		error::Error,
+		layout::Pixel,
+		metadata::{Density, Metadata, Space},
+		Image,
+	},
 	png::{
-		chunk::Chunk, chunks::Chunks, filter::scanlines, header::Header, indexed::Indexed,
+		big::load,
+		chunk::Chunk,
+		chunks::Chunks,
+		filter::{restore, scanlines, FILTERS},
+		header::Header,
+		indexed::Indexed,
 		layout::Layout,
 	},
 	zlib::{compress, decompress},
@@ -22,78 +35,256 @@ fn is_signed(file: str) -> bool ensures result => file.len >= 8 {
 	true
 }
 
-fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Result<AnyImage, Error> {
-	let layout = Layout::of(header, colours, alphas);
-	if layout is None {
-		return Result::Err(Error::PALETTE);
+/// A PNG file that is opened: what its chunks say of the picture, and how far the picture
+/// is decoded.
+type Png = struct {
+	layout: Layout;
+	packed: String;
+	lines: String;
+	used: usize;
+	woven: String;
+	plain: String;
+	pixels: String;
+	row: usize;
+	begun: bool;
+	exif: str;
+	profile: str;
+	xmp: str;
+	density: Option<Density>;
+	space: Option<Space>;
+};
+
+/// The XMP packet of the `iTXt` chunk `data` when the chunk holds one that is not
+/// compressed, else nothing.
+fn packet(data: str) -> str {
+	let keyword = "XML:com.adobe.xmp";
+	if !data.starts_with(keyword) {
+		return "";
 	}
-	let data = decompress(packed);
-	if data is None {
-		return Result::Err(Error::DATA);
+	let rest = data.after(keyword.len);
+	if rest.len < 3 || rest.data[0] != 0 || rest.data[1] != 0 {
+		return "";
 	}
-	(layout as Some).image((data as Some).as_str()).ok_or(Error::DATA)
+	let tagged = rest.after(3);
+	let language = tagged.find(0);
+	if language is None {
+		return "";
+	}
+	let named = tagged.after((language as Some) + 1);
+	let translated = named.find(0);
+	if translated is None {
+		return "";
+	}
+	named.after((translated as Some) + 1)
+}
+
+impl Decoder for Png {
+	type Fault = Error;
+
+	fn claims(file: str) -> bool {
+		is_signed(file)
+	}
+
+	fn open(file: str) -> Result<Png, Error> {
+		if !is_signed(file) {
+			return Result::Err(Error::NOT_PNG);
+		}
+		let chunks = Chunks { rest: file.after(8) };
+		let found = chunks.next();
+		if found is None {
+			return Result::Err(Error::TRUNCATED);
+		}
+		let first = found as Some;
+		if !first.intact {
+			return Result::Err(Error::CHECKSUM);
+		}
+		let read = if first.kind == Chunk::IHDR {
+			Header::parse(first.data)
+		} else {
+			Option::None()
+		};
+		if read is None {
+			return Result::Err(Error::HEADER);
+		}
+		let header = read as Some;
+		if !header.is_held() {
+			return Result::Err(Error::TOO_LARGE);
+		}
+		let colours: str = "";
+		let alphas: str = "";
+		let exif: str = "";
+		let profile: str = "";
+		let xmp: str = "";
+		let density = Option<Density>::None();
+		let space = Option<Space>::None();
+		let packed = String::new();
+		for chunk in chunks {
+			if !chunk.intact {
+				return Result::Err(Error::CHECKSUM);
+			}
+			if chunk.kind == Chunk::IEND {
+				let layout = Layout::of(header, colours, alphas).ok_or(Error::PALETTE)?;
+				return Result::Ok(Png {
+					layout: layout,
+					packed: packed,
+					lines: String::new(),
+					used: 0,
+					woven: String::new(),
+					plain: String::new(),
+					pixels: String::new(),
+					row: 0,
+					begun: false,
+					exif: exif,
+					profile: profile,
+					xmp: xmp,
+					density: density,
+					space: space,
+				});
+			}
+			let late = packed.len() > 0 && (chunk.kind == Chunk::PLTE || chunk.kind == Chunk::TRNS);
+			if late
+				|| chunk.kind == Chunk::IHDR
+				|| (chunk.kind == Chunk::TRNS
+					&& header.colour == Header::PALETTE
+					&& colours.len == 0)
+			{
+				return Result::Err(Error::ORDER);
+			}
+			if chunk.kind == Chunk::PLTE {
+				colours = chunk.data;
+			} else if chunk.kind == Chunk::TRNS {
+				alphas = chunk.data;
+			} else if chunk.kind == Chunk::IDAT {
+				packed.push_str(chunk.data);
+			} else if chunk.is_critical() {
+				return Result::Err(Error::UNKNOWN);
+			} else if chunk.kind == Chunk::EXIF {
+				exif = chunk.data;
+			} else if chunk.kind == Chunk::ICCP {
+				profile = chunk.data;
+			} else if chunk.kind == Chunk::ITXT && packet(chunk.data).len > 0 {
+				xmp = packet(chunk.data);
+			} else if chunk.kind == Chunk::PHYS && chunk.data.len == 9 && chunk.data.data[8] == 1 {
+				density = Option::Some(Density {
+					across: load(chunk.data, 0),
+					down: load(chunk.data, 4),
+				});
+			} else if chunk.kind == Chunk::SRGB && space is None {
+				space = Option::Some(Space { primaries: 1, transfer: 13 });
+			} else if chunk.kind == Chunk::CICP && chunk.data.len == 4 {
+				space = Option::Some(Space {
+					primaries: chunk.data.data[0].into_u16(),
+					transfer: chunk.data.data[1].into_u16(),
+				});
+			}
+		}
+		Result::Err(Error::TRUNCATED)
+	}
+
+	fn exhausted() -> Error {
+		Error::TOO_LARGE
+	}
+
+	method& described() -> Described {
+		Described {
+			width: self.layout.header.width,
+			height: self.layout.header.height,
+			channels: self.layout.channels(),
+			orientation: self.metadata().orientation,
+		}
+	}
+
+	method& metadata() -> Metadata {
+		let metadata = Metadata::new();
+		metadata.density = self.density;
+		metadata.space = self.space;
+		if self.exif.len > 0 {
+			metadata.read_exif(self.exif);
+		}
+		if self.xmp.len > 0 {
+			metadata.xmp = Option::Some(self.xmp.into());
+		}
+		let named = self.profile.find(0);
+		if named is Some {
+			let rest = self.profile.after((named as Some) + 1);
+			if rest.len > 1 && rest.data[0] == 0 {
+				metadata.icc = decompress(rest.after(1));
+			}
+		}
+		metadata
+	}
+
+	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Error> {
+		let header = self.layout.header;
+		let channels = self.layout.channels();
+		if !self.begun {
+			let data = decompress(self.packed.as_str()).ok_or(Error::DATA)?;
+			self.packed = String::new();
+			if header.interlaced {
+				self.woven = self.layout.woven(data.as_str()).ok_or(Error::DATA)?;
+			} else {
+				self.lines = data;
+			}
+			self.begun = true;
+		}
+		let stride = header.width * channels;
+		let to = header.height.min(self.row + (65536 / stride.max(1)).max(1));
+		if header.interlaced {
+			while self.row < to {
+				let rows = self.woven.as_str().try_after(self.row * stride).ok_or(Error::DATA)?;
+				into.store(self.row, rows.try_slice(0, stride).ok_or(Error::DATA)?, channels);
+				self.row += 1;
+			}
+			return Result::Ok(self.row);
+		}
+		let line = header.line(header.width);
+		if self.plain.len() > line {
+			let kept = String::new();
+			kept.push_str(self.plain.as_str().after(self.plain.len() - line));
+			self.plain = kept;
+		}
+		while self.row < to {
+			let rest = self.lines.as_str().try_after(self.used).ok_or(Error::DATA)?;
+			if rest.len <= line || rest.data[0] >= FILTERS {
+				return Result::Err(Error::DATA);
+			}
+			restore(
+				&mut self.plain.bytes,
+				str { data: &rest.data[1..1 + line], len: line },
+				rest.data[0],
+				header.unit(),
+				self.row > 0 && self.plain.bytes.len >= line,
+			);
+			let plain = self.plain.as_str();
+			let row = plain.after(plain.len - line);
+			if header.is_direct() && self.layout.key is None {
+				into.store(self.row, row, channels);
+			} else {
+				self.pixels.clear();
+				if !self.layout.widen(row, header.width, &mut self.pixels.bytes) {
+					return Result::Err(Error::DATA);
+				}
+				into.store(self.row, self.pixels.as_str(), channels);
+			}
+			self.used += 1 + line;
+			self.row += 1;
+		}
+		if self.row == header.height && self.used != self.lines.len() {
+			return Result::Err(Error::DATA);
+		}
+		Result::Ok(self.row)
+	}
 }
 
 /// The picture of the PNG file `file` in layout `F`: grey becomes colour and colour grey as
 /// `F` stores a colour, and an alpha the layout has no room for is dropped.
 fn decode<F: Pixel>(file: str) -> Result<Image<F>, Error> {
-	decode_any(file)?.into<F>().ok_or(Error::TOO_LARGE)
+	decode_as<Png, F>(file)
 }
 
 /// The picture of the PNG file `file` in the layout the file holds it in.
 fn decode_any(file: str) -> Result<AnyImage, Error> {
-	if !is_signed(file) {
-		return Result::Err(Error::NOT_PNG);
-	}
-	let chunks = Chunks { rest: file.after(8) };
-	let found = chunks.next();
-	if found is None {
-		return Result::Err(Error::TRUNCATED);
-	}
-	let first = found as Some;
-	if !first.intact {
-		return Result::Err(Error::CHECKSUM);
-	}
-	let read = if first.kind == Chunk::IHDR {
-		Header::parse(first.data)
-	} else {
-		Option::None()
-	};
-	if read is None {
-		return Result::Err(Error::HEADER);
-	}
-	let header = read as Some;
-	if !header.is_held() {
-		return Result::Err(Error::TOO_LARGE);
-	}
-	let colours: str = "";
-	let alphas: str = "";
-	let packed = String::new();
-	for chunk in chunks {
-		if !chunk.intact {
-			return Result::Err(Error::CHECKSUM);
-		}
-		if chunk.kind == Chunk::IEND {
-			return unpacked(header, colours, alphas, packed.as_str());
-		}
-		let late = packed.len() > 0 && (chunk.kind == Chunk::PLTE || chunk.kind == Chunk::TRNS);
-		if late
-			|| chunk.kind == Chunk::IHDR
-			|| (chunk.kind == Chunk::TRNS && header.colour == Header::PALETTE && colours.len == 0)
-		{
-			return Result::Err(Error::ORDER);
-		}
-		if chunk.kind == Chunk::PLTE {
-			colours = chunk.data;
-		} else if chunk.kind == Chunk::TRNS {
-			alphas = chunk.data;
-		} else if chunk.kind == Chunk::IDAT {
-			packed.push_str(chunk.data);
-		} else if chunk.is_critical() {
-			return Result::Err(Error::UNKNOWN);
-		}
-	}
-	Result::Err(Error::TRUNCATED)
+	decode_any_as<Png>(file)
 }
 
 /// `image` as a PNG file, in whichever layout it has.
@@ -106,30 +297,41 @@ fn encode_any(image: &AnyImage) -> Option<String> {
 	}
 }
 
-fn encode<F: Interleaved>(image: &Image<F>) -> Option<String> {
-	let indexed = Indexed::of(image);
-	let header = Header::of(image, indexed is Some);
-	if !header.is_sized() {
-		return Option::None();
-	}
-	let file = String::new();
-	for at in 0..8 {
-		file.push(SIGNATURE[at]);
-	}
-	let described = String::new();
-	header.write(&mut described);
-	let whole = Chunk::write(&mut file, Chunk::IHDR, described.as_str());
-	let lines = if indexed is Some {
-		let mapped = indexed as Some;
-		whole = Chunk::write(&mut file, Chunk::PLTE, mapped.colours.as_str()) && whole;
-		if mapped.alphas.len() > 0 {
-			whole = Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str()) && whole;
+/// `image` as a PNG file, `None` when it has no pixels or is too large for one.
+fn encode<F: Pixel>(image: &Image<F>) -> Option<String> {
+	Png::encode<F>(image, &()).to_option()
+}
+
+impl Encoder for Png {
+	type Options = ();
+	type Fault = Error;
+
+	/// `image` as a PNG file, with a palette when that is smaller.
+	fn encode<F: Pixel>(image: &Image<F>, options: &()) -> Result<String, Error> {
+		let indexed = Indexed::of(image);
+		let header = Header::of(image, indexed is Some);
+		if !header.is_sized() {
+			return Result::Err(Error::TOO_LARGE);
 		}
-		scanlines(mapped.indices.as_str(), image.width, 1, false)
-	} else {
-		scanlines(image.pixels(), image.stride(), F::channels(), true)
-	};
-	whole = Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str()) && whole;
-	whole = Chunk::write(&mut file, Chunk::IEND, "") && whole;
-	if whole { Option<String>::Some(file) } else { Option<String>::None() }
+		let file = String::new();
+		for at in 0..8 {
+			file.push(SIGNATURE[at]);
+		}
+		let described = String::new();
+		header.write(&mut described);
+		let whole = Chunk::write(&mut file, Chunk::IHDR, described.as_str());
+		let lines = if indexed is Some {
+			let mapped = indexed as Some;
+			whole = Chunk::write(&mut file, Chunk::PLTE, mapped.colours.as_str()) && whole;
+			if mapped.alphas.len() > 0 {
+				whole = Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str()) && whole;
+			}
+			scanlines(mapped.indices.as_str(), image.width, 1, false)
+		} else {
+			scanlines(image.pixels(), image.stride(), F::channels(), true)
+		};
+		whole = Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str()) && whole;
+		whole = Chunk::write(&mut file, Chunk::IEND, "") && whole;
+		if whole { Result::Ok(file) } else { Result::Err(Error::TOO_LARGE) }
+	}
 }

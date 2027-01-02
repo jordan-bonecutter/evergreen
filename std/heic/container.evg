@@ -474,6 +474,21 @@ impl Container {
 		Result::Err(Error::CODEC)
 	}
 
+	/// Whether the pictures `item` is made of say they have no chroma, looking at most `depth`
+	/// steps of derivation below it.
+	method& is_grey(item: u32, depth: usize) -> bool {
+		let kind = self.kind(item);
+		if kind is Err {
+			return false;
+		}
+		if (kind as Ok) == HVC1 {
+			let config = self.property(item, HVCC).or("");
+			return config.len > 16 && config.data[16] & 3 == 0;
+		}
+		let inputs = self.targets(item, DIMG);
+		depth > 0 && inputs.len > 0 && self.is_grey(inputs[0], depth - 1)
+	}
+
 	/// The samples of `item`, which is `depth` steps of derivation below the image asked for.
 	method& canvas(item: u32, depth: usize) -> Result<Canvas, Error> {
 		if depth > 4 {

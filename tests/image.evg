@@ -1,0 +1,311 @@
+use std::{
+	codecs::standard,
+	image::{
+		any::AnyImage,
+		codecs::{Codec, Codecs},
+		colour::Colour,
+		decoder::{decode, decode_any, Decoder, Described},
+		encoder::Encoder,
+		error::Error,
+		exif::Exif,
+		grey::Grey,
+		grey_alpha::GreyAlpha,
+		layout::Pixel,
+		metadata::Metadata,
+		orientation::Orientation,
+		oriented::Oriented,
+		rgb::Rgb,
+		rgba::Rgba,
+		sampled::{rendered, Sampled},
+		Image,
+	},
+	jpeg::{coding::Coding, Jpeg, Settings},
+	png::{chunk::Chunk, Png},
+};
+
+fn listed<S: Sampled>(picture: &S) -> String {
+	let text = String::new();
+	for y in 0..picture.height() {
+		for x in 0..picture.width() {
+			text.push_str(String::from(" {picture.colour(x, y).red}").as_str());
+		}
+		text.push_str(" /");
+	}
+	text
+}
+
+/// A picture two wide and three high whose pixels count from 1 along its rows.
+fn counted() -> Image<Grey> {
+	let image = Image<Grey>::new(2, 3).or_panic();
+	for y in 0..3 {
+		for x in 0..2 {
+			image.paint(x, y, Colour::grey((y * 2 + x + 1).into_u8_trunc(), 255));
+		}
+	}
+	image
+}
+
+fn push16(to: &mut String, value: usize) {
+	to.push((value / 256 % 256).into_u8_trunc());
+	to.push((value % 256).into_u8_trunc());
+}
+
+fn push32(to: &mut String, value: usize) {
+	push16(to, value / 65536);
+	push16(to, value % 65536);
+}
+
+/// An Exif block, most significant byte first, that gives an orientation, a maker, the time
+/// taken and a place.
+fn exif(orientation: usize) -> String {
+	let block = String::new();
+	block.push_str("MM");
+	push16(&mut block, 42);
+	push32(&mut block, 8);
+	push16(&mut block, 4);
+	push16(&mut block, 0x010f);
+	push16(&mut block, 2);
+	push32(&mut block, 6);
+	push32(&mut block, 62);
+	push16(&mut block, 0x0112);
+	push16(&mut block, 3);
+	push32(&mut block, 1);
+	push16(&mut block, orientation);
+	push16(&mut block, 0);
+	push16(&mut block, 0x8769);
+	push16(&mut block, 4);
+	push32(&mut block, 1);
+	push32(&mut block, 68);
+	push16(&mut block, 0x8825);
+	push16(&mut block, 4);
+	push32(&mut block, 1);
+	push32(&mut block, 106);
+	push32(&mut block, 0);
+	block.push_str("Maker");
+	block.push(0);
+	push16(&mut block, 1);
+	push16(&mut block, 0x9003);
+	push16(&mut block, 2);
+	push32(&mut block, 20);
+	push32(&mut block, 86);
+	push32(&mut block, 0);
+	block.push_str("2027:01:01 12:30:00");
+	block.push(0);
+	push16(&mut block, 4);
+	push16(&mut block, 1);
+	push16(&mut block, 2);
+	push32(&mut block, 2);
+	block.push_str("S");
+	block.push(0);
+	push16(&mut block, 0);
+	push16(&mut block, 2);
+	push16(&mut block, 5);
+	push32(&mut block, 3);
+	push32(&mut block, 160);
+	push16(&mut block, 3);
+	push16(&mut block, 2);
+	push32(&mut block, 2);
+	block.push_str("E");
+	block.push(0);
+	push16(&mut block, 0);
+	push16(&mut block, 4);
+	push16(&mut block, 5);
+	push32(&mut block, 3);
+	push32(&mut block, 184);
+	push32(&mut block, 0);
+	let degrees: array(usize, 12) = [33, 1, 30, 1, 0, 1, 151, 1, 15, 1, 0, 1];
+	for at in 0..12 {
+		push32(&mut block, degrees[at]);
+	}
+	block
+}
+
+/// `file`, a JPEG file, with `block` as an Exif segment behind its first marker.
+fn tagged(file: str, block: str) -> String {
+	let made = String::new();
+	if file.len < 2 {
+		return made;
+	}
+	made.push_str(file.slice(0, 2));
+	made.push(0xff);
+	made.push(0xe1);
+	push16(&mut made, block.len + 8);
+	made.push_str("Exif");
+	made.push(0);
+	made.push(0);
+	made.push_str(block);
+	made.push_str(file.after(2));
+	made
+}
+
+fn yes(holds: bool) -> str {
+	if holds { "yes" } else { "no" }
+}
+
+/// A decoder of a format made up here: two digits, the width and the height, and then a
+/// byte for each pixel.
+type Flat = struct {
+	file: str;
+	row: usize;
+};
+
+impl Decoder for Flat {
+	type Fault = Error;
+
+	fn claims(file: str) -> bool {
+		file.starts_with("F")
+	}
+
+	fn open(file: str) -> Result<Flat, Error> {
+		if file.len < 3 || !file.starts_with("F") {
+			return Result::Err(Error::HEADER);
+		}
+		Result::Ok(Flat { file: file.after(1), row: 0 })
+	}
+
+	fn exhausted() -> Error {
+		Error::TOO_LARGE
+	}
+
+	method& described() -> Described {
+		Described {
+			width: (self.file[0] & 15).into_usize(),
+			height: (self.file[1] & 15).into_usize(),
+			channels: 1,
+			orientation: Orientation::UPRIGHT,
+		}
+	}
+
+	method& metadata() -> Metadata {
+		Metadata::new()
+	}
+
+	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Error> {
+		let width = self.described().width;
+		let row = self.file.try_after(2 + self.row * width).ok_or(Error::TRUNCATED)?;
+		into.store(self.row, row.try_slice(0, width).ok_or(Error::TRUNCATED)?, 1);
+		self.row += 1;
+		Result::Ok(self.row)
+	}
+}
+
+fn main() {
+	let image = counted();
+	print("stored:{listed(&image)}\n");
+	for value in 1..9 {
+		let orientation = Orientation::exif(value.into_u16_trunc()).or_panic();
+		let shown = Oriented<Image<Grey>> { stored: counted(), orientation: orientation };
+		print("orientation {value}: {shown.width()}x{shown.height()}{listed(&shown)}\n");
+	}
+	let turned = Orientation::UPRIGHT;
+	turned.turn();
+	print("a turn is orientation 8: {yes(turned.across && !turned.down && turned.swapped)}\n");
+	print(
+		"orientation 0 and 9: {yes(Orientation::exif(0) is None && Orientation::exif(9) is None)}\n"
+	);
+
+	let view = image.view().crop(1, 1, 1, 2).or_panic();
+	print("the right column below the top:{listed(&view)}\n");
+	print("a crop past the edge: {yes(image.view().crop(1, 1, 2, 2) is None)}\n");
+	print("outside a view: alpha {view.colour(1, 0).alpha}\n");
+
+	let colours = Image<Rgba>::new(2, 1).or_panic();
+	colours.paint(0, 0, Colour { red: 255, green: 0, blue: 0, alpha: 128 });
+	colours.paint(1, 0, Colour { red: 10, green: 200, blue: 30, alpha: 255 });
+	let grey = rendered<Image<Rgba>, GreyAlpha>(&colours).or_panic();
+	print(
+		"colour as grey and alpha: {grey.pixels()[0]} {grey.pixels()[1]} {grey.pixels()[2]} {grey.pixels()[3]}\n"
+	);
+	let back = AnyImage::GreyAlpha(grey).into<Rgb>().or_panic();
+	print(
+		"and as colour again: {back.pixels()[0]} {back.pixels()[1]} {back.pixels()[2]} {back.pixels()[3]}\n"
+	);
+	let same = AnyImage::Rgba(colours).into<Rgba>().or_panic();
+	print("an image asked in its own layout: {same.pixels()[3]}\n");
+
+	let block = exif(6);
+	let read = Exif::parse(block.as_str()).or_panic();
+	print("exif: maker {read.make().or("none")}, taken {read.taken().or("none")}\n");
+	let place = read.place().or_panic();
+	print("exif place: {place.latitude} {place.longitude}\n");
+	print(
+		"exif cut short: {yes(Exif::parse(block.as_str().try_slice(0, 7).or_panic()) is None)}\n"
+	);
+	let survived: usize = 0;
+	for length in 8..block.len() {
+		let cut = Exif::parse(block.as_str().try_slice(0, length).or_panic());
+		if cut is Some {
+			let fields = cut as Some;
+			survived += (fields.place() is Some).into_usize()
+				+ (fields.taken() is Some).into_usize()
+				+ (fields.orientation() is Some).into_usize();
+		}
+	}
+	print("every shorter exif is read without a fault; {survived} fields still found\n");
+
+	let ramp = Image<Grey>::new(16, 8).or_panic();
+	for y in 0..8 {
+		for x in 0..16 {
+			ramp.paint(x, y, Colour::grey((x * 16).into_u8_trunc(), 255));
+		}
+	}
+	let options = Settings { quality: 100, halved: false, coding: Coding::STANDARD };
+	let plain = Jpeg::encode<Grey>(&ramp, &options).or_panic();
+	let upright = decode<Jpeg, Grey>(plain.as_str()).or_panic();
+	print("jpeg as stored: {upright.width}x{upright.height}\n");
+	let file = tagged(plain.as_str(), block.as_str());
+	let opened = Jpeg::open(file.as_str()).or_panic();
+	let stored = opened.described();
+	let metadata = opened.metadata();
+	print(
+		"jpeg with exif: stored {stored.width}x{stored.height}, {stored.channels} channel, maker {metadata.make.or("none".into())}, taken {metadata.taken.or("none".into())}, exif {metadata.exif.or_panic().len()} bytes\n"
+	);
+	let shown = decode<Jpeg, Rgb>(file.as_str()).or_panic();
+	let top = shown.pixel(0, 0)[0].into_i32() - upright.pixel(0, 7)[0].into_i32();
+	let bottom = shown.pixel(7, 15)[1].into_i32() - upright.pixel(15, 0)[0].into_i32();
+	print(
+		"jpeg decoded turned: {shown.width}x{shown.height}, its corners those of the stored picture: {yes(top == 0 && bottom == 0)}\n"
+	);
+	let held = decode_any<Jpeg>(file.as_str()).or_panic();
+	print("jpeg in its own layout: {held.channels()} channel, {held.width()}x{held.height()}\n");
+
+	let packed = Png::encode<Grey>(&ramp, &()).or_panic();
+	let end = packed.len() - 12;
+	let dense = String::new();
+	dense.push_str(packed.as_str().try_slice(0, end).or_panic());
+	let density = String::new();
+	push32(&mut density, 3780);
+	push32(&mut density, 3780);
+	density.push(1);
+	Chunk::write(&mut dense, Chunk::PHYS, density.as_str());
+	Chunk::write(&mut dense, Chunk::EXIF, block.as_str());
+	dense.push_str(packed.as_str().try_after(end).or_panic());
+	let png = Png::open(dense.as_str()).or_panic();
+	let said = png.metadata();
+	print(
+		"png: {said.density.or_panic().across} pixels a metre, maker {said.make.or("none".into())}, orientation swapped {yes(png.described().orientation.swapped)}\n"
+	);
+	let wide = decode<Png, Rgba>(dense.as_str()).or_panic();
+	print(
+		"png decoded turned into four channels: {wide.width}x{wide.height}, alpha {wide.pixel(0, 0)[3]}\n"
+	);
+
+	let codecs = standard();
+	codecs.add(Codec::of<Flat>("flat"));
+	let by_png = codecs.decode(packed.as_str()).or_panic();
+	let by_jpeg = codecs.decode(plain.as_str()).or_panic();
+	let by_flat = codecs.decode("F22abcd").or_panic();
+	print(
+		"by the formats known: {codecs.of(packed.as_str()).or_panic().name} {by_png.width()}x{by_png.height()}, {codecs.of(plain.as_str()).or_panic().name} {by_jpeg.width()}x{by_jpeg.height()}, {codecs.of("F22abcd").or_panic().name} {by_flat.pixels()}\n"
+	);
+	let unknown = codecs.decode("neither");
+	let short = codecs.decode("F22abc");
+	let taken = codecs.metadata(file.as_str()).or_panic().taken.or("none".into());
+	if unknown is Err {
+		print("a file of no format: {unknown as Err}\n");
+	}
+	if short is Err {
+		print("a fault of an added format: {short as Err}\n");
+	}
+	print("metadata by the formats known: taken {taken}\n");
+}

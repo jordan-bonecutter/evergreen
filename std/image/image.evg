@@ -129,6 +129,32 @@ impl<F: Pixel> Image<F> {
 		F::put(&mut self.bytes, at, colour);
 	}
 
+	/// Stores in row `y`, from its left, the pixels whose bytes are `row`, `channels` bytes
+	/// each in the order `Colour::plain` reads them; nothing outside the image.
+	mut method& store(y: usize, row: str, channels: usize) where 1 <= channels && channels <= 4 {
+		let size = F::channels();
+		let from = y * (self.width * size);
+		if y >= self.height {
+			return;
+		}
+		if F::is_plain() && channels == size {
+			let count = row.len.min(self.width * size);
+			if from <= self.bytes.len && self.bytes.len - from >= count {
+				for at in 0..count {
+					self.bytes[from + at] = row.data[at];
+				}
+			}
+			return;
+		}
+		let rest = row;
+		let x: usize = 0;
+		while x < self.width && rest.len >= channels {
+			F::put(&mut self.bytes, from + x * size, Colour::plain(rest, channels));
+			rest = rest.after(channels);
+			x += 1;
+		}
+	}
+
 	/// The whole image as a view.
 	method& view() -> View<F> {
 		View<F> {

@@ -1,6 +1,6 @@
 use std::{
 	heic::{
-		canvas::too_large,
+		canvas::Canvas,
 		container::{brands, Container},
 		error::Error,
 		kinds::{AUXC, AUXL, CDSC, EXIF, MIME, NCLX, PREM, PROF, RICC},
@@ -8,21 +8,30 @@ use std::{
 		view::View,
 	},
 	image::{
-		any::AnyImage, grey::Grey, grey_alpha::GreyAlpha, layout::Pixel, rgb::Rgb, rgba::Rgba,
+		any::AnyImage,
+		decoder::{decode as decode_as, decode_any as decode_any_as, Decoder, Described},
+		layout::Pixel,
+		metadata::{Metadata, Space},
 		Image,
 	},
 	result::Result,
 	video::mp4::reader::Reader,
 };
 
-/// A HEIC file whose boxes are read and whose primary image is not decoded yet: `width` and
-/// `height` are those of the image `decode` gives, after the file's cropping and turning.
+/// A HEIC file whose boxes are read: `width` and `height` are those of its primary image as
+/// it is shown, after the file's cropping and turning. The picture is decoded by the first
+/// `band`, which keeps its samples for the bands after it.
 type Heic = struct {
 	container: Container;
 	view: View;
 	width: usize;
 	height: usize;
 	alpha: Option<u32>;
+	canvas: Option<Canvas>;
+	veil: Option<Canvas>;
+	veiled: View;
+	given: Option<Signal>;
+	row: usize;
 };
 
 /// Whether `file` begins as a HEIF file does.
@@ -30,17 +39,25 @@ fn claims(file: str) -> bool {
 	brands(file) == 1
 }
 
-/// The primary image of the HEIC file `file` in layout `F`.
+/// The primary image of the HEIC file `file` in layout `F`, 8 bits a channel, cropped, turned
+/// and mirrored as the file says.
 fn decode<F: Pixel>(file: str) -> Result<Image<F>, Error> {
-	Heic::open(file)?.decode<F>()
+	decode_as<Heic, F>(file)
 }
 
-/// The primary image of the HEIC file `file` in the layout the file holds it in.
+/// The primary image of the HEIC file `file` in the layout the file holds it in: grey or red,
+/// green and blue, with an alpha when the file holds an alpha plane for it.
 fn decode_any(file: str) -> Result<AnyImage, Error> {
-	Heic::open(file)?.decode_any()
+	decode_any_as<Heic>(file)
 }
 
-impl Heic {
+impl Decoder for Heic {
+	type Fault = Error;
+
+	fn claims(file: str) -> bool {
+		brands(file) == 1
+	}
+
 	/// Reads the boxes of `file` and finds its primary image, decoding no picture.
 	fn open(file: str) -> Result<Heic, Error> {
 		let container = Container::parse(file)?;
@@ -71,9 +88,111 @@ impl Heic {
 			width: view.shown_width(),
 			height: view.shown_height(),
 			alpha: alpha,
+			canvas: Option::None(),
+			veil: Option::None(),
+			veiled: view,
+			given: Option::None(),
+			row: 0,
 		})
 	}
 
+	fn exhausted() -> Error {
+		Error::TOO_LARGE
+	}
+
+	method& described() -> Described {
+		let grey = self.container.is_grey(self.container.primary, 4);
+		let colours: usize = if grey { 1 } else { 3 };
+		Described {
+			width: self.view.width,
+			height: self.view.height,
+			channels: colours + (if self.alpha is Some { 1 } else { 0 }),
+			orientation: self.view.orientation(),
+		}
+	}
+
+	/// What the file says of its primary image. Its orientation is the one the file's boxes
+	/// give, which a HEIF file has in place of the one in its Exif.
+	method& metadata() -> Metadata {
+		let metadata = Metadata::new();
+		let exif = self.exif();
+		if exif is Some {
+			metadata.read_exif((exif as Some).as_str());
+		}
+		metadata.orientation = self.view.orientation();
+		metadata.xmp = self.xmp();
+		let profile = self.icc();
+		if profile is Some {
+			metadata.icc = Option::Some((profile as Some).into());
+		}
+		let described = self.container.colour(self.container.primary, NCLX);
+		if described is Some {
+			let reader = Reader::over(described as Some);
+			reader.skip(4);
+			let primaries = reader.u16();
+			let transfer = reader.u16();
+			if !reader.short {
+				metadata.space = Option::Some(Space { primaries: primaries, transfer: transfer });
+			}
+		}
+		metadata
+	}
+
+	/// The first band decodes the coded picture, and the alpha plane when `F` keeps an alpha;
+	/// each band works out the colours of some rows once and stores them as `F` does.
+	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Error> {
+		let primary = self.container.primary;
+		if self.canvas is None {
+			let made = self.container.canvas(primary, 0)?;
+			let size = self.container.extent(primary)?;
+			if made.width() != size[0] || made.height() != size[1] {
+				return Result::Err(Error::SIZE);
+			}
+			let described = self.container.colour(primary, NCLX);
+			if described is Some {
+				let reader = Reader::over(described as Some);
+				reader.skip(4);
+				let matrix = reader.u16();
+				let range = reader.byte();
+				if reader.short {
+					return Result::Err(Error::BOX);
+				}
+				self.given = Option::Some(Signal {
+					matrix: matrix.min(255).into_u8_trunc(),
+					full: range >= 128,
+				});
+			}
+			if F::has_alpha() && self.alpha is Some {
+				let item = self.alpha as Some;
+				let veil = self.container.canvas(item, 0)?;
+				let view = self.container.view(item)?;
+				if view.shown_width() != self.width
+					|| view.shown_height() != self.height
+					|| veil.width() < view.left + view.width
+					|| veil.height() < view.top + view.height
+				{
+					return Result::Err(Error::ALPHA);
+				}
+				self.veiled = view;
+				self.veil = Option::Some(veil);
+			}
+			self.canvas = Option::Some(made);
+		}
+		let from = self.row;
+		let to = self.view.height.min(from + (65536 / self.view.width.max(1)).max(1));
+		let upright = View::all(self.view.width, self.view.height);
+		upright.left = self.view.left;
+		upright.top = self.view.top;
+		self.canvas.get().paint(self.given, &upright, into, from, to)?;
+		if self.veil is Some {
+			self.veil.get().veil(&self.veiled, &self.view, into, from, to);
+		}
+		self.row = to;
+		Result::Ok(to)
+	}
+}
+
+impl Heic {
 	method& has_alpha() -> bool {
 		self.alpha is Some
 	}
@@ -124,65 +243,5 @@ impl Heic {
 	/// The XMP packet of the image.
 	method& xmp() -> Option<String> {
 		self.describing(MIME, "application/rdf+xml")
-	}
-
-	/// The primary image in the layout the file holds it in: grey or red, green and blue, with
-	/// an alpha when the file holds an alpha plane for it.
-	method& decode_any() -> Result<AnyImage, Error> {
-		let coded = self.container.canvas(self.container.primary, 0)?;
-		if coded.is_grey() {
-			if self.alpha is Some {
-				Result::Ok(AnyImage::GreyAlpha(self.decode<GreyAlpha>()?))
-			} else {
-				Result::Ok(AnyImage::Grey(self.decode<Grey>()?))
-			}
-		} else if self.alpha is Some {
-			Result::Ok(AnyImage::Rgba(self.decode<Rgba>()?))
-		} else {
-			Result::Ok(AnyImage::Rgb(self.decode<Rgb>()?))
-		}
-	}
-
-	/// The primary image in layout `F`, 8 bits a channel, cropped, turned and mirrored as the
-	/// file says: its colours are worked out once and stored as `F` stores them, and its
-	/// alpha plane is read only when `F` keeps an alpha.
-	method& decode<F: Pixel>() -> Result<Image<F>, Error> {
-		let primary = self.container.primary;
-		let made = self.container.canvas(primary, 0)?;
-		let size = self.container.extent(primary)?;
-		if made.width() != size[0] || made.height() != size[1] {
-			return Result::Err(Error::SIZE);
-		}
-		let given = Option<Signal>::None();
-		let described = self.container.colour(primary, NCLX);
-		if described is Some {
-			let reader = Reader::over(described as Some);
-			reader.skip(4);
-			let matrix = reader.u16();
-			let range = reader.byte();
-			if reader.short {
-				return Result::Err(Error::BOX);
-			}
-			given = Option::Some(Signal {
-				matrix: matrix.min(255).into_u8_trunc(),
-				full: range >= 128,
-			});
-		}
-		let image = Image<F>::try_new(self.width, self.height).map_error(too_large)?;
-		made.paint(given, &self.view, &mut image)?;
-		if F::has_alpha() && self.alpha is Some {
-			let item = self.alpha as Some;
-			let veiled = self.container.canvas(item, 0)?;
-			let view = self.container.view(item)?;
-			if view.shown_width() != self.width
-				|| view.shown_height() != self.height
-				|| veiled.width() < view.left + view.width
-				|| veiled.height() < view.top + view.height
-			{
-				return Result::Err(Error::ALPHA);
-			}
-			veiled.veil(&view, &mut image);
-		}
-		Result::Ok(image)
 	}
 }

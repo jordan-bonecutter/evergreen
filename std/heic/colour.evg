@@ -94,14 +94,17 @@ fn blend<D: Depth>(plane: &Plane<D>, near: usize, far: usize, row: &mut Vec<i64>
 	}
 }
 
-/// Writes the pixels `view` shows of `planes` to `image`, each as its layout stores a colour
-/// that nothing is seen through: the luma alone where the layout or the picture is grey. Chroma samples lie on the even luma
+/// Writes rows `from` to `to` of the rectangle of `view` of `planes` to the same rows of
+/// `image`, each pixel as its layout stores a colour that nothing is seen through: the luma
+/// alone where the layout or the picture is grey. Chroma samples lie on the even luma
 /// columns, and a luma column between two takes half of each.
 fn paint<D: Depth, F: Pixel>(
 	planes: &Planes<D>,
 	weights: &Weights,
 	view: &View,
 	image: &mut Image<F>,
+	from: usize,
+	to: usize,
 ) -> Result<(), OutOfMemory> {
 	let channels = F::channels();
 	let coloured = channels >= 3 && !planes.grey;
@@ -112,7 +115,6 @@ fn paint<D: Depth, F: Pixel>(
 		return Result::Ok(());
 	}
 	let last = blues.len - 1;
-	let stride = channels * (if view.swapped { view.height } else { 1 });
 	let luma = weights.luma;
 	let floor = weights.floor;
 	let middle = weights.middle;
@@ -123,7 +125,7 @@ fn paint<D: Depth, F: Pixel>(
 	if view.left >= planes.luma.width || view.width > planes.luma.width - view.left {
 		return Result::Ok(());
 	}
-	for row in 0..view.height {
+	for row in from..to.min(view.height) {
 		let y = view.top + row;
 		if y < planes.luma.height {
 			let near = (y / 2).min(planes.cb.height - 1);
@@ -136,16 +138,12 @@ fn paint<D: Depth, F: Pixel>(
 				blend(&planes.cb, near, far, &mut blues);
 				blend(&planes.cr, near, far, &mut reds);
 			}
-			let from = planes.luma.at(view.left, y);
-			let start = view.place(0, row) * channels;
+			let first = planes.luma.at(view.left, y);
+			let start = row * view.width * channels;
 			for column in 0..view.width {
 				let x = view.left + column;
-				let at = if view.across {
-					start - column * stride
-				} else {
-					start + column * stride
-				};
-				let base = luma * (D::value(planes.luma.samples[from + column]).into_i64() - floor)
+				let at = start + column * channels;
+				let base = luma * (D::value(planes.luma.samples[first + column]).into_i64() - floor)
 					+ half;
 				if coloured {
 					let left = (x / 2).min(last);
@@ -179,18 +177,37 @@ fn opacity(value: i64, most: i64) -> u8 {
 	((value * 510 + most) / (2 * most)).into_u8_trunc()
 }
 
-/// Writes the luma `view` shows of `planes` to the alpha of `image`: 0 is clear and the most
-/// a sample can be is opaque.
-fn veil<D: Depth, F: Pixel>(planes: &Planes<D>, view: &View, image: &mut Image<F>) {
+/// Writes to the alpha of rows `from` to `to` of `image`, which holds the rectangle of
+/// `view` as it is stored, the luma `veil` shows of `planes` where each pixel is shown: 0 is
+/// clear and the most a sample can be is opaque.
+fn veil<D: Depth, F: Pixel>(
+	planes: &Planes<D>,
+	veil: &View,
+	view: &View,
+	image: &mut Image<F>,
+	from: usize,
+	to: usize,
+) {
 	let channels = F::channels();
 	let most = planes.luma.most().into_i64();
-	for row in 0..view.height {
+	let shown = view.orientation();
+	let kept = veil.orientation();
+	for row in from..to.min(view.height) {
 		for column in 0..view.width {
-			let at = view.place(column, row) * channels;
-			let value = sample(&planes.luma, view.left + column, view.top + row).into_i64();
-			let colour = F::get(image.pixels(), at);
-			colour.alpha = opacity(value, most);
-			F::put(&mut image.bytes, at, colour);
+			let place = shown.shown(column, row, view.width, view.height);
+			let source = kept.stored(place.0, place.1, veil.width, veil.height);
+			if source is Some {
+				let found = source as Some;
+				let at = (row * view.width + column) * channels;
+				let value = sample(
+					&planes.luma,
+					veil.left + found.0,
+					veil.top + found.1,
+				).into_i64();
+				let colour = F::get(image.pixels(), at);
+				colour.alpha = opacity(value, most);
+				F::put(&mut image.bytes, at, colour);
+			}
 		}
 	}
 }
