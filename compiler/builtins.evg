@@ -37,6 +37,7 @@ fn builtin_table(types: &mut Types) -> HashMap<str, Value> {
 	table.insert("fail", Value::Builtin(builtin::FAIL));
 	table.insert("register_op", Value::Builtin(builtin::REGISTER_OP));
 	table.insert("stack_op", Value::Builtin(builtin::STACK_OP));
+	table.insert("soft_op", Value::Builtin(builtin::SOFT_OP));
 	table.insert("has_member", Value::Builtin(builtin::HAS_MEMBER));
 	table.insert("needs_drop", Value::Builtin(builtin::NEEDS_DROP));
 	table.insert("implements", Value::Builtin(builtin::IMPLEMENTS));
@@ -84,6 +85,9 @@ fn builtin_call(
 	}
 	if code == builtin::STACK_OP {
 		return builtin_stack_op(evaluator, arguments, scope, at);
+	}
+	if code == builtin::SOFT_OP {
+		return builtin_soft_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
 		return from(evaluator, code, arguments, scope, at);
@@ -888,6 +892,7 @@ fn builtin_register_op(
 		rule: Option<usize>::None(),
 		ruled: false,
 		raw: false,
+		soft: Option<usize>::None(),
 	};
 	for i in 0..evaluator.tree.count(arguments) {
 		let argument = evaluator.binding(arguments, i);
@@ -970,6 +975,7 @@ fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, a
 		rule: Option<usize>::None(),
 		ruled: false,
 		raw: false,
+		soft: Option<usize>::None(),
 	};
 	for i in 0..evaluator.tree.count(arguments) {
 		let argument = evaluator.binding(arguments, i);
@@ -989,6 +995,56 @@ fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, a
 	}
 	if !(op.emit is List) {
 		return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
+	}
+	evaluator.ops.push(op);
+	Value::Operation(evaluator.ops.len - 1)
+}
+
+/// `soft_op(f)`: an operation the machine has no instruction for. The program sees an operation
+/// like any other, and the compiler calls `f` where it is used.
+fn builtin_soft_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+	let op = OpInfo {
+		emit: Value::Unit(),
+		operands: Value::List(Ideals::empty()),
+		result: Value::Unit(),
+		clobbers: Value::List(Ideals::empty()),
+		branch: Option<usize>::None(),
+		immediate: Option<usize>::None(),
+		branch_immediate: Option<usize>::None(),
+		fold: 0,
+		corners: 0,
+		within: 0,
+		count: 0,
+		has_result: false,
+		function: 0,
+		opposite: Option<usize>::None(),
+		asked: false,
+		quotient: false,
+		remainder: false,
+		negation: false,
+		rule: Option<usize>::None(),
+		ruled: false,
+		raw: false,
+		soft: Option<usize>::None(),
+	};
+	for i in 0..evaluator.tree.count(arguments) {
+		let argument = evaluator.binding(arguments, i);
+		if argument.name == "fold" && i != 0 {
+			later(evaluator, &mut op, argument.value, scope);
+			continue;
+		}
+		let value = evaluator.eval(argument.value, scope);
+		if argument.name.len == 0 && i == 0 && value is Function {
+			op.soft = Option<usize>::Some(value.id());
+		} else if argument.name == "corners" && corner_domains(evaluator, value, &mut op) {} else {
+			return evaluator.error(
+				at,
+				"`soft_op` takes the function that computes the operation, then `fold:` and `corners:`; the machine has no instruction for it, so there are no bytes to give",
+			);
+		}
+	}
+	if op.soft is None {
+		return evaluator.error(at, "`soft_op` takes the function that computes the operation");
 	}
 	evaluator.ops.push(op);
 	Value::Operation(evaluator.ops.len - 1)

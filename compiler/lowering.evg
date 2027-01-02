@@ -388,7 +388,10 @@ impl Lowering {
 		self.typing.evaluator.functions
 			.try_index(id)
 			.or_panic().signature = Option<Signature>::Some(known);
-		let room = padded(self.typing.size(self.draft.result, at));
+		let room = padded(
+			self.typing.size(self.draft.result, at),
+			self.typing.evaluator.types.word,
+		);
 		for i in 0..signature.parameters.count {
 			let slot = self.draft.slots.try_index(i).or_panic();
 			slot.incoming = Option<usize>::Some(slot.incoming.or_panic() + room);
@@ -2206,7 +2209,10 @@ impl Lowering {
 		let incoming: usize = if open {
 			0
 		} else {
-			padded(self.typing.size(signature.result, declaration.at))
+			padded(
+				self.typing.size(signature.result, declaration.at),
+				self.typing.evaluator.types.word,
+			)
 		};
 		let framing = self.typing.evaluator.ideals != 0 && self.depends(id);
 		if framing {
@@ -2235,7 +2241,10 @@ impl Lowering {
 				name: name,
 				operand: Operand::frame(ty, place, false),
 			});
-			incoming += padded((self.draft.slots.try_index(place.slot) as Some).size);
+			incoming += padded(
+				(self.draft.slots.try_index(place.slot) as Some).size,
+				self.typing.evaluator.types.word,
+			);
 		}
 		for i in 0..signature.parameters.count {
 			let held = *self.draft.locals.try_index(i).or_panic();
@@ -5555,6 +5564,10 @@ impl Lowering {
 		let result_size = self.typing.size(signature.result, at);
 		let op = self.typing.evaluator.op_of(function);
 		if op != 0 {
+			let soft = self.typing.evaluator.ops.try_index(op).or_panic().soft;
+			if soft is Some {
+				self.request(soft as Some);
+			}
 			self.operation(
 				function,
 				Inst::invoke(Inst::OP, op, list, count, result.place, result_size),

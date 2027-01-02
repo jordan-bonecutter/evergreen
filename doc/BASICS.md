@@ -1541,6 +1541,31 @@ fn block_at(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len -
 }
 ```
 
+## Operations a machine computes in software
+
+A machine has no instruction for some operations its types must still have:
+a 64-bit sum on a machine whose registers hold 32 bits, say. Such an
+operation names the function that computes it:
+
+```evg
+method add(other: Self) -> Self
+    ensures (MIN <= self + other && self + other <= MAX) => result == self + other
+    by {trustme}
+    = soft_op(fn(self: Self, other: Self) -> Self {
+        let a = self.halves();
+        let b = other.halves();
+        made(a.low + b.low, sum_high(a.low, b.low, a.high, b.high))
+    }, fold: fold::sum);
+```
+
+`soft_op` takes the function, then `fold:` and `corners:` as `register_op`
+does. To the program it is an operation like any other: a proposition may
+use it, its `fold:` computes it at compile time, and the verifier reads its
+`ensures` and never its body. Once the program is checked, each use
+becomes a call of the function, which is inlined or not as any call is. The
+function takes and gives the operation's own types. `machines/arm32/` builds
+`u64` and `i64` this way, from operations on their two `u32` halves.
+
 ## Stack machines
 
 A machine that defines `registers` is a register machine. Any other is a
