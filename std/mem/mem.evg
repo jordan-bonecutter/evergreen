@@ -2,6 +2,10 @@ fn block_at(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len -
 	u8x16::read_le(&bytes.data[at..at + 16])
 }
 
+/// Copies the `count` bytes of `from` into `to`, which then holds a `u8` in each: sixteen at
+/// a time with the last sixteen laid over the end, a shorter run as two words or two halves
+/// that overlap in the middle, and one of under four byte by byte, so that no run costs a
+/// step for every byte.
 fn initialize(
 	to: &mut array_head(u8 | shape(u8), n: ideal count),
 	from: &array_head(u8, n: ideal count),
@@ -9,6 +13,26 @@ fn initialize(
 )
 	ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
 {
+	if count < 4 {
+		let done: usize = 0;
+		fact copied = done <= count
+			&& forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+		while done < count {
+			to[done] = from[done];
+			done += 1;
+		}
+		return;
+	}
+	if count < 8 {
+		u32::read_le(&from[0..4]).write_le(&mut to[0..4]);
+		u32::read_le(&from[count - 4..count]).write_le(&mut to[count - 4..count]);
+		return;
+	}
+	if count < 16 {
+		u64::read_le(&from[0..8]).write_le(&mut to[0..8]);
+		u64::read_le(&from[count - 8..count]).write_le(&mut to[count - 8..count]);
+		return;
+	}
 	let source = str { data: from, len: count };
 	let done: usize = 0;
 	fact blocks = done <= count
@@ -17,12 +41,7 @@ fn initialize(
 		block_at(source, done).write_le(&mut to[done..done + 16]);
 		done += 16;
 	}
-	fact copied = done <= count
-		&& forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
-	while done < count {
-		to[done] = from[done];
-		done += 1;
-	}
+	block_at(source, count - 16).write_le(&mut to[count - 16..count]);
 }
 
 ideal fn replace(T: type) -> fn(&mut T, T) -> T {

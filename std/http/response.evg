@@ -85,6 +85,9 @@ fn reason_of(status: u16) -> str {
 	""
 }
 
+/// More than the status line, `Date`, `Content-Length` and `Connection: close` come to.
+const HEAD_ROOM: usize = 192;
+
 impl Response {
 	fn new(status: u16) -> Self where 100 <= status && status <= 999 {
 		Self {
@@ -96,11 +99,19 @@ impl Response {
 		}
 	}
 
-	fn text(status: u16, body: str) -> Self where 100 <= status && status <= 999 {
+	/// A response whose body is the text `body` writes: `"{total}"` as well as a `str`. Its one
+	/// field is written as the line it is, which `Headers::add` would only find well formed.
+	fn text<M: StringBuilder>(status: u16, body: M) -> Self where 100 <= status && status <= 999 {
 		let response = Self::new(status);
-		response.headers.add("Content-Type", "text/plain; charset=utf-8");
-		response.body.push_str(body);
+		response.headers.lines.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+		body.write(&mut response.body);
 		response
+	}
+
+	/// Room for the whole response on the wire: its fields and body, and `HEAD_ROOM` for the
+	/// lines a server adds around them.
+	method& room() -> usize {
+		HEAD_ROOM + self.headers.lines.len() + self.body.len()
 	}
 
 	/// The reason phrase: what the peer `said` when this was read off the wire, else the usual
