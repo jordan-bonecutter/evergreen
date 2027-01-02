@@ -236,6 +236,32 @@ ideal fn access(
 	add_ri(X16, base, offset) ++ two(0x39000000 | kind, value, X16)
 }
 
+/// A load or a store at `base + index * by`, in one instruction where the machine has one:
+/// `by` is 1 or the size of what is moved. Nothing otherwise, and the caller adds first.
+ideal fn access_element(
+	loading: Boolean,
+	value: Register,
+	base: Register,
+	index: Register,
+	by: Integer,
+	size: Integer,
+) -> list(Byte) {
+	let fits = if value.float {
+		size == 4 || size == 8 || size == 16
+	} else {
+		size == 1 || size == 2 || size == 4 || size == 8
+	};
+	if !fits || !(by == 1 || by == size) {
+		return [];
+	}
+	let width = if size == 16 { 0x00800000 } else { scale(size) << 30 };
+	let kind = width
+		| (if value.float { 0x04000000 } else { 0 })
+		| (if loading { 0x00400000 } else { 0 })
+		| (if by == size && size != 1 { 0x1000 } else { 0 });
+	three(0x38206800 | kind, value, base, index)
+}
+
 ideal fn reach(distance: Integer, bits: Integer) -> Integer {
 	let offset = distance + 4;
 	let limit = 1 << (bits + 1);

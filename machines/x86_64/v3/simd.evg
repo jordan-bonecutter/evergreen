@@ -77,6 +77,29 @@ ideal fn through(opcode: Byte, value: Register, base: Register, size: Integer) -
 		++ memory_operand(value, base)
 }
 
+ideal fn through_element(
+	opcode: Byte,
+	value: Register,
+	base: Register,
+	index: Register,
+	by: Integer,
+	size: Integer,
+) -> list(Byte) {
+	let long = if size == 32 { 4 } else { 0 };
+	[
+		0xC4,
+		Byte::from(
+			((((value.code >> 3) ^ 1) & 1) << 7)
+				| ((((index.code >> 3) ^ 1) & 1) << 6)
+				| ((((base.code >> 3) ^ 1) & 1) << 5)
+				| MAP
+		),
+		Byte::from((15 << 3) | long | scalar(size)),
+		opcode,
+	]
+		++ element_operand(value, base, index, by)
+}
+
 ideal fn ahead(to: Register, size: Integer, distance: Integer) -> list(Byte) {
 	vex(size, if size == 8 { DOUBLE } else { PACKED }, MAP, false, to.code, XMM0, RAX)
 		++ [0x10, Byte::from(((to.code & 7) << 3) | 5)]

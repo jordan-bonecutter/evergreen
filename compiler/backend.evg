@@ -991,6 +991,9 @@ impl Backend {
 			if inst.kind == Inst::LITERAL && self.stored(routine, at) {
 				return 2;
 			}
+			if inst.kind == Inst::ELEMENT && self.reached(routine, at) {
+				return at + 2 - start;
+			}
 			if inst.kind == Inst::OP && !self.paired(routine, at) {
 				self.fail("a result word was parted from its call or its return");
 			}
@@ -1097,6 +1100,58 @@ impl Backend {
 			}
 		}
 		true
+	}
+
+	/// An element's address worked out at `at` only for the load or the store after it, which
+	/// then names the pointer and the index itself, where the machine has an instruction that
+	/// does: both become that one instruction. The value is one a register holds.
+	mut method& reached(routine: &Routine, at: usize) -> bool {
+		let element = *routine.insts.try_index(at).or_panic();
+		if element.kind != Inst::ELEMENT
+			|| at + 1 >= routine.insts.len
+			|| element.to.offset != 0
+			|| element.number >= MOST_REGISTERS
+			|| !self.homes.brief(element.to.slot, at)
+		{
+			return false;
+		}
+		let access = *(routine.insts.try_index(at + 1) as Some);
+		let loads = access.kind == Inst::LOAD;
+		if !(loads || access.kind == Inst::STORE)
+			|| access.pointer.slot != element.to.slot
+			|| access.pointer.offset != 0
+			|| access.offset != 0
+			|| access.size == 0
+		{
+			return false;
+		}
+		let value = if loads { access.to } else { access.from };
+		let home = self.home(value);
+		if home is None || value.slot == element.to.slot || value.offset != 0 {
+			return false;
+		}
+		let index = self.fetch(element.from, element.size, SECOND);
+		let pointer = self.fetch(element.pointer, 8, FIRST);
+		let encoder = if loads { self.encoders.load_element } else { self.encoders.store_element };
+		let before = self.code.bytes.len;
+		let transfer = Transfer {
+			encoder: encoder,
+			register: ((((home as Some) * MOST_REGISTERS + pointer) * MOST_REGISTERS + index)
+				* MOST_REGISTERS
+				+ element.number).into_u64(),
+			offset: 0,
+			size: access.size.into_u64(),
+		};
+		if !self.known(transfer) {
+			self.pass(*self.registers.try_index(home as Some).or_panic());
+			self.pass(*self.registers.try_index(pointer).or_panic());
+			self.pass(*self.registers.try_index(index).or_panic());
+			self.count(element.number);
+			self.count(access.size);
+			self.put(encoder, 5);
+			self.learn(transfer, before);
+		}
+		self.code.bytes.len != before
 	}
 
 	mut method& stored(routine: &Routine, at: usize) -> bool {

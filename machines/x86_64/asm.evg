@@ -90,6 +90,77 @@ ideal fn at_memory(
 		++ immediate(offset)
 }
 
+/// The bytes that name the operand `[base + index * by]` beside the register `reg`: `by` is 1,
+/// 2, 4 or 8, and `index` is not the stack pointer, which these bytes cannot name as an index.
+ideal fn element_operand(reg: Register, base: Register, index: Register, by: Integer) -> list(Byte)
+	where by == 1 || by == 2 || by == 4 || by == 8
+{
+	let power = if by == 8 { 3 } else if by == 4 { 2 } else if by == 2 { 1 } else { 0 };
+	let displaced = base.code & 7 == 5;
+	let mode = if displaced { 0x44 } else { 0x04 };
+	let displacement: list(Byte) = if displaced { [0x00] } else { [] };
+	[
+		Byte::from(mode | ((reg.code & 7) << 3)),
+		Byte::from((power << 6) | ((index.code & 7) << 3) | (base.code & 7)),
+	]
+		++ displacement
+}
+
+/// The prefix byte for an instruction whose operand is `element_operand(reg, base, index, ..)`.
+ideal fn rex_element(wide: Boolean, reg: Register, base: Register, index: Register) -> list(Byte) {
+	let width = if wide { 8 } else { 0 };
+	[
+		Byte::from(
+			0x40
+				| width
+				| (((reg.code >> 3) & 1) << 2)
+				| (((index.code >> 3) & 1) << 1)
+				| ((base.code >> 3) & 1)
+		)
+	]
+}
+
+/// Whether `[base + index * by]` is an operand: see `element_operand`.
+ideal fn is_element(index: Register, by: Integer) -> Boolean {
+	(by == 1 || by == 2 || by == 4 || by == 8) && index.code != 4
+}
+
+ideal fn load_element_through(
+	to: Register,
+	base: Register,
+	index: Register,
+	by: Integer,
+	size: Integer,
+) -> list(Byte)
+	where size == 1 || size == 2 || size == 4 || size == 8
+{
+	let opcode: list(Byte) = if size == 8 || size == 4 {
+		[0x8B]
+	} else if size == 2 {
+		[0x0F, 0xB7]
+	} else {
+		[0x0F, 0xB6]
+	};
+	rex_element(size == 8, to, base, index) ++ opcode ++ element_operand(to, base, index, by)
+}
+
+ideal fn store_element_through(
+	from: Register,
+	base: Register,
+	index: Register,
+	by: Integer,
+	size: Integer,
+) -> list(Byte)
+	where size == 1 || size == 2 || size == 4 || size == 8
+{
+	let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
+	let opcode: list(Byte) = if size == 1 { [0x88] } else { [0x89] };
+	prefix
+		++ rex_element(size == 8, from, base, index)
+		++ opcode
+		++ element_operand(from, base, index, by)
+}
+
 ideal fn store_constant_at(base: Register, offset: Integer, size: Integer, value: Integer) -> list(
 	Byte
 ) {

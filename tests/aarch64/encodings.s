@@ -92,6 +92,19 @@ stur q5, [x29, #-32]
 sub x16, x29, #512
 str q6, [x16]
 stur q7, [x6, #8]
+ldrb w0, [x1, x2]
+ldrh w3, [x4, x5, lsl #1]
+ldr w6, [x7, x9, lsl #2]
+ldr x10, [x11, x12, lsl #3]
+ldr x13, [x14, x15]
+ldr q20, [x2, x14]
+ldr q21, [x12, x15, lsl #4]
+ldr s1, [x3, x4, lsl #2]
+ldr d2, [x5, x6]
+strb w0, [x1, x2]
+str x10, [x11, x12, lsl #3]
+str s3, [x13, x15, lsl #2]
+str q22, [x19, x20]
 b.eq #4
 b.ne #12
 b.lo #-4
