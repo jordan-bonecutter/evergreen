@@ -1,8 +1,50 @@
+/// Every other run of `run` bytes in a word of `bytes`, the lowest included, as a mask.
+ideal fn alternate(run: Integer, bytes: Integer) -> Integer {
+	let mask: Integer = 0;
+	for at in 0..bytes {
+		if (at / run) % 2 == 0 {
+			mask = mask | (0xFF << (8 * at));
+		}
+	}
+	mask
+}
+
+/// A word of 2, 4 or 8 bytes with its bytes end for end: neighbouring bytes change places,
+/// then neighbouring pairs, then the two halves, so a word of the other byte order costs a
+/// few instructions and no pass through memory a byte at a time.
+ideal fn turned(bytes: Integer) -> fn(
+	machine::unsigned::Unsigned(bytes)
+) -> machine::unsigned::Unsigned(bytes) {
+	let singles = alternate(1, bytes);
+	let pairs = alternate(2, bytes);
+	fn(word: machine::unsigned::Unsigned(bytes)) -> machine::unsigned::Unsigned(bytes) {
+		let low_singles: machine::unsigned::Unsigned(bytes) = singles;
+		let value = ((word & low_singles) << 8) | ((word >> 8) & low_singles);
+		if bytes >= 4 {
+			let low_pairs: machine::unsigned::Unsigned(bytes) = pairs;
+			value = ((value & low_pairs) << 16) | ((value >> 16) & low_pairs);
+		}
+		if bytes == 8 {
+			value = (value << 32) | (value >> 32);
+		}
+		value
+	}
+}
+
 /// `T::read_le`, `T::read_be`: a `T` from exactly its bytes, least or most significant first.
 ideal fn reader(T: type, first_low: Boolean) -> fn(&const array_head(u8)) -> T {
 	if first_low == machine::has::LITTLE_ENDIAN {
 		return fn(bytes: &const array_head(u8, n: ideal size_of(T))) -> T {
 			*(&*bytes as &const T)
+		};
+	}
+	if size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8 {
+		return fn(bytes: &const array_head(u8, n: ideal size_of(T))) -> T {
+			let word = *(&*bytes as &const machine::unsigned::Unsigned(size_of(T)));
+			let held: array(machine::unsigned::Unsigned(size_of(T)), 1) = [
+				turned(size_of(T))(word)
+			];
+			*(&held[0..1] as &const T)
 		};
 	}
 	fn(bytes: &const array_head(u8, n: ideal size_of(T))) -> T {
@@ -21,6 +63,16 @@ ideal fn writer(T: type, first_low: Boolean) -> fn(T, &mut array_head(u8 | shape
 			ensures forall(i: Integer) where 0 <= i && i < size_of(T) { typeof(to[i]) == u8 }
 		{
 			*(&mut to[0..size_of(T)] as &mut (T | shape(T))) = self;
+		};
+	}
+	if size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8 {
+		return fn(self: T, to: &mut array_head(u8 | shape(u8), n: ideal size_of(T)))
+			ensures forall(i: Integer) where 0 <= i && i < size_of(T) { typeof(to[i]) == u8 }
+		{
+			let held: array(T, 1) = [self];
+			let word = *(&held[0..1] as &const machine::unsigned::Unsigned(size_of(T)));
+			*(&mut to[0..size_of(T)] as &mut (machine::unsigned::Unsigned(size_of(T))
+				| shape(machine::unsigned::Unsigned(size_of(T))))) = turned(size_of(T))(word);
 		};
 	}
 	fn(self: T, to: &mut array_head(u8 | shape(u8), n: ideal size_of(T)))
