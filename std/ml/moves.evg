@@ -46,6 +46,22 @@ ideal fn gathered_runs(
 	where s0 >= 0 && s1 >= 0 && s2 >= 0 && s3 >= 0 && base >= 0
 	where base + (d0 - 1) * s0 + (d1 - 1) * s1 + (d2 - 1) * s2 + (d3 - 1) * s3 < size
 {
+	if s3 == 1 && d3 >= 8 && d3 <= 1073741824 {
+		return fn(
+			x: &const array_head(f32, n: ideal size),
+			y: &mut array_head(f32, n: ideal d0 * d1 * d2 * d3),
+		) {
+			for i0 in 0..d0 {
+				for i1 in 0..d1 {
+					for i2 in 0..d2 {
+						let from = base + i0 * s0 + i1 * s1 + i2 * s2;
+						let to = ((i0 * d1 + i1) * d2 + i2) * d3;
+						copy(&x[from..from + d3], &mut y[to..to + d3], d3);
+					}
+				}
+			}
+		};
+	}
 	fn(
 		x: &const array_head(f32, n: ideal size),
 		y: &mut array_head(f32, n: ideal d0 * d1 * d2 * d3),
@@ -70,14 +86,16 @@ ideal fn laid(size: Integer, base: Integer, blocks: Integer, run: Integer, advan
 	&const Tensor(blocks * run),
 	&mut Tensor(size),
 )
-	where blocks >= 1 && run >= 1 && advance >= 0 && base >= 0
+	where blocks >= 1 && run >= 1 && run <= 1073741824 && advance >= 0 && base >= 0
 	where base + (blocks - 1) * advance + run <= size
 {
 	fn(x: &const Tensor(blocks * run), y: &mut Tensor(size)) {
 		for block in 0..blocks {
-			for i in 0..run {
-				y.values[base + block * advance + i] = x.values[block * run + i];
-			}
+			copy(
+				x.part(block * run, block * run + run),
+				y.part(base + block * advance, base + block * advance + run),
+				run,
+			);
 		}
 	}
 }
@@ -119,7 +137,7 @@ ideal fn copied(count: Integer) -> fn(&const Tensor(count), &mut Tensor(count))
 	}
 }
 
-/// `y` becomes `x`, four numbers at a time.
+/// `y` becomes `x`: sixteen numbers at a time, then four, then one.
 fn copy(
 	x: &const array_head(f32, n: ideal count),
 	y: &mut array_head(f32, n: ideal count),
@@ -129,6 +147,18 @@ fn copy(
 {
 	let at: usize = 0;
 	fact inside = at <= count;
+	while at + 16 <= count {
+		let a = f32x4::read_lanes(f32)(&x[at..at + 4]);
+		let b = f32x4::read_lanes(f32)(&x[at + 4..at + 8]);
+		let c = f32x4::read_lanes(f32)(&x[at + 8..at + 12]);
+		let d = f32x4::read_lanes(f32)(&x[at + 12..at + 16]);
+		f32x4::write_lanes(f32)(a, &mut y[at..at + 4]);
+		f32x4::write_lanes(f32)(b, &mut y[at + 4..at + 8]);
+		f32x4::write_lanes(f32)(c, &mut y[at + 8..at + 12]);
+		f32x4::write_lanes(f32)(d, &mut y[at + 12..at + 16]);
+		at += 16;
+	}
+	fact still_inside = at <= count;
 	while at + 4 <= count {
 		f32x4::write_lanes(f32)(f32x4::read_lanes(f32)(&x[at..at + 4]), &mut y[at..at + 4]);
 		at += 4;

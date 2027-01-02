@@ -1,0 +1,79 @@
+use std::{
+	env::try_argument,
+	ml::{numbers::numbers, onnx::{graph::metadata, model::Model}, weights::Weights},
+	time::instant::Instant,
+};
+
+const FILE: list(Byte) = read_file("reference/dpdfnet4.onnx");
+
+/// The model the bench times, which is not in the repository: see `bench.sh`.
+type Net = Model(FILE);
+
+/// The state the model's metadata says it starts from; the rest of the state starts at zero.
+const START: str = numbers(
+	metadata(FILE, "erb_norm_init") ++ "," ++ metadata(FILE, "spec_norm_init")
+);
+
+fn earlier(a: &i64, b: &i64) -> bool {
+	*a < *b
+}
+
+/// The number `text` writes in decimal, or `otherwise`.
+fn count_of(text: Option<str>, otherwise: usize) -> usize {
+	if text is None {
+		return otherwise;
+	}
+	let written = text as Some;
+	let made: usize = 0;
+	for at in 0..written.len {
+		let byte = written.data[at];
+		if byte < '0' || byte > '9' || made > 100000000 {
+			return otherwise;
+		}
+		made = made * 10 + (byte - '0').into_usize();
+	}
+	made
+}
+
+/// Runs the model on `frames` frames of noise, the state fed back, and prints how long a frame
+/// took: the median, the frame 99 in 100 are faster than, and the slowest, after ten frames run
+/// first and not counted. `bench 1000` is a thousand frames, which is the count with no argument.
+fn main() -> Result<(), String> {
+	let frames = count_of(try_argument(1), 1000).max(1);
+	let net = Net::new();
+	let start = Weights::over(START);
+	for at in 0..start.len / 4 {
+		if at < net.state_in.values.len {
+			net.state_in.values[at] = start.at(at);
+		}
+	}
+	let times = Vec<i64>::new();
+	let seed: u64 = 12345;
+	let loudest: f32 = 0.0;
+	for frame in 0..frames + 10 {
+		for at in 0..net.spec.values.len {
+			seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF;
+			net.spec.values[at] = (((seed >> 8) & 0xFFFFFF).into_u32().into_f32() / 8388608.0 - 1.0)
+				* 0.5;
+		}
+		let before = Instant::now();
+		net.run();
+		let took = (Instant::now() - before).count;
+		if frame >= 10 {
+			times.push(took);
+		}
+		for at in 0..net.spec_e.values.len {
+			loudest = loudest.max(net.spec_e.values[at].abs());
+		}
+		net.state_in.copy_from(&net.state_out);
+	}
+	times.sort_by(earlier);
+	let count = times.len;
+	if count == 0 {
+		return Result::Err("no frames");
+	}
+	print(
+		"{count} frames: median {times[count / 2] / 1000} us, 99 in 100 within {times[count - 1 - count / 100] / 1000} us, slowest {times[count - 1] / 1000} us; loudest output {loudest}\n"
+	);
+	Result::Ok(())
+}
