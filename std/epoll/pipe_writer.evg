@@ -1,0 +1,56 @@
+use platform::{epoll::{NON_BLOCKING, SET_STATUS, fcntl}, system::{close, write}};
+use std::{
+	async::{context::Context, source::Source, task::Task},
+	epoll::{sends::Sends, waits::answered},
+	io::{io_error::IoError, write::Write},
+	ops::close::abandon,
+	result::Result,
+};
+
+/// The end of a pipe that is written to, on the epoll reactor: a write into a full pipe waits
+/// for room instead. It is closed when dropped, and its reader then reads the end.
+type PipeWriter = struct {
+	descriptor: isize;
+	watcher: Option<Task>;
+} where {
+	fact open = self.descriptor >= 0;
+};
+
+impl PipeWriter {
+	/// Takes `writer` over and makes its writes never block; closes it when the system refuses.
+	fn new(writer: std::process::pipe_writer::PipeWriter) -> Result<PipeWriter, IoError> {
+		let failed = IoError::check(fcntl(writer.descriptor, SET_STATUS, NON_BLOCKING));
+		if failed is Some {
+			abandon(writer);
+			return Result::Err(failed as Some);
+		}
+		Result::Ok(Self { descriptor: writer.released(), watcher: Option<Task>::None() })
+	}
+}
+
+impl Write for PipeWriter {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		let count = write(self.descriptor, bytes.data, bytes.len);
+		if count < 0 {
+			return Result::Err(IoError::of(count));
+		}
+		Result::Ok(count.into_usize())
+	}
+}
+
+impl Sends for PipeWriter {
+	mut method& send(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>> {
+		let sent = answered(self.write(bytes));
+		if sent is Some {
+			return sent;
+		}
+		context.wake_on(Source(self.descriptor), &mut self.watcher);
+		Option::None()
+	}
+}
+
+impl Drop for PipeWriter {
+	method drop() {
+		close(self.descriptor);
+	}
+}

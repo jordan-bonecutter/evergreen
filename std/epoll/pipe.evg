@@ -1,0 +1,73 @@
+use platform::system::{close, read_bytes};
+use std::{
+	async::{context::Context, source::Source, task::Task},
+	epoll::waits::{Waits, answered},
+	io::{io_error::IoError, read::Read},
+	ops::close::abandon,
+	result::Result,
+};
+
+/// The end of a pipe that is read, on the epoll reactor: a read of nothing waits for the pipe
+/// instead. It is any descriptor that is read and is no socket: a child's output, standard
+/// input, an eventfd or a pipe that code outside the program writes to wake it. A read of
+/// `Ok(0)` is the end, every writer being gone. It is closed when dropped.
+type Pipe = struct {
+	descriptor: isize;
+	watcher: Option<Task>;
+} where {
+	fact open = self.descriptor >= 0;
+};
+
+impl Pipe {
+	/// Takes `pipe` over and makes its reads never block; closes it when the system refuses.
+	fn new(pipe: std::process::pipe::Pipe) -> Result<Pipe, IoError> {
+		let failed = pipe.without_waiting();
+		if failed is Some {
+			abandon(pipe);
+			return Result::Err(failed as Some);
+		}
+		Result::Ok(Self { descriptor: pipe.released(), watcher: Option<Task>::None() })
+	}
+
+	mut method& receive(
+		context: &mut Context,
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Option<Result<usize, IoError>> {
+		let received = self.read(into, room);
+		self.settle(context, received)
+	}
+}
+
+impl Read for Pipe {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		let count = read_bytes(self.descriptor, into, room);
+		if count < 0 {
+			return Result::Err(IoError::of(count));
+		}
+		Result::Ok(count.into_usize())
+	}
+}
+
+impl Waits for Pipe {
+	mut method& settle<T>(
+		context: &mut Context,
+		done: Result<T, IoError>,
+	) -> Option<Result<T, IoError>> {
+		let answer = answered(done);
+		if answer is Some {
+			return answer;
+		}
+		context.wake_on(Source(self.descriptor), &mut self.watcher);
+		Option::None()
+	}
+}
+
+impl Drop for Pipe {
+	method drop() {
+		close(self.descriptor);
+	}
+}

@@ -1,5 +1,7 @@
 use std::{
-	async::{reactor::Reactor, source::Source, task::Task, waker::Waker, wakes::Wakes},
+	async::{
+		reactor::Reactor, sides::Sides, source::Source, task::Task, waker::Waker, wakes::Wakes,
+	},
 	ops::clone::Clone,
 	time::{duration::Nanoseconds, instant::Instant},
 };
@@ -9,6 +11,7 @@ type Context = struct {
 	task: Task;
 	deadline: Option<Instant>;
 	unwatched: Vec<Source>;
+	sided: Vec<Sides>;
 	wakes: Option<Wakes>;
 };
 
@@ -19,6 +22,7 @@ impl Context {
 			task: 0,
 			deadline: Option<Instant>::None(),
 			unwatched: Vec<Source>::new(),
+			sided: Vec<Sides>::new(),
 			wakes: Option<Wakes>::None(),
 		}
 	}
@@ -62,6 +66,17 @@ impl Context {
 			reactor.watch(*source, self.task);
 		}
 		self.unwatched.clear();
+		for sides in self.sided.iter() {
+			reactor.watch_sides(*sides);
+		}
+		self.sided.clear();
+	}
+
+	/// Asks for a source to be watched a side at a time, as `sides` says: the two halves of a
+	/// stream are two tasks' to wait on, and each asks with what it knows of both. It replaces
+	/// any watch of the source, so it is asked again only when a side changes.
+	mut method& wake_on_sides(sides: Sides) {
+		self.sided.push(sides);
 	}
 
 	/// What wakes the running task, for a wait that is neither a `Source` nor a time: the other

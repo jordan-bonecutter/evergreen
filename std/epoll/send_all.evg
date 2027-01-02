@@ -1,0 +1,29 @@
+use std::{
+	async::{context::Context, future::Future},
+	epoll::{outbox::Outbox, sends::Sends},
+	io::io_error::IoError,
+};
+
+/// All of some bytes written to anything the reactor sends through, a `Stream`, a `WriteHalf`
+/// or a `PipeWriter`: gives the sink back beside the error that stopped it, if one did.
+/// `write_all` is the same for the stream under a `BufReader`.
+type SendAll<W: Sends> = struct {
+	sink: Option<W>;
+	outbox: Outbox;
+};
+
+impl<W> Future for SendAll<W> {
+	type Out = (W, Option<IoError>);
+
+	mut method& poll(context: &mut Context) -> Option<(W, Option<IoError>)> {
+		if self.sink is None {
+			return Option::None();
+		}
+		let flushed = self.outbox.flush(&mut self.sink as Some, context)?;
+		Option::Some((self.sink.take(), flushed))
+	}
+}
+
+fn send_all<W: Sends>(sink: W, bytes: String) -> SendAll<W> {
+	SendAll<W> { sink: Option<W>::Some(sink), outbox: Outbox::new(bytes) }
+}

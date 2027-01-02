@@ -1,0 +1,66 @@
+use std::{
+	async::{context::Context, future::Future, race::capital},
+	ideal::{value::Value, arm::Arm, fn_builder::FnBuilder, pattern_builder::PatternBuilder},
+};
+
+/// One future that is any of several kinds, for the tasks of an executor, which holds one type:
+/// a pattern with a variant per kind `(name, F)`, named for it with a capital letter and holding
+/// an `F`, that is a `Future` of what every kind gives.
+///
+/// ```evg
+/// type Job = Work([("tick", returnof(tick)), ("wire", Wire)]);
+///
+/// tasks.spawn(Job::Wire(wire));
+/// ```
+///
+/// A poll is one `match` and a direct call of the kind inside; nothing is allocated.
+ideal fn Work(kinds: list((list(Byte), type))) -> type {
+	if kinds.len() == 0 {
+		fail("a `Work` is of at least one kind, as in `Work([(\"tick\", Tick)])`");
+	}
+	let made = PatternBuilder::new();
+	let Lead = kinds[0].1;
+	for kind in kinds {
+		let F = kind.1;
+		if !implements(F, Future) {
+			fail("the kind `", kind.0, "` is a `", F, "`, which is no `Future`");
+		}
+	}
+	for kind in kinds {
+		let F = kind.1;
+		if F::Out != Lead::Out {
+			fail(
+				"the kind `",
+				kind.0,
+				"` gives a `",
+				F::Out,
+				"` and `",
+				kinds[0].0,
+				"` a `",
+				Lead::Out,
+				"`: the kinds of a `Work` all give one type, since it is one future; give them a pattern of their own to agree on",
+			);
+		}
+	}
+	let arms: list(Arm) = [];
+	for kind in kinds {
+		let F = kind.1;
+		made = made.add_variant(capital(kind.0), [F]);
+		arms = arms
+			++ [
+				Arm::returning(
+					capital(kind.0),
+					FnBuilder::new().value(
+						Value::method_call(Value::payload([]), "poll", [Value::parameter(1)])
+					).steps,
+				)
+			];
+	}
+	let polled = FnBuilder::new().returning(Option<Lead::Out>).match_on(0, arms);
+	made.build() impl Future {
+		type Out = Lead::Out;
+
+		mut method& poll(context: &mut Context) -> Option<Lead::Out>
+			= polled.with_argument(&mut Self).with_argument(&mut Context).build();
+	}
+}
