@@ -2094,7 +2094,7 @@ impl Solving {
 			return Self::solved(typing.evaluator.types.never);
 		}
 		if found.kind == ASSIGN {
-			self.assign(typing, Assign::of(&found));
+			self.assign(typing, Assign::of(&found), typing.evaluator.at(node));
 			return Self::unsolved();
 		}
 		if found.kind == BINARY {
@@ -2201,7 +2201,7 @@ impl Solving {
 		typed is None || (typed as Some).indirect
 	}
 
-	mut method& assign(typing: &mut Typing, assign: Assign) {
+	mut method& assign(typing: &mut Typing, assign: Assign, at: usize) {
 		self.aimed = !self.stated
 			&& typing.evaluator.tree.nodes.try_index(assign.target).or_panic().kind == FIELD;
 		self.target = assign.target;
@@ -2260,6 +2260,14 @@ impl Solving {
 		} else {
 			self.expr(typing, assign.value, Self::type_of(target))
 		};
+		let takes = if rank is Some {
+			Self::type_of(self.held.try_index(rank as Some).or_panic().typed)
+		} else {
+			Self::type_of(target)
+		};
+		if takes is Some && given is Some && !self.restores(rank, Self::type_of(given)) {
+			self.fit(typing, (given as Some).ty.into_usize(), Self::raw(takes), assign.value, at);
+		}
 		self.restored(typing, assign.target, Self::type_of(given));
 		let onto = *typing.evaluator.tree.nodes.try_index(assign.target).or_panic();
 		if onto.kind != NAME || !self.holds(Named::of(&onto).name) {
@@ -2271,6 +2279,18 @@ impl Solving {
 			typing.renewed(Named::of(&onto).name, assign.target);
 			self.turned(typing, Named::of(&onto).name, typing.evaluator.at(assign.target));
 		}
+	}
+
+	/// Whether assigning a `given` to the local at `rank`, whose type an `as` changed, gives it
+	/// back the type it was declared with: it does when `given` is that type. What is assigned
+	/// is otherwise to fit the type the local has once the value is read, which may change it.
+	method& restores(rank: Option<usize>, given: Option<TypeId>) -> bool {
+		if rank is None {
+			return false;
+		}
+		let declared = *self.declared.try_index(rank as Some).or_panic();
+		!Self::same(Self::type_of(self.held.try_index(rank as Some).or_panic().typed), declared)
+			&& Self::same(given, declared)
 	}
 
 	/// An assignment to a local that an `as` changed: given a value of its declared type, the
