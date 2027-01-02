@@ -4,30 +4,40 @@ use platform::{
 };
 use std::{
 	async::future::Future,
-	epoll::driven::Driven,
+	epoll::{Epoll, driven::Driven},
 	time::instant::Instant,
 	ui::{
-		android::{drawing::Drawing, outside::Outside, say::say},
+		android::{drawing::Drawing, say::say},
 		app::App,
 		event::Event,
 		feeds::Feeds,
 		gles::{area::Area, external::External, sample::Sample},
 		native::{stage::Stage, layout::{GROWN, OVERLONG, STRAYED}},
+		running::Running,
+		working::Working,
 	},
 };
 
-type Session<M: Clone, A: App<M> + Outside> = struct {
+/// An activity's app as it runs: its stage, what it draws into while it has a window, and its
+/// tasks, on an executor whose one descriptor the main thread's looper watches.
+type Session<M: Clone, A: App<M>, W: Future> = struct {
 	stage: Stage<M, A>;
 	display: EglDisplay;
 	drawing: Option<Drawing>;
 	content: Option<ContentRect>;
 	scale: f32;
-	tasks: Driven<A::Work>;
+	tasks: Driven<Running<W>>;
+	working: Working<M, W>;
 	armed: Option<Instant>;
-} where A::Work::Out == M;
+} where W::Out == M;
 
-impl<M, A> Session<M, A> {
-	fn new(stage: Stage<M, A>, tasks: Driven<A::Work>, scale: f32) -> Self {
+impl<M, A, W> Session<M, A, W> where !lends_mut(M) && !lends_mut(W) {
+	fn new(
+		stage: Stage<M, A>,
+		tasks: Driven<Running<W>>,
+		working: Working<M, W>,
+		scale: f32,
+	) -> Self {
 		Self {
 			stage: stage,
 			display: egl::display(),
@@ -35,6 +45,7 @@ impl<M, A> Session<M, A> {
 			content: Option<ContentRect>::None(),
 			scale: scale,
 			tasks: tasks,
+			working: working,
 			armed: Option<Instant>::None(),
 		}
 	}
@@ -50,10 +61,7 @@ impl<M, A> Session<M, A> {
 			say("no surface\0");
 		} else {
 			self.stage.most = self.stage.most.min(self.drawing.get().renderer.most);
-			let lives = self.stage.app.lives();
-			if lives is Some {
-				(lives as Some).attach();
-			}
+			self.stage.environment.lives.attach();
 		}
 		host.frame();
 	}
@@ -61,10 +69,7 @@ impl<M, A> Session<M, A> {
 	mut method& close_drawing() {
 		if self.drawing is Some {
 			let drawing = self.drawing.take();
-			let lives = self.stage.app.lives();
-			if lives is Some {
-				(lives as Some).detach();
-			}
+			self.stage.environment.lives.detach();
 			drawing.close(self.display);
 		}
 	}
@@ -136,11 +141,6 @@ impl<M, A> Session<M, A> {
 			return;
 		}
 		let samples = self.samples();
-		let lives = self.stage.app.lives();
-		let feeds = match lives {
-			Some(held) => Option<&Feeds>::Some(&held.feeds),
-			None => Option<&Feeds>::None(),
-		};
 		let drawing = self.drawing.get();
 		let shown = drawing.show(
 			self.display,
@@ -149,7 +149,7 @@ impl<M, A> Session<M, A> {
 			&self.stage.list.pictures,
 			&externals,
 			&self.stage.list.frames,
-			feeds,
+			Option<&Feeds>::Some(&self.stage.environment.lives.feeds),
 			&mut samples,
 			area,
 			height,
@@ -168,35 +168,21 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& sized() {
-		let lives = self.stage.app.lives();
-		if lives is None {
-			return;
-		}
-		let sizes = (lives as Some).feeds.sizes();
+		self.stage.environment.lives.feeds.gather();
+		let sizes = self.stage.environment.lives.feeds.sizes();
 		self.stage.sized(sizes);
 	}
 
 	mut method& externals() -> Vec<Option<External>> {
-		let lives = self.stage.app.lives();
-		if lives is None {
-			return Vec<Option<External>>::new();
-		}
-		(lives as Some).externals(&self.stage.list.lives)
+		self.stage.environment.lives.externals(&self.stage.list.lives)
 	}
 
 	mut method& samples() -> Vec<Sample> {
-		let lives = self.stage.app.lives();
-		if lives is None {
-			return Vec<Sample>::new();
-		}
-		(lives as Some).samples()
+		self.stage.environment.lives.samples()
 	}
 
 	mut method& answered(samples: Vec<Sample>) {
-		let lives = self.stage.app.lives();
-		if lives is Some {
-			(lives as Some).answered(samples);
-		}
+		self.stage.environment.lives.answered(samples);
 	}
 
 	method& origin(host: &mut Host) -> (f32, f32) {
@@ -295,33 +281,19 @@ impl<M, A> Session<M, A> {
 		self.armed = due;
 	}
 
+	/// Runs the tasks as far as they go without waiting and asks for a frame when an update
+	/// changed the page or a task asked for one. A task that only moved bytes asks for nothing.
 	mut method& settle(host: &mut Host) {
-		while true {
-			let work = self.stage.app.work();
-			while work is Some {
-				self.tasks.spawn(work as Some);
-				work = self.stage.app.work();
-			}
-			let done = self.tasks.ready();
-			if done is None {
-				break;
-			}
-			self.stage.tell(done as Some);
-		}
-		host.listen(&self.stage.app.listens());
-		if self.stage.changed && self.drawing is Some {
+		self.working.settle<A, Epoll>(&mut self.tasks.executor, &mut self.stage);
+		self.tasks.arm();
+		let asked = self.working.redrawn();
+		if (self.stage.changed || asked) && self.drawing is Some {
 			host.frame();
 		}
 	}
-
-	mut method& hear(descriptor: isize, host: &mut Host) {
-		self.stage.app.heard(descriptor);
-		self.stage.changed = true;
-		self.settle(host);
-	}
 }
 
-impl<M, A> Guest for Session<M, A> {
+impl<M, A, W> Guest for Session<M, A, W> where !lends_mut(M) && !lends_mut(W) {
 	mut method& started(host: &mut Host) {
 		self.start(host);
 		say("created\0");
@@ -330,12 +302,8 @@ impl<M, A> Guest for Session<M, A> {
 	mut method& destroyed(host: &mut Host) {
 		self.lose(host);
 		host.forget();
-		self.stage.app.destroyed();
 		self.closed(host);
-		let lives = self.stage.app.lives();
-		if lives is Some {
-			(lives as Some).end();
-		}
+		self.stage.environment.lives.end();
 	}
 
 	mut method& window_created(host: &mut Host) {
@@ -361,10 +329,6 @@ impl<M, A> Guest for Session<M, A> {
 
 	mut method& frame(host: &mut Host, nanoseconds: u64) {
 		self.tick(Instant { nanoseconds: nanoseconds }, host);
-	}
-
-	mut method& heard(host: &mut Host, descriptor: isize) {
-		self.hear(descriptor, host);
 	}
 
 	mut method& worked(host: &mut Host) {

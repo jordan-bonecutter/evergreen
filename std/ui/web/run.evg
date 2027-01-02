@@ -1,6 +1,6 @@
 use platform::{assets::Assets, dom::{create, frame, insert, remove, set_text, surface, wait}};
 use std::{
-	async::{executor::Executor, source::Source},
+	async::{executor::Executor, future::Future, source::Source},
 	functional::call_once::CallOnce,
 	event_field::field,
 	font::Font,
@@ -8,7 +8,10 @@ use std::{
 		app::App,
 		environment::Environment,
 		native::{faces::Faces, loaded::Loaded, stage::Stage},
-		web::{browser::Browser, outside::Outside, screen::Screen},
+		running::Running,
+		tasks::Tasks,
+		web::{browser::Browser, screen::Screen},
+		working::Working,
 	},
 };
 
@@ -23,7 +26,10 @@ fn shown(text: str) {
 	insert(0, TEXT_NODE, 0);
 }
 
-fn opened<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) -> Option<Screen<M, A>> {
+fn opened<M: Clone, A: App<M>, W: Future, F: CallOnce<(&mut Environment, Tasks<W>), A>>(
+	start: F,
+	tasks: Tasks<W>,
+) -> Option<Screen<M, A>> {
 	let assets = Assets::here();
 	let file = assets.read(FONT);
 	if file is Err {
@@ -42,7 +48,7 @@ fn opened<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) -> Op
 		return Option::None();
 	}
 	let environment = Environment::new(Faces::new(font.or_panic(), Vec<Loaded>::new()), assets);
-	let app = start(&mut environment);
+	let app = start(&mut environment, tasks);
 	if surface(CANVAS) == 0 {
 		shown("This page cannot draw: the browser gave it no WebGL2 canvas.");
 		return Option::None();
@@ -56,37 +62,34 @@ fn opened<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) -> Op
 	Option::Some(screen)
 }
 
-fn settled<M: Clone, A: App<M> + Outside>(
+/// Runs the tasks as far as they go without waiting and asks for a frame when an update
+/// changed the page or a task asked for one.
+fn settled<M: Clone, A: App<M>, W: Future>(
 	screen: &mut Screen<M, A>,
-	tasks: &mut Executor<A::Work, Browser>,
-) where A::Work::Out == M {
-	while true {
-		let work = screen.stage.app.work();
-		while work is Some {
-			tasks.spawn(work.or_panic());
-			work = screen.stage.app.work();
-		}
-		let done = tasks.ready();
-		if done is None {
-			break;
-		}
-		screen.stage.tell(done.or_panic());
-	}
-	if screen.stage.changed {
+	working: &mut Working<M, W>,
+	tasks: &mut Executor<Running<W>, Browser>,
+) where W::Out == M && !lends_mut(M) && !lends_mut(W) {
+	working.settle<A, Browser>(tasks, &mut screen.stage);
+	let asked = working.redrawn();
+	if screen.stage.changed || asked {
 		frame();
 	}
 }
 
-fn run<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>>(start: F)
-	where A::Work::Out == M
+/// Draws the app `start` makes into the page's canvas and runs it: `start` is given the
+/// environment and the `Tasks` the app starts work on, of a type `W` it names there
+/// (`Pending<M>` for none); each task runs on the page's `Browser` reactor.
+fn run<M: Clone, A: App<M>, W: Future, F: CallOnce<(&mut Environment, Tasks<W>), A>>(start: F)
+	where W::Out == M && !lends_mut(M) && !lends_mut(W)
 {
-	let opened = opened<M, A, F>(start);
+	let working = Working<M, W>::new();
+	let opened = opened<M, A, W, F>(start, working.tasks.clone());
 	if opened is None {
 		return;
 	}
 	let screen = opened.or_panic();
-	let tasks = Executor<A::Work, Browser>::new(Browser::new());
-	settled<M, A>(&mut screen, &mut tasks);
+	let tasks = Executor<Running<W>, Browser>::new(Browser::new());
+	settled<M, A, W>(&mut screen, &mut working, &mut tasks);
 	while true {
 		let target = wait();
 		if field("type") == "woke" {
@@ -94,6 +97,6 @@ fn run<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>>(start: F
 		} else {
 			screen.take(target);
 		}
-		settled<M, A>(&mut screen, &mut tasks);
+		settled<M, A, W>(&mut screen, &mut working, &mut tasks);
 	}
 }

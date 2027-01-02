@@ -20,10 +20,6 @@ type Counter = struct {
     count: isize;
 };
 
-impl Outside for Counter {
-    type Work = Pending<isize>;
-}
-
 impl App<isize> for Counter {
     mut method& update(step: isize, event: &Event, environment: &mut Environment) {
         self.count += step;
@@ -42,7 +38,9 @@ impl App<isize> for Counter {
 }
 
 fn main() {
-    run(fn(environment: &mut Environment) -> Counter { Counter { count: 0 } });
+    run(fn(environment: &mut Environment, tasks: Tasks<Pending<isize>>) -> Counter {
+        Counter { count: 0 }
+    });
 }
 ```
 
@@ -103,6 +101,7 @@ owns it, because layout and drawing read it too:
 
 | `Environment` | |
 |---|---|
+| `lives: Lives` | the activity's live pictures and feeds on Android (Live pictures, Streamed frames): `std::ui::lives::Lives` is `std::ui::android::lives::Lives` there, and elsewhere a type with nothing in it whose `live` and `frames` refuse to compile, saying that only Android has them |
 | `faces: Faces` | the platform font, the fallback the platform finds itself, and the faces the app added: `faces.add(Loaded { face, font })` appends one (false when the face is the platform's, already there, or the table holds 65535), and the next frame lays the page out in it. Faces are never taken away, so every glyph already cached keeps its face |
 | `read(name) -> Result<String, ReadError>` | a file the app ships with it, by a relative name: beside the program (`argument(0)`'s directory) on Linux, Windows and WASI, in the bundle on iOS, fetched beside the program on the web, from the APK's `assets/` on Android (`AAssetManager_open` on the asset manager the activity holds, no JNI). A name that is empty, absolute, holds `\`, a NUL, or an empty, `.` or `..` part is `ReadError::Refused` on every platform, before the platform is asked, so no name reaches above the program (`stays_inside(name)` is that check). Where files sit beside the program, a failure is `ReadError::Io` with the system's `IoError`; Android and the web say no why, so a missing or unreadable asset and an answer that is not 2xx are `ReadError::Unavailable`, as is every read of `Assets::here()` on Android, which has no VM to ask for an asset manager |
 
@@ -112,33 +111,33 @@ platform reads it back; the rest stays where it is:
 
 - **Model-shaped**, the app's own state: `scale(platform)` stays an `App`
   function of the model, asked every frame, not a field to set.
-- **Platform-shaped**, lifecycle: `created`, `destroyed`, `work`, `listens`,
-  `heard` stay on each platform's `Outside`.
-- **Not yet**: the time zone is the process's (`TimeZone::system`), a paste
-  will be a message, and Android's `Lives` (a GL-bound resource) waits on
-  `Outside::lives` until a second platform has live pictures.
+- **Platform-shaped**, what `start` is given beside the environment: the
+  `Tasks` the app starts work on (Tasks, below) and, on Android, the
+  activity's `Java` side. The app has no lifecycle methods: it is made by
+  `start` and dropped when its activity is.
+- **Here by type**: `lives` is Android's `Lives` (Live pictures), and a type
+  with nothing in it elsewhere, whose `live` and `frames` refuse to compile
+  until a second platform has live pictures.
+- **Not yet**: the time zone is the process's (`TimeZone::system`) and a
+  paste will be a message.
 
 ## Using it
 
 On the web a program is built with `--machine wasm32 --platform wasm32-web`
 and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` is
 `std::ui::web::run::run(start)`. Every platform's `run` takes `start`, which makes the
-app once, given the `Environment`; on the web, Android and iOS `run` returns nothing,
+app once, given the `Environment`, and on the web and Android the `Tasks` the app
+starts work on; on the web, Android and iOS `run` returns nothing,
 since the platform calls the program back after `main` has returned and a failure is
 shown there (the web's page sentence, Android's log), while the desktops'
 `run(title, start)` returns a `Result` (`WaylandError`, `X11Error`) for `main` to turn
-into its `String`. On the web the app is also a
-`std::ui::web::outside::Outside`, which gives `type Work: Future;`
-(`Pending<M>` for none; each `work()` future runs on the page's `Browser`
-reactor and its result reaches `update`):
+into its `String`. The type of `start`'s `Tasks<W>` names the one type of
+future the app runs (`Pending<M>` for none); on the web each runs on the
+page's `Browser` reactor, and its value reaches `update` (Tasks, below):
 
 ```evg
-impl Outside for Dashboard {
-    type Work = Pending<Message>;
-}
-
 fn main() {
-    run(fn(environment: &mut Environment) -> Dashboard {
+    run(fn(environment: &mut Environment, tasks: Tasks<Pending<Message>>) -> Dashboard {
         let file = environment.read("Inter-Bold.ttf").expect("Inter-Bold.ttf ships beside the program");
         let font = Font::parse(file).expect("Inter-Bold.ttf parses");
         environment.faces.add(Loaded { face: DISPLAY, font: font });
@@ -1318,9 +1317,9 @@ each new context.
 A live picture is a texture another process draws into, as CarPlay's
 helper draws a `VirtualDisplay`: Android only. `std::ui::live::Live` is
 `struct { index, generation, width, height }`, a Copy handle to a slot of
-a `std::ui::android::lives::Lives`. The app owns its `Lives`: it makes
-`Lives::new(Option<Vm>::Some(vm))` in `Outside::created`, gives it to the
-session from `Outside::lives()`, and calls these from `update`:
+a `std::ui::android::lives::Lives`. The environment holds the one `Lives`
+of the activity, `environment.lives`, and the app calls these on it from
+`update`:
 
 | `Lives` | |
 |---|---|
@@ -1334,12 +1333,11 @@ A slot's `generation` goes up when it is dropped, and a handle is
 answered only while its generation is the slot's, so a dropped handle, also
 after its slot holds a new picture, has no surface and draws nothing.
 
-The session uses `Outside::lives()` only at context changes and draws: it
+The session uses `environment.lives` only at context changes and draws: it
 attaches the `Lives` when it makes a context, detaches it before it
 destroys one, asks it for the frame's textures, and ends it when the
 activity is destroyed. `Lives::current` is set by those alone, so `live`
-answers only while a context is current; make the `Lives` before the first
-window. Each slot's texture is `attached: Option<GlTexture>`, and it is
+answers only while a context is current. Each slot's texture is `attached: Option<GlTexture>`, and it is
 `Some` only while `current`: `live` and `attach` set it in the current
 context, `detach` clears it before the context goes, so no texture name
 outlives its context. A failed setup releases the `SurfaceTexture` and the
@@ -1411,13 +1409,14 @@ A feed is a run of frames the app is handed, as a camera's, that std::ui
 copies and draws: Android only, as Live pictures are. `std::ui::frames::Frames`
 is `struct { index, generation }`, a Copy handle to a feed of the app's
 `Lives`, answered only while its generation is the slot's, as a `Live` is.
-The app calls these from `update` or `heard`:
+The app calls these from `update`:
 
 | `Lives` | |
 |---|---|
 | `frames() -> Frames` | a new feed, or a dropped slot again with its generation one higher; nothing is shown until `show` |
 | `show(feed, frame) -> bool` | copies the frame into the feed; `false`, copying nothing, for a dropped or stale handle or a frame it refuses (below) |
 | `drop_frames(feed)` | frees the feed's buffers and bumps its generation; a dropped or stale handle is ignored |
+| `sink(feed, tasks.redraw()) -> Option<FrameSink>` | the feed as a task holds it; `None` for a dropped or stale handle |
 
 A `std::ui::frame::Frame` is `pattern { Uyvy(Uyvy) }`, and a
 `std::ui::uyvy::Uyvy` is `struct { pixels: Slice<u8>, width, height,
@@ -1431,6 +1430,17 @@ keeps and reuses, which then becomes the newest with a serial one past the
 last; a serial of 0 is a buffer never shown. `std::ui::feeds::Feeds` is that store, with no GL
 and no JNI; `Lives` keeps one and the three calls above are its `open`,
 `show` and `close`.
+
+A video belongs to the task that receives or decodes it, and that task shows
+its frames itself: a `std::ui::frame_sink::FrameSink`, made from the feed and
+given to the task when it is spawned, has `show(frame) -> bool`, which
+refuses what `Lives::show` refuses, copies the frame into a buffer of the
+sink's own and asks for a frame by the `Redraw` it was made with. The next
+draw moves that buffer into the feed as its newest, so only the newest of
+several shown between two draws is drawn, and the buffer it replaced goes
+back to the sink to fill. No message is sent, `update` does not run and the
+view is not built again: a frame of video costs its copy, its upload and the
+draw. `tests/ui_frame_sink.evg` is the store and the sink with no GL.
 
 `Node::frames(feed, fit)` places the newest frame as `Node::picture` does,
 by its `width` and `height`, and animates, so the page draws every frame
@@ -1807,7 +1817,10 @@ the `Style` node this replaced and this one run one after the other
 
 ```evg
 fn main() {
-    run(fn() -> Dashboard { Dashboard { chosen: 1, degrees: 21, speed: 88 } });
+    run(fn(environment: &mut Environment, tasks: Tasks<Chore>, java: &const Java) -> Running {
+        faced(environment);
+        started(Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 }, tasks, java)
+    });
 }
 ```
 
@@ -1816,8 +1829,8 @@ through C entries (`doc/ARCHITECTURE.md`, "A shared object"), so there is no
 loop of ours. `platform::serve::serve` owns the entries: it installs the activity's
 callbacks, keeps each native handle in a slot of its record and calls the
 `Session` (a `platform::guest::Guest`) with each event.
-`start` runs once, when the activity is made; `M` and `A` are told by its
-type. The web's `run` (How it runs on the web) holds the same `Stage` in a
+`start` runs once, when the activity is made; `M`, `A` and the tasks' `W`
+are told by its type. The web's `run` (How it runs on the web) holds the same `Stage` in a
 `Screen`. Three layers:
 
 | | |
@@ -1842,28 +1855,57 @@ at the old size asks for another. The page is laid out in the content
 rectangle Android reports (inside the status bar and taskbar), the viewport
 and scissors offset to it, and touches taken back into it.
 
-**Outside.** `run` takes an app that is also `Outside`, which gives `type
-Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
+**Tasks.** What an app does beside its page, a socket, a timer, a child's
+pipe, a download, is a future it starts on the `std::ui::tasks::Tasks<W>`
+that `start` is given and the app keeps in its model. `W` is the one type of
+future the app runs, named in `start`'s signature, and `W::Out` is the app's
+message; an app with none writes `Tasks<Pending<M>>` (`std::async::pending`).
 
-| `Outside` | |
+| `Tasks<W>` | |
 |---|---|
-| `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
-| `work() -> Option<Work>` | work an update started; asked after every update until none, each run to its message |
-| `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
-| `heard(descriptor)` | one of them is readable; an update with no message |
-| `lives() -> Option<&mut Lives>` | the app's live pictures and feeds (Live pictures, Streamed frames), or `None`, the default |
-| `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
+| `spawn(future) -> Job` | starts `future`: first polled once the update that started it is over, on the thread that draws, and then only when what it waits on is ready. Its value is the message of one more update |
+| `cancel(job)` | drops the task where it waits, after the update that asked, and all it owns with it: a `Stream` closes its socket, a `Pipe` its descriptor, a `Receiver` hangs up. It gives no message; a job already done is left alone |
+| `messages() -> Sender<W::Out>` | for a task to keep (`std::async::channel`): each `send` is an update, in the order sent, while the task goes on |
+| `redraw() -> Redraw` | for a task to keep: `ask()` has the next frame drawn with no update, for a task that put new pixels where the page already shows them |
+| `clone()` | another hold on the same tasks |
 
-Work runs in a `std::epoll::driven::Driven`: an `Executor` over an `Epoll`
-with a timer descriptor kept armed for its earliest deadline, so the whole of
-it is one descriptor. That descriptor and the ones `listens` gives are on the
-main thread's looper (`ALooper_addFd`); its entry wakes the session, which
-polls only what woke and never waits. After every update the session takes
-new work, runs what is ready to its messages, and adds and removes listened
-descriptors to match. An app with no work gives `type Work = Pending<M>;` (`std::async::pending`).
-`examples/android_ui/live/live.evg` ticks a gauge with `sleep`, reads a tab from
-stdin and stops listening when stdin ends; a swipe left chooses the next tab
-and a hold stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
+A task owns what it works on, so what is not `Clone`, a socket, a reader, a
+decoder, lives in a task and never in a message. The app talks to a task
+through a `std::async::channel` of its own: it keeps the `Sender`, the task
+is started with the `Receiver`, which is a future of the next value, and a
+`send` from `update` wakes the task with no descriptor and no system call.
+Several kinds of task are one type by `std::async::work::Work`:
+
+```evg
+type Chore = Work([("tick", returnof(tick)), ("remote", returnof(remote))]);
+
+let ticking = tasks.spawn(Chore::Tick(tick()));
+tasks.spawn(Chore::Remote(remote(input, tasks.messages())));
+```
+
+On Android `start` is also given a `std::ui::android::java::Java`, the
+activity's `vm`, the `env` of the thread that draws and the `activity`
+object, for JNI to set up as the app is made; a task that needs JNI later
+keeps the `Vm` and calls `vm.with(..)`. Java reaches the app only through a
+descriptor a task reads, a `std::epoll::pipe::Pipe`, never by calling into
+Evergreen. What `start` set up is undone by the app's `Drop`: when the
+activity is destroyed its tasks are dropped first, each closing what it
+owns, then the app.
+
+The tasks run in a `std::epoll::driven::Driven`: an `Executor` over an
+`Epoll` with a timer descriptor kept armed for its earliest deadline, so the
+whole of it is one descriptor on the main thread's looper
+(`ALooper_addFd`); its entry wakes the session, which polls only what woke
+and never waits. After every update and every wake the session starts and
+stops what the app ordered, runs what is ready, and gives the app each
+message. A frame is asked for only when an update ran or a task asked by
+its `Redraw`: a wake that ends in no message, a socket's bytes that did not
+finish a line, costs a poll and no frame. On the web the same `Tasks` run on
+the page's `Browser` reactor.
+`examples/android_ui/live/live.evg` ticks a gauge with `sleep`, a task each
+tick started from `update`, and reads a tab from stdin in a task over a
+`Pipe` that ends when stdin does; a swipe left chooses the next tab
+and a hold cancels the tick and stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
 and a `Tween`. The stand-in's vsyncs are 100 ms apart, so the fall is four
 frames, and the vsync after it finds no frame asked for. A hold after the
 stop puts an `every` of 100 ms on the page that counts two ticks and leaves.

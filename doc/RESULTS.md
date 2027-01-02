@@ -153,11 +153,7 @@ fn tick() -> impl Future {
     sleep(PERIOD).map(fn(woke: Instant) -> Shown { Shown::Ticked() })
 }
 
-impl Outside for Running {
-    type Work = returnof(tick);
-
-    mut method& work() -> Option<returnof(tick)> { ... Option<returnof(tick)>::Some(tick()) }
-}
+type Chore = Work([("tick", returnof(tick)), ("remote", returnof(remote))]);
 
 type Model = struct { step: returnof(adder); held: returnof(kept<u8>); };
 ```
@@ -277,9 +273,8 @@ Next: Driver + Copy;`.
   `Parser::equates` takes a `where` whose left side is rooted at a
   parameter however long the path.
 
-`std::ui::android::outside::Outside<W>` lost its parameter: it gives `type
-Work: Future;`, and `run`, `Session` and the rest say `where A::Work::Out
-== M`.
+`std::ui::tasks::Tasks<W: Future>` takes the app's one type of future, and
+`run`, `Session` and the rest say `where W::Out == M`.
 
 Cost: self-compile 8810.9M to 8824.8M (+0.16%, the compiler's own new
 lines; the old source +0.015%).

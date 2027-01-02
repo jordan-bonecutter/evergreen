@@ -1,0 +1,68 @@
+use std::{
+	async::{channel::sender::Sender, future::Future},
+	mem::replace,
+	ops::clone::Clone,
+	sync::{arc::Arc, spin::Spin},
+	ui::{job::Job, order::{Order, Orders}, redraw::Redraw, running::Running},
+};
+
+/// An app's hold on the work that runs beside it: futures of one type `W`, each giving one of
+/// the app's messages when it is done. The platform's `run` hands one to `start`, and the app
+/// keeps it, in its model, to start and stop work from `update`.
+///
+/// A task runs on the thread that draws, polled only when what it waits on is ready, and between
+/// updates, never during one. It owns what it works on, a socket, a child's pipe, a decoder, so
+/// what is not `Clone` lives in a task and not in a message. While it runs it tells the app
+/// through `messages()`, and the app tells it through a `std::async::channel` of its own whose
+/// `Receiver` the task was started with. A task that is cancelled, or whose app is gone, is
+/// dropped where it waits, and what it owns is dropped with it.
+type Tasks<W: Future> = struct {
+	orders: Arc<Spin<Orders<W>>>;
+	told: Sender<W::Out>;
+	drawn: Redraw;
+};
+
+impl<W> Tasks<W> where !lends_mut(W) && !lends_mut(W::Out) {
+	/// Starts `future`; it is first polled once the update that started it is over, and its
+	/// value is the message of one more update. The `Job` names it for `cancel`.
+	method& spawn(future: W) -> Job {
+		Spin<Orders<W>>::with(self.orders.view(), fn(orders: &mut Orders<W>) -> Job {
+			let job = Job(orders.next);
+			orders.next += 1;
+			orders.waiting.push(Order<W>::Start(Running<W> { job: job, future: future }));
+			job
+		})
+	}
+
+	/// Stops the task `job` names where it waits and drops it, and with it all it owns; it gives
+	/// no message. A task already done or stopped is left alone.
+	method& cancel(job: Job) {
+		Spin<Orders<W>>::with(self.orders.view(), fn(orders: &mut Orders<W>) {
+			orders.waiting.push(Order<W>::Stop(job));
+		});
+	}
+
+	/// A sender of messages to the app, for a task to keep: each one sent is an update, in the
+	/// order they were sent, with a frame after it as after any update.
+	method& messages() -> Sender<W::Out> {
+		self.told.clone()
+	}
+
+	/// What a task keeps to have the page drawn again when nothing in the model changed.
+	method& redraw() -> Redraw {
+		self.drawn.clone()
+	}
+
+	/// The orders given since the last call, oldest first.
+	method& ordered() -> Vec<Order<W>> {
+		Spin<Orders<W>>::with(self.orders.view(), fn(orders: &mut Orders<W>) -> Vec<Order<W>> {
+			replace(Vec<Order<W>>)(&mut orders.waiting, Vec<Order<W>>::new())
+		})
+	}
+}
+
+impl<W> Clone for Tasks<W> where !lends_mut(W) && !lends_mut(W::Out) {
+	method& clone() -> Self {
+		Self { orders: self.orders.clone(), told: self.told.clone(), drawn: self.drawn.clone() }
+	}
+}

@@ -1,0 +1,37 @@
+use std::{
+	sync::{arc::Arc, spin::Spin},
+	ui::{feeds::{copied, shaped}, frame::Frame, redraw::Redraw, shot::Shot},
+};
+
+/// A feed of frames as a task holds it: the task that decodes or receives a video shows each
+/// frame here, and the page draws the newest at its next frame, with no message, no update and
+/// no new view. The app makes one from the feed (`Lives::sink`) and gives it to the task it
+/// starts. A frame shown after the feed is dropped is drawn nowhere.
+type FrameSink = struct {
+	posted: Arc<Spin<Shot>>;
+	redraw: Redraw;
+};
+
+impl FrameSink {
+	/// Copies `frame` to be the feed's newest and asks for the frame that draws it; one shown
+	/// before the last was drawn replaces it. False, with nothing kept, for a frame
+	/// `Lives::show` refuses.
+	method& show(frame: Frame) -> bool {
+		let shape = shaped(frame);
+		if shape is None {
+			return false;
+		}
+		let (shot, pixels) = shape as Some;
+		Spin<Shot>::with(self.posted.view(), fn(posted: &mut Shot) {
+			copied(&mut posted.pixels, pixels);
+			posted.packing = shot.packing;
+			posted.width = shot.width;
+			posted.height = shot.height;
+			posted.stride = shot.stride;
+			posted.mirrored = shot.mirrored;
+			posted.serial = 1;
+		});
+		self.redraw.ask();
+		true
+	}
+}

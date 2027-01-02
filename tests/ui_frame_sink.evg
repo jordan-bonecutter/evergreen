@@ -1,0 +1,57 @@
+use std::{
+	mem::slice::Slice,
+	ui::{
+		feeds::Feeds, frame::Frame, frame_sink::FrameSink, frames::Frames, redraw::Redraw,
+		uyvy::Uyvy,
+	},
+};
+
+fn frame(bytes: &array(u8, 24), width: usize, height: usize, stride: usize) -> Frame {
+	Frame::Uyvy(Uyvy {
+		pixels: Slice<u8> { data: &bytes[0..24], len: 24 },
+		width: width,
+		height: height,
+		stride: stride,
+		mirrored: false,
+	})
+}
+
+fn newest(feeds: &Feeds, feed: Frames) -> String {
+	match feeds.newest(feed) {
+		Some(shot) => "{shot.width} by {shot.height}, first byte {shot.pixels.try_index(0).map(fn(byte: &u8) -> u8 { *byte }).or(0)}, {shot.pixels.len} bytes".into(),
+		None => "none".into(),
+	}
+}
+
+fn main() {
+	let feeds = Feeds::new();
+	let feed = feeds.open();
+	let redraw = Redraw::new();
+	let sink = feeds.sink(feed, redraw.clone()).expect("an open feed has a sink");
+	print("asked before a show: {redraw.taken()}\n");
+	let first: array(u8, 24) = [1; 24];
+	let second: array(u8, 24) = [2; 24];
+	print(
+		"shown {sink.show(frame(&first, 4, 2, 12))}, asked {redraw.taken()}, again {redraw.taken()}\n"
+	);
+	print("before the gather: {newest(&feeds, feed)}\n");
+	feeds.gather();
+	print("after it: {newest(&feeds, feed)}\n");
+	feeds.gather();
+	print("gathered again with nothing shown: {newest(&feeds, feed)}\n");
+	print("two shown {sink.show(frame(&first, 2, 2, 8))} {sink.show(frame(&second, 4, 2, 12))}, ");
+	feeds.gather();
+	print("the newer is kept: {newest(&feeds, feed)}, asked {redraw.taken()}\n");
+	print("a frame of no width is shown {sink.show(frame(&first, 0, 2, 12))}, ");
+	print("one past its bytes {sink.show(frame(&first, 4, 3, 12))}, asked {redraw.taken()}\n");
+	print("shown by the app {feeds.show(feed, frame(&first, 4, 2, 12))}, ");
+	print("then by the task {sink.show(frame(&second, 4, 2, 12))}: ");
+	feeds.gather();
+	print("{newest(&feeds, feed)}\n");
+	feeds.close(feed);
+	print("shown after the feed is dropped {sink.show(frame(&first, 4, 2, 12))}: ");
+	feeds.gather();
+	print(
+		"{newest(&feeds, feed)}, a sink of the dead handle {feeds.sink(feed, redraw.clone()) is Some}\n"
+	);
+}

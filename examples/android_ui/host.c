@@ -1039,12 +1039,12 @@ int main(int argc, char **argv) {
 	frame();
 	say("-- stdin chooses tab 4\n");
 	system_call(WRITE, remote[1], (long)"4", 1, 0);
-	readable("stdin");
+	readable("tasks");
 	frame();
 	say("-- stdin closed\n");
 	system_call(CLOSE, remote[1], 0, 0, 0);
-	readable("stdin");
-	readable("stdin");
+	readable("tasks");
+	readable("tasks");
 	say("-- rotate\n");
 	window_width = 480;
 	window_height = 800;

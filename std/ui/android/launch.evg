@@ -7,10 +7,13 @@ use std::{
 	jni::{attachment::Attachment, vm::Vm},
 	result::Result,
 	ui::{
-		android::{outside::Outside, say::say, session::Session},
+		android::{java::Java, say::say, session::Session},
 		app::App,
 		environment::Environment,
 		native::{faces::Faces, loaded::Loaded, stage::Stage},
+		running::Running,
+		tasks::Tasks,
+		working::Working,
 	},
 };
 
@@ -31,49 +34,64 @@ fn system_font() -> Result<Font, String> {
 	Result::Err(refused)
 }
 
-/// How an app's `Session` is made when its activity is created: the font, the tasks, the app
-/// itself, made in its environment, and the call it asks the Java side for.
-type Launch<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>> = struct {
+/// How an app's `Session` is made when its activity is created: the font, the tasks, the Java
+/// side, and the app itself, made from them.
+type Launch<M: Clone, A: App<M>, W: Future, F: CallOnce<(
+	&mut Environment,
+	Tasks<W>,
+	&const Java,
+), A>,> = struct {
 	start: F;
-} where A::Work::Out == M;
+} where W::Out == M;
 
-impl<M, A, F> CallOnce<&const Activity, Option<Session<M, A>>> for Launch<M, A, F> {
-	method call(activity: &const Activity) -> Option<Session<M, A>> {
+impl<M, A, W, F> CallOnce<&const Activity, Option<Session<M, A, W>>> for Launch<M, A, W, F>
+	where !lends_mut(M) && !lends_mut(W)
+{
+	method call(activity: &const Activity) -> Option<Session<M, A, W>> {
 		let font = system_font();
 		if font is Err {
 			let line: String = "no font: {font as Err}\0".into();
 			say(line.as_str());
-			return Option<Session<M, A>>::None();
+			return Option::None();
 		}
-		let tasks = Driven<A::Work>::new();
+		let attachment = Vm::of(activity).and_then(fn(vm: Vm) -> Option<Attachment> {
+			vm.attach()
+		});
+		if attachment is None {
+			say("no Java VM\0");
+			return Option::None();
+		}
+		let java = attachment.get();
+		let this = java.env.activity(activity);
+		if this is None {
+			say("no activity object\0");
+			return Option::None();
+		}
+		let tasks = Driven<Running<W>>::new();
 		if tasks is Err {
 			let line: String = "no tasks: {tasks as Err}\0".into();
 			say(line.as_str());
-			return Option<Session<M, A>>::None();
+			return Option::None();
 		}
 		let scale = density(activity).into_f32() / MEDIUM.into_f32();
 		let environment = Environment::new(
 			Faces::new(font.or_panic(), Vec<Loaded>::new()),
 			Assets::of(activity),
 		);
-		let app = self.start.call(&mut environment);
-		let session = Session<M, A>::new(
-			Stage<M, A>::new(app, environment),
-			tasks.or_panic(),
-			scale,
+		environment.lives.vm = Option::Some(java.vm);
+		let working = Working<M, W>::new();
+		let app = self.start.call(
+			&mut environment,
+			working.tasks.clone(),
+			&Java { vm: java.vm, env: &java.env, activity: this.get() },
 		);
-		let attachment = Vm::of(activity).and_then(fn(vm: Vm) -> Option<Attachment> {
-			vm.attach()
-		});
-		if attachment is None {
-			say("no Java VM\0");
-			return Option<Session<M, A>>::Some(session);
-		}
-		let java = attachment.get();
-		let this = java.env.activity(activity);
-		if this is Some {
-			session.stage.app.created(java.vm, &java.env, this.get());
-		}
-		Option<Session<M, A>>::Some(session)
+		Option::Some(
+			Session<M, A, W>::new(
+				Stage<M, A>::new(app, environment),
+				tasks.or_panic(),
+				working,
+				scale,
+			)
+		)
 	}
 }
