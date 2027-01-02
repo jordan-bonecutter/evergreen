@@ -896,6 +896,9 @@ impl Solving {
 		if found.kind == CAST {
 			return self.cast(typing, Cast::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == BORROW {
+			return self.borrow(typing, Borrow::of(&found), expected, typing.evaluator.at(node));
+		}
 		Self::unsolved()
 	}
 
@@ -1020,6 +1023,16 @@ impl Solving {
 		at: usize,
 	) -> Option<Typed> {
 		let callee = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if callee.kind == PATH {
+			let called = self.ideal(typing, call.callee)?;
+			if !(called is Function) {
+				return Self::unsolved();
+			}
+			if typing.is_prop(called.id()) {
+				return self.proposed(typing, called.id(), call.arguments);
+			}
+			return self.direct(typing, call, expected, at);
+		}
 		if callee.kind != NAME {
 			return Self::unsolved();
 		}
@@ -1092,6 +1105,9 @@ impl Solving {
 					|| (called as Some).id() == builtin::POINTER_FREE)
 			{
 				return Self::solved(typing.known.boolean);
+			}
+			if called is Some && (called as Some) is Builtin {
+				return self.direct(typing, call, expected, at);
 			}
 		}
 		if !asks || typing.evaluator.tree.count(call.arguments) != 1 {
