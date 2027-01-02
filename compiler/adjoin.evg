@@ -1,0 +1,43 @@
+use {inst::Inst, program::Program};
+
+/// Whether `next` writes its constant bytes right after those `last` wrote, into the same slot.
+fn adjoins(last: &Inst, next: &Inst) -> bool {
+	last.kind == Inst::LITERAL
+		&& next.kind == Inst::LITERAL
+		&& last.to.slot == next.to.slot
+		&& last.to.offset + last.count == next.to.offset
+}
+
+/// Makes one literal of each run of literals that fill neighbouring bytes of a slot, as the
+/// items of `[0; 64]` do: the backend then writes the run a word at a time where it wrote
+/// each item alone. The bytes of a run are gathered at the end of the program's constants
+/// unless they already lie side by side there.
+fn adjoin(program: &mut Program) {
+	for index in 0..program.routines.len {
+		let insts = program.routines[index].insts.take();
+		let output = Vec<Inst>::new();
+		for at in 0..insts.len {
+			let inst = insts[at];
+			if output.len == 0 || !adjoins(output.last(), &inst) {
+				output.push(inst);
+				continue;
+			}
+			let run = output.try_pop().or_panic();
+			if run.list + run.count != inst.list {
+				if run.list + run.count != program.bytes.len {
+					let moved = program.bytes.len;
+					for k in 0..run.count {
+						program.bytes.push(*program.bytes.try_index(run.list + k).or_panic());
+					}
+					run.list = moved;
+				}
+				for k in 0..inst.count {
+					program.bytes.push(*program.bytes.try_index(inst.list + k).or_panic());
+				}
+			}
+			run.count += inst.count;
+			output.push(run);
+		}
+		program.routines[index].insts = output;
+	}
+}
