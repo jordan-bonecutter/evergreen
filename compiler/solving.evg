@@ -3064,9 +3064,11 @@ impl Solving {
 		if self.stated {
 			self.item_at(typing, ty, position.ty.into_usize(), id);
 		}
+		let taken = typing.passed_as(position.ty.into_usize(), wanted, false);
+		self.fit(typing, position.ty.into_usize(), taken, index, at);
 		let given = Vec<usize>::new();
 		given.push(first.into_usize());
-		given.push(typing.passed_as(position.ty.into_usize(), wanted, false));
+		given.push(taken);
 		let found = typing.returned(method.into_usize(), signature, &given);
 		if typing.pointee(found) == 0 || typing.evaluator.unsealed(found) != 0 {
 			return Self::unsolved();
@@ -3514,11 +3516,12 @@ impl Solving {
 			return Self::unsolved();
 		}
 		for i in 0..count {
-			self.expr(
-				typing,
-				typing.evaluator.binding(arguments, i).value,
-				type_named(typing.evaluator.types.taken(pointer, i)),
-			);
+			let value = typing.evaluator.binding(arguments, i).value;
+			let taken = typing.evaluator.types.taken(pointer, i);
+			let read = self.expr(typing, value, type_named(taken));
+			if read is Some {
+				self.given_as(typing, (read as Some).ty.into_usize(), taken, value);
+			}
 		}
 		self.last = Option::Some(Calling {
 			function: 0,
