@@ -47,6 +47,11 @@ ideal fn high_of_product(
 		)
 }
 
+/// `umull`: the high word of the product of two words.
+ideal fn high_of_words(result: Register, a: Register, b: Register) -> list(Byte) {
+	word(MULTIPLY_LONG | (result.code << 16) | (IP.code << 12) | (b.code << 8) | a.code)
+}
+
 /// Whether the two numbers are in the order `condition` names: a subtraction of the low words
 /// and then of the high words with its borrow leaves the flags of the whole subtraction, bar
 /// the zero flag.
@@ -113,9 +118,12 @@ fn whole(low: u32, high: u32) -> u64 {
 	u64::from_halves(Halves { low: low, high: high })
 }
 
-/// The product of two words, all 64 bits of it.
+fn word_product_high(a: u32, b: u32) -> u32 = register_op(high_of_words);
+
+/// The product of two words, all 64 bits of it. `u32::mul_high` is not its high word: that is
+/// what a product leaves past 64 bits, as on a machine of 64-bit registers, and so 0.
 fn widening(a: u32, b: u32) -> u64 {
-	whole(a * b, a.mul_high(b))
+	whole(a * b, word_product_high(a, b))
 }
 
 fn leading_of_both(value: u64) -> u32 {

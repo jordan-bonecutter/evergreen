@@ -467,3 +467,5 @@ ldrex r0, [r3]
 ldrex r9, [r8]
 strex r12, r2, [r3]
 strex lr, r12, [r9]
+umull r12, r0, r1, r2
+umull r12, r9, r9, r8
