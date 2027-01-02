@@ -1775,7 +1775,7 @@ Believed and not checked by anything:
   many fresh bytes, in `std::heap::storage::carved`; its other claims are listed
   in `doc/ALLOCATORS.md`.
 - `Global::keep` (`std/alloc/alloc.evg`): the global allocator never frees what
-  a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
+  a `Leaked<u8>` owns, so the `str` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
 - A C entry (`c_pointer`, `export`) is called by C with the arguments of its
   function's signature: nothing checks what C believes the function takes.

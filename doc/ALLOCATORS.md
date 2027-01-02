@@ -357,26 +357,22 @@ again, or held by a function that never returns. The one way to discard it
 is `std::mem::forget`, which works only because a store through a reference
 to a union drops nothing (board Q54).
 
-**Kept for good: `StaticStr`.** `Global::keep(leaked: Leaked<u8>) ->
-StaticStr` is the one `by {trustme}` of leaking: it consumes the owner and
-states that the global allocator never frees those bytes. A scoped allocator
-has no `keep`. `String::leak()` is `Global::keep(self.bytes.leak())`, proven,
-and exists for `String<Global>` only (`static_str_is_global`). A
-`StaticStr` (`std/str/static_str.evg`) is a `str`'s two fields with no owner and
-no lifetime: it is `Copy`, `as_str()` lends a `str` that borrows nothing, and
-it compares, hashes and prints as a `str` does. The compiler's made-up names
-use `.leak().as_str()`, because their tables hold literals, slices of the
-source and leaked names in one `str` field.
+**Kept for good: a `str`.** `Global::keep(leaked: Leaked<u8>) -> str` is
+the one `by {trustme}` of leaking: it consumes the owner and states that the
+global allocator never frees those bytes. A scoped allocator has no `keep`.
+`String::leak()` is `Global::keep(self.bytes.leak())`, proven, and exists for
+`String<Global>` only (`string_leak_is_global`). What it gives is an ordinary
+`str` that borrows nothing, as a literal is: nothing the checker tracks is
+behind it, so it may be returned, stored and kept for as long as the program
+runs. The compiler's made-up names use `.leak()`, because their tables hold
+literals, slices of the source and leaked names in one `str` field.
 
-Its fields are open, and a forged one is harmless: a struct literal borrows
-what its fields borrow, so `StaticStr { data: text.as_str().data, ... }` is
-held to `text` like the `str` it came from. Returning it, storing it through
-an argument or using it after `text` moves is refused
-(`static_str_forged_returned`, `static_str_forged_stored`,
-`static_str_owner_moved`), and so is a longer length
-(`static_str_length_forged`). A literal's fields borrow nothing, so a
-literal is one. What makes a `StaticStr` outlive everything is that nothing
-the checker tracks is behind it, which is also true of a literal `str`.
+No other type is needed for that. A `str` built by hand from another's fields
+borrows what those fields borrow, so `str { data: text.as_str().data, ... }`
+is held to `text` like the `str` it came from: returning it, storing it
+through an argument or using it after `text` moves is refused
+(`str_forged_returned`, `str_forged_stored`, `str_owner_moved`), and so is a
+longer length (`str_length_forged`).
 
 What `keep` cannot check is that the `Leaked` came from `Global`: an owner
 built from another allocator's `Block` is accepted, as `Vec<u8>::adopt` and
@@ -415,7 +411,7 @@ a `Vec` written as a struct literal accept it ("What take5 lacks", 1).
 
 6. **A reference that outlives its owner's place** (board Q45). Ruled:
    the caller keeps an owner (`Leaked<T>`), or the bytes are kept for good
-   as a `StaticStr` by `Global::keep`, above.
+   as a `str` by `Global::keep`, above.
 
 ## Not migrated
 

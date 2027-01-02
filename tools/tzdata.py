@@ -45,9 +45,8 @@ ideal fn decoded(lines: list(list(Byte))) -> list(Byte) {
 
 const TZDATA: list(Byte) = decoded(HEX);
 
-fn tzdata() -> StaticStr {
-	let bytes: str = TZDATA;
-	StaticStr { data: bytes.data, len: bytes.len }
+fn tzdata() -> str {
+	TZDATA
 }
 """
 
@@ -110,8 +109,6 @@ def packed(zoneinfo):
 def evergreen(data, release, made):
     digits = data.hex()
     lines = [
-        "use std::str::static_str::StaticStr;",
-        "",
         f'const TZDATA_VERSION = "{release}";',
         f'const TZDATA_FORM = "{made}";',
         "",

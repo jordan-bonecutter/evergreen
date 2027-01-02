@@ -59,7 +59,6 @@ use std::json::serde::encode;
 use std::json::value::Value;
 use std::serde::data::Data;
 use std::serde::serialize::Serialize;
-use std::str::static_str::StaticStr;
 use std::time::duration::Nanoseconds;
 
 const DEBOUNCE = 150000000;
@@ -88,7 +87,7 @@ type Server = struct {
 	queue: Vec<str>;
 	due: u64;
 	running: Option<Run>;
-	told: Vec<StaticStr>;
+	told: Vec<str>;
 	flagged: Vec<Flag>;
 	verdicts: Vec<Verdict>;
 	empty: Analysis;
@@ -115,7 +114,7 @@ impl Server {
 			queue: Vec<str>::new(),
 			due: 0,
 			running: Option<Run>::None(),
-			told: Vec<StaticStr>::new(),
+			told: Vec<str>::new(),
 			flagged: Vec<Flag>::new(),
 			verdicts: Vec<Verdict>::new(),
 			empty: Analysis::new(),
@@ -464,7 +463,7 @@ impl Server {
 		let before = self.told.take();
 		let spelled = kept(&mut before, told);
 		self.told = before;
-		let found = Root::all_in(spelled.as_str());
+		let found = Root::all_in(spelled);
 		if run.roots.len == 0 {
 			self.renew(&run.focuses);
 			run.complete = found.len == 0;
@@ -513,7 +512,7 @@ impl Server {
 		} else {
 			checked.path
 		};
-		let report = Report::parse(errors.leak().as_str(), path, &run.snapshot);
+		let report = Report::parse(errors.leak(), path, &run.snapshot);
 		if blame is Some {
 			run.skips.push(blame as Some);
 		} else {
@@ -657,7 +656,7 @@ impl Server {
 		let ending = if distinct.len == 0 {
 			"verified"
 		} else {
-			String::from("{distinct.len} errors").leak().as_str()
+			String::from("{distinct.len} errors").leak()
 		};
 		progressed(Stepped { kind: "end", message: ending }.serialize());
 	}
@@ -737,10 +736,10 @@ impl Server {
 	}
 }
 
-fn kept(before: &mut Vec<StaticStr>, told: String) -> StaticStr {
+fn kept(before: &mut Vec<str>, told: String) -> str {
 	for i in 0..before.len {
 		let known = before[i];
-		if known.as_str() == told.as_str() {
+		if known == told.as_str() {
 			return known;
 		}
 	}
