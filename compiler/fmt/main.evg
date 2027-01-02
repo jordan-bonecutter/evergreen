@@ -1,21 +1,17 @@
 use fmt::{formatter::formatted, parsed::Parsed, same::same_tree};
-use platform::system::exit;
-use std::{env::arguments, fs::read_file};
+use std::{env::{arguments, command_line::CommandLine}, fs::read_file, result::Result};
 
-fn main() {
+/// Formats each file named without writing it, and says how many would change, and any
+/// whose formatting changes what it means or does not settle in one pass.
+fn main() -> Result<(), String> {
 	let files: usize = 0;
 	let changed: usize = 0;
 	let indented: usize = 0;
 	let failed: usize = 0;
-	let all = arguments();
-	for index in 1..all.len {
-		let path = all.argument(index);
-		let read = read_file(path);
-		if read is Err {
-			eprint("cannot read {path}: {(read as Err)}\n");
-			exit(1);
-		}
-		let text = read as Ok;
+	let paths = CommandLine::of(arguments()).rest()?;
+	for index in 0..paths.len {
+		let path = paths[index];
+		let text = read_file(path).context("cannot read {path}")?;
 		files += 1;
 		let once = formatted(path, text.as_str());
 		let before = Parsed::of(path, text.as_str());
@@ -46,8 +42,9 @@ fn main() {
 		"{files} files; {changed} would change, {indented} of them only in indentation; {failed} failures\n"
 	);
 	if failed != 0 {
-		exit(1);
+		return Result::Err("{failed} failures".into());
 	}
+	Result::Ok(())
 }
 
 fn retabbed(text: str) -> String {

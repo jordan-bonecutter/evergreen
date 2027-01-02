@@ -1,17 +1,15 @@
-use main::{bundle::Bundle, options::{holds_library, stop}};
-use std::{env::try_argument, fs::write_file};
+use main::{bundle::Bundle, options::holds_library};
+use std::{env::{arguments, command_line::CommandLine}, fs::write_file, result::Result};
 
-fn main() {
-	let root = try_argument(1);
-	let out = try_argument(2);
-	if root is None || out is None || try_argument(3) is Some {
-		stop("usage: bundler <evergreen root> <bundle file>");
+fn main() -> Result<(), String> {
+	let words = CommandLine::of(arguments()).rest()?;
+	if words.len != 2 {
+		return Result::Err("usage: bundler <evergreen root> <bundle file>");
 	}
-	if !holds_library((root as Some)) {
-		stop("{(root as Some)} holds no Evergreen library (no core/prelude.evg)".into());
+	let root = words[0];
+	let out = words[1];
+	if !holds_library(root) {
+		return Result::Err("{root} holds no Evergreen library (no core/prelude.evg)".into());
 	}
-	let written = write_file((out as Some), Bundle::gather((root as Some)).packed().as_str());
-	if written is Err {
-		stop("cannot write {(out as Some)}: {(written as Err)}".into());
-	}
+	write_file(out, Bundle::gather(root).packed().as_str()).context("cannot write {out}")
 }
