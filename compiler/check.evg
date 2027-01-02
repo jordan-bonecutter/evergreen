@@ -82,6 +82,9 @@ impl Check {
 					.or_panic(),
 				i,
 			);
+			if self.lowering.flawed(index) {
+				return;
+			}
 		}
 		self.assemble();
 	}
@@ -91,6 +94,11 @@ impl Check {
 			.try_index(*self.lowering.queue.try_index(index).or_panic())
 			.or_panic().scope;
 		self.current = index;
+		self.patches.clear();
+		self.extra.clear();
+		self.ghost = false;
+		self.replacing = false;
+		self.hollow = Option<Inst>::None();
 		self.parts.clear();
 		self.starts.clear();
 		self.owners.clear();
@@ -215,8 +223,10 @@ impl Check {
 		*self.lasts.try_index(before).or_panic() = self.patches.len;
 	}
 
-	method& fail(at: usize, message: String) -> never {
-		self.lowering.fail(at, message)
+	/// Records a flaw of the routine being checked; the check leaves the routine after the
+	/// instruction it is at.
+	mut method& fail(at: usize, message: String) {
+		self.lowering.flaw(self.current, at, message, String::new())
 	}
 
 	method& slot(index: usize) -> Storage {
@@ -411,7 +421,7 @@ impl Check {
 		}
 	}
 
-	method& unfilled(taken: Inst) -> never {
+	mut method& unfilled(taken: Inst) {
 		self.fail(
 			taken.at,
 			"this is behind a reference, so it can only be moved out when the next thing done writes it back",
@@ -433,7 +443,7 @@ impl Check {
 	/// The move out of `taken` refused because the call `call` runs before the write back,
 	/// such as a constructor on the line that writes it: naming the call, and binding its
 	/// result first as the way out.
-	method& called_between(taken: Inst, call: Inst) -> never {
+	mut method& called_between(taken: Inst, call: Inst) {
 		let sources = &self.lowering.typing.evaluator.modules.sources;
 		self.fail(
 			taken.at,
@@ -670,7 +680,7 @@ impl Check {
 		*self.lowering.typing.ownership.leaves.try_index(parts.start + index).or_panic()
 	}
 
-	mut method& gone(slot: usize, offset: usize, at: usize) -> never {
+	mut method& gone(slot: usize, offset: usize, at: usize) {
 		let here = if at == 0 { self.slot(slot).at } else { at };
 		let moved = *self.moves.try_index(slot).or_panic();
 		if self.became.contains(&slot) {
@@ -678,9 +688,11 @@ impl Check {
 				here,
 				"{self.named(slot)} is not a `{self.lowering.typing.show(self.slot(slot).ty)}` on every path here, because of the `as` at {self.lowering.typing.evaluator.modules.sources.place(moved)}".into(),
 			);
+			return;
 		}
 		if moved == 0 {
 			self.fail(here, "{self.named(slot)} is used before it holds a value".into());
+			return;
 		}
 		self.fail(
 			here,
@@ -883,13 +895,14 @@ impl Check {
 		}
 	}
 
-	mut method& unclosed(slot: usize, ty: usize, at: usize, ends: bool) -> never {
+	mut method& unclosed(slot: usize, ty: usize, at: usize, ends: bool) {
 		let shown = self.lowering.typing.show(ty);
 		if self.slot(slot).name.len == 0 {
 			self.fail(
 				at,
 				"this value of type `{shown}` is dropped here, but `{shown}` implements `Close`, so it has no implicit end: keep it in a local and call `close()`, or move it on".into(),
 			);
+			return;
 		}
 		let is = if ty == self.slot(slot).ty { "is of type" } else { "holds a value of type" };
 		let when = if ends { "before its scope ends" } else { "before it is replaced" };
@@ -946,6 +959,7 @@ impl Check {
 				at,
 				"`drop` of `{self.lowering.typing.show(ty)}` must take `self` and return nothing".into(),
 			);
+			return;
 		}
 		let routine = self.lowering.request(function);
 		self.lowering.program.arguments.push(Sized { place: place, size: size, ty: ty });

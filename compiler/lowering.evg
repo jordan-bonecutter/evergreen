@@ -29,6 +29,9 @@ use trait_homes::{
 /// (`views`). Most remaining scalars are modes set and restored around one expression.
 /// The one invariant: `program.routines[i]` is the lowering of `queue[i]`.
 type Lowering = struct {
+	flaws: Vec<Diagnostic>;
+	broken: Vec<usize>;
+	blamed: Vec<usize>;
 	typing: Typing;
 	program: Program;
 	defining: bool;
@@ -131,6 +134,9 @@ impl Lowering {
 				Operand::frame(evaluator.types.never, Place::none(), false),
 			),
 			typing: Typing::new(evaluator),
+			flaws: Vec<Diagnostic>::new(),
+			broken: Vec<usize>::new(),
+			blamed: Vec<usize>::new(),
 			program: Program::new(),
 			defining: false,
 			indexes: Vec<Option<usize>>::new(),
@@ -1902,6 +1908,69 @@ impl Lowering {
 
 	method& fail(at: usize, message: String) -> never {
 		self.typing.evaluator.modules.sources.stop(&self.diagnosis(at, message))
+	}
+
+	/// Records that `routine` is wrong at `at`. The first flaw of a routine is the one kept,
+	/// so where several could be said the one said first is told, and whoever checks the
+	/// routine leaves it once it is flawed. A declaration is told of once, however many
+	/// routines are made from it. `known` is what the prover knew there.
+	mut method& flaw(routine: usize, at: usize, message: String, known: String) {
+		if self.flawed(routine) {
+			return;
+		}
+		self.broken.push(routine);
+		let declared = self.declared(routine);
+		if declared != 0 {
+			if self.blamed.contains(&declared) {
+				return;
+			}
+			self.blamed.push(declared);
+		}
+		self.serving = routine;
+		let found = self.diagnosis(at, message);
+		found.known = known;
+		self.tell(found);
+	}
+
+	/// Adds `found` to what is wrong with the program, once.
+	mut method& tell(found: Diagnostic) {
+		for i in 0..self.flaws.len {
+			if self.flaws[i].is_same(&found) {
+				return;
+			}
+		}
+		self.flaws.push(found);
+	}
+
+	/// Whether a flaw was found in the routine `index`, so that nothing more is to be made
+	/// of it.
+	method& flawed(index: usize) -> bool {
+		self.broken.contains(&index)
+	}
+
+	/// Where the function `routine` was made from is declared, or 0 for a routine that stands
+	/// for no function with a result of its own.
+	mut method& declared(routine: usize) -> usize {
+		if routine >= self.queue.len {
+			return 0;
+		}
+		let id = *self.queue.try_index(routine).or_panic();
+		if self.typing.evaluator.signature(id).result == 0 {
+			return 0;
+		}
+		self.typing.evaluator.tree.declarations
+			.try_index(self.typing.evaluator.functions.try_index(id).or_panic().declaration)
+			.or_panic().at
+	}
+
+	/// Whether a routine made from the declaration `routine` was made from is flawed, so
+	/// that checking this one would tell of the same thing again.
+	mut method& told_of(routine: usize) -> bool {
+		if self.blamed.len == 0 {
+			return false;
+		}
+		let declared = self.declared(routine);
+		declared != 0 && self.blamed.contains(&declared)
 	}
 
 	/// What is wrong at `at`, told where the reader can act on it: an error in a file of

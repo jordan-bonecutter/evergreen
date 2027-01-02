@@ -492,13 +492,15 @@ impl Borrows {
 				.try_index(0)
 				.or_panic().ty;
 			let held = lender(lowering, ty);
-			lowering.fail(
+			lowering.flaw(
+				self.current,
 				if held != 0 {
 					held
 				} else {
 					lowering.typing.evaluator.tree.declarations.try_index(function).or_panic().at
 				},
 				"the `drop` of `{lowering.typing.show(ty)}` cannot use the references its value holds".into(),
+				String::new(),
 			);
 		}
 		self.record(index);
@@ -1059,9 +1061,11 @@ impl Borrows {
 				storage.name,
 				storage.ty,
 			);
-			lowering.fail(
+			lowering.flaw(
+				self.current,
 				self.site,
 				"this writes `{shown}`, which the `modifies` of this function does not name".into(),
+				String::new(),
 			);
 		}
 		if guard != 0 {
@@ -1148,9 +1152,11 @@ impl Borrows {
 						self.areas.all.try_index(loan.holder).or_panic().slot,
 						true,
 					);
-					lowering.fail(
+					lowering.flaw(
+						self.current,
 						self.site,
 						"this writes what a view kept in {holder} borrows, and a fact about borrowed bytes is held until they are written".into(),
+						String::new(),
 					);
 				}
 				next = loan.also;
@@ -2825,9 +2831,11 @@ impl Borrows {
 	) {
 		for i in 0..self.guarded.len {
 			if !self.quiet && self.overlap(lowering, self.guarded[i], origin) {
-				lowering.fail(
+				lowering.flaw(
+					self.current,
 					at,
 					"this call keeps a `&mut` into a struct with facts, which must be used at once, because the facts are proven when this statement ends",
+					String::new(),
 				);
 			}
 		}
@@ -3264,7 +3272,7 @@ impl Borrows {
 		if self.quiet {
 			return;
 		}
-		lowering.fail(at, self.pinning(lowering, slot, why));
+		lowering.flaw(self.current, at, self.pinning(lowering, slot, why), String::new());
 	}
 
 	/// Whether `passed` is a reference held inside the storage it reaches behind a pointer, rather than one given to the call.
@@ -4427,9 +4435,11 @@ impl Borrows {
 			at
 		};
 		let why = self.why(lowering, self.areas.all.try_index(origin).or_panic().slot);
-		lowering.fail(
+		lowering.flaw(
+			self.current,
 			here,
 			"{holder} refers to {target}, whose storage has been moved, dropped, reallocated or freed{why}".into(),
+			String::new(),
 		);
 	}
 
@@ -4446,15 +4456,19 @@ impl Borrows {
 		let target = self.title(lowering, self.areas.all.try_index(origin).or_panic().slot, false);
 		let why = self.why(lowering, self.areas.all.try_index(origin).or_panic().slot);
 		if slot == usize::MAX {
-			lowering.fail(
+			lowering.flaw(
+				self.current,
 				at,
 				"this returns a reference to {target}, which does not outlive the call{why}".into(),
+				String::new(),
 			);
 		}
 		let holder = self.title(lowering, slot, true);
-		lowering.fail(
+		lowering.flaw(
+			self.current,
 			at,
 			"a reference to {target} is stored through {holder}, but {target} does not outlive the call{why}".into(),
+			String::new(),
 		);
 	}
 
@@ -4473,9 +4487,11 @@ impl Borrows {
 			false,
 		);
 		let why = self.why(lowering, self.areas.all.try_index(loan.origin).or_panic().slot);
-		lowering.fail(
+		lowering.flaw(
+			self.current,
 			at,
 			"{holder} still holds a reference to {target}, whose storage has been moved, dropped, reallocated or freed{why}".into(),
+			String::new(),
 		);
 	}
 }

@@ -12,7 +12,6 @@ use corners::{bounded, cornered};
 use culprit::{culprit, held_instead, meaning};
 use inst::{Inst, close, otherwise, little_endian};
 use integer::{Integer128, signed};
-use diagnostic::Diagnostic;
 use std::{collections::map::HashMap, mem::replace};
 
 /// One `Verifier` proves every routine's obligations (contracts, facts, indexes, `as`) once
@@ -34,8 +33,6 @@ type Verifier = struct {
 	once: HashMap<usize, usize>;
 	probe: usize;
 	erased: Vec<bool>;
-	refused: Vec<usize>;
-	refusals: Vec<Diagnostic>;
 	own: bool;
 };
 
@@ -67,14 +64,13 @@ impl Verifier {
 			probe: 0,
 			erased: Vec<bool>::new(),
 			own: false,
-			refused: Vec<usize>::new(),
-			refusals: Vec<Diagnostic>::new(),
 		}
 	}
 
-	/// Proves every routine, and gives what it refused: a routine's first refusal, and
-	/// nothing more of a declaration once one routine made from it is refused.
-	mut method& all() -> Vec<Diagnostic> {
+	/// Proves every routine in which no flaw was found before. What it refuses is a flaw of
+	/// the routine, and nothing more is proven of a declaration once one routine made from it
+	/// is refused.
+	mut method& all() {
 		self.erased = Effects::of(self.lowering);
 		self.lowering.mark_frozen();
 		self.quieten();
@@ -83,11 +79,12 @@ impl Verifier {
 			if probed is Some {
 				self.verify(probed as Some);
 			}
-			return self.refusals.take();
+			return;
 		}
 		for index in 0..self.lowering.program.routines.len {
-			if !self.proven(index)
-				&& !self.excluded(index)
+			if !self.lowering.flawed(index)
+				&& !self.proven(index)
+				&& !self.lowering.told_of(index)
 				&& self.wanted(index)
 				&& !self.proofs.known(
 					self.lowering,
@@ -98,40 +95,12 @@ impl Verifier {
 			{
 				self.lowering.serving = index;
 				self.verify(index);
-				if self.walk.refused {
-					self.refused.push(self.declared(index));
-				} else {
+				if !self.lowering.flawed(index) {
 					self.proofs.learn();
 				}
 			}
 			self.strip(index);
 		}
-		self.refusals.take()
-	}
-
-	/// Where the function `index` was made from is declared, or 0 for a routine that stands
-	/// for no function with a result of its own.
-	mut method& declared(index: usize) -> usize {
-		if index >= self.lowering.queue.len {
-			return 0;
-		}
-		let id = *self.lowering.queue.try_index(index).or_panic();
-		if self.lowering.typing.evaluator.signature(id).result == 0 {
-			return 0;
-		}
-		self.lowering.typing.evaluator.tree.declarations
-			.try_index(
-				self.lowering.typing.evaluator.functions.try_index(id).or_panic().declaration
-			)
-			.or_panic().at
-	}
-
-	mut method& excluded(index: usize) -> bool {
-		if self.refused.len == 0 {
-			return false;
-		}
-		let at = self.declared(index);
-		at != 0 && self.refused.contains(&at)
 	}
 
 	mut method& quieten() {
@@ -492,7 +461,7 @@ impl Verifier {
 					return;
 				}
 			}
-			if self.walk.refused {
+			if self.lowering.flawed(index) {
 				return;
 			}
 			if self.walk.cells.len >= limit {
@@ -5511,33 +5480,27 @@ impl Verifier {
 		term
 	}
 
-	/// Records that the function being walked is refused for `message` at `at`. The first
-	/// refusal of a walk is the one kept, so where several could be said, the one said first
-	/// is the one told; the walk ends after the instruction it is in.
+	/// Records that the routine being walked is refused for `message` at `at`, with what the
+	/// prover was last asked to show it knew.
 	mut method& refuse(at: usize, message: String) {
-		if self.walk.refused {
-			return;
-		}
-		self.walk.refused = true;
-		self.report(at, message);
+		self.lowering.flaw(
+			self.walk.current,
+			at,
+			message,
+			replace(String)(&mut self.walk.knowledge, String::new()),
+		);
 	}
 
-	/// Adds what is wrong at `at` to what the verifier found, once.
+	/// Adds what is wrong at `at`, which is no one routine's flaw, to what was found.
 	mut method& report(at: usize, message: String) {
 		let found = self.lowering.diagnosis(at, message);
-		found.known = replace(String)(&mut self.walk.knowledge, String::new());
-		for i in 0..self.refusals.len {
-			if self.refusals[i].is_same(&found) {
-				return;
-			}
-		}
-		self.refusals.push(found);
+		self.lowering.tell(found);
 	}
 
 	/// Refuses the function being walked because `goal` was not proven, saying what stands
 	/// in the way of it.
 	mut method& blame(at: usize, message: String, goal: usize) {
-		if self.walk.refused {
+		if self.lowering.flawed(self.walk.current) {
 			return;
 		}
 		let found = self.walk.overflow(goal);

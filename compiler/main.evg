@@ -26,8 +26,9 @@ fn main() -> Result<(), String> {
 	}
 }
 
-/// Compiles the program `options` names. What the prover refuses is the error: every
-/// function it refused, each told once, and then nothing is written.
+/// Compiles the program `options` names. The flaws found in its functions by the checks
+/// that follow lowering are the error, the first of each function, and then nothing is
+/// written.
 fn compile(options: &Options) -> Result<(), String> {
 	let carried = options.carried();
 	let evaluator = Evaluator::new(
@@ -63,15 +64,15 @@ fn compile(options: &Options) -> Result<(), String> {
 		trace(&mut lowering, &mut check.borrows);
 	}
 	let proofs = Proofs::open(options.compiler);
-	let refusals = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
+	Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
 	proofs.proven.save();
-	if refusals.len != 0 {
+	if lowering.flaws.len != 0 {
 		let told = String::new();
-		for i in 0..refusals.len {
+		for i in 0..lowering.flaws.len {
 			if i != 0 {
 				told.push('\n');
 			}
-			told.push_str(evaluator.modules.sources.told(&refusals[i]).as_str());
+			told.push_str(evaluator.modules.sources.told(&lowering.flaws[i]).as_str());
 		}
 		return Result::Err(told);
 	}
