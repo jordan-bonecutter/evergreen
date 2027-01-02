@@ -944,7 +944,7 @@ impl Solving {
 			return self.index(typing, Index::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == CAST {
-			return self.cast(typing, Cast::of(&found), typing.evaluator.at(node));
+			return self.cast(typing, Cast::of(&found), node);
 		}
 		if found.kind == BORROW {
 			return self.borrow(typing, Borrow::of(&found), expected, typing.evaluator.at(node));
@@ -2140,7 +2140,7 @@ impl Solving {
 			return self.borrow(typing, Borrow::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == CAST {
-			return self.cast(typing, Cast::of(&found), typing.evaluator.at(node));
+			return self.cast(typing, Cast::of(&found), node);
 		}
 		if found.kind == IF {
 			return self.branch(typing, If::of(&found), expected);
@@ -4356,7 +4356,8 @@ impl Solving {
 	/// payload another way, as what the body of the `take` says of it. `x as Base`, of a local whose
 	/// type is made from `Base`, changes what `x` is from here on. Any other `as` gives what
 	/// `Typing::recast_found` says it does, and changes no local.
-	mut method& cast(typing: &mut Typing, cast: Cast, at: usize) -> Option<Typed> {
+	mut method& cast(typing: &mut Typing, cast: Cast, node: usize) -> Option<Typed> {
+		let at = typing.evaluator.at(node);
 		let length = typing.length(cast.target);
 		if length != NONE && !self.stated {
 			self.said(typing, length, Self::any());
@@ -4524,6 +4525,9 @@ impl Solving {
 			shape: Calling::CONVERTED,
 		});
 		self.solved.lent.push(from);
+		if !self.fit(typing, signature.result, wanted, node, at) {
+			return Self::unsolved();
+		}
 		Self::solved(signature.result)
 	}
 
