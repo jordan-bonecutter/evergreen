@@ -625,6 +625,15 @@ ideal fn ordered(T: type, less: fn(&T, &T) -> bool) -> fn(&array_head(T), usize)
 }
 ```
 
+**Of a trait.** A trait declares `prop name(params);` and each `impl` gives
+its body (`doc/BASICS.md`). Through a type parameter `T::name(a, b)` is an
+atom as above, a truth its arguments decide, with no body to learn. A generic
+proven with the atom is proven for every `impl`, so an `impl`'s body may
+depend on nothing the atom leaves out: the atom takes whole numbers and
+truths only (a run would need what the body reads of it), and each number is
+an `Integer` inside the body, so `typeof(n)` cannot tell two equal arguments
+apart (`tests/reject/trait_prop_reads_type`).
+
 **Calls.** A function that returns `bool` may be called in a proposition
 when it takes no capture and each argument is, or points at, numbers and
 truths (no pointer, no union). `less(&a, &b)` is then a truth that depends

@@ -1,0 +1,119 @@
+/// Bytes read as numbers `width` apart: each implementer says which lengths hold one.
+trait Layout {
+	prop holds(length, width);
+	fn is_held(length: usize, width: usize) -> bool ensures result => holds(length, width);
+	fn at(length: usize, width: usize) -> usize where holds(length, width);
+	fn try_at(length: usize, width: usize) -> Option<usize> {
+		if Self::is_held(length, width) {
+			Option::Some(Self::at(length, width))
+		} else {
+			Option::None()
+		}
+	}
+}
+
+/// Another trait with a `prop` of the same name.
+trait Room {
+	prop holds(length, width);
+	fn left(length: usize, width: usize) -> usize where holds(length, width);
+}
+
+impl Layout for usize {
+	prop holds(length, width) = length > 100 * width;
+	fn is_held(length: usize, width: usize) -> bool ensures result => holds(length, width) {
+		let wide = width.checked_mul(100);
+		wide is Some && length > (wide as Some)
+	}
+
+	fn at(length: usize, width: usize) -> usize where holds(length, width) {
+		length - 100 * width
+	}
+}
+
+type Plain = struct {};
+
+impl Layout for Plain {
+	prop holds(length, width) = width <= length;
+	fn is_held(length: usize, width: usize) -> bool ensures result => holds(length, width) {
+		width <= length
+	}
+
+	fn at(length: usize, width: usize) -> usize where holds(length, width) {
+		length - width
+	}
+}
+
+/// Two bytes, then whatever `F` lays out.
+type After<F: Layout> = struct {
+	inner: F;
+};
+
+impl<F> Layout for After<F> {
+	prop holds(length, width) = length >= 2 && F::holds(length - 2, width);
+	fn is_held(length: usize, width: usize) -> bool ensures result => holds(length, width) {
+		length >= 2 && F::is_held(length - 2, width)
+	}
+
+	fn at(length: usize, width: usize) -> usize where holds(length, width) {
+		F::at(length - 2, width)
+	}
+}
+
+type Both = struct {};
+
+impl Layout for Both {
+	prop holds(length, width) = width <= length;
+	fn is_held(length: usize, width: usize) -> bool ensures result => width <= length {
+		width <= length
+	}
+
+	fn at(length: usize, width: usize) -> usize where width <= length {
+		length - width
+	}
+}
+
+impl Room for Both {
+	prop holds(length, width) = length <= width;
+	fn left(length: usize, width: usize) -> usize where length <= width {
+		width - length
+	}
+}
+
+/// Knows only that `F`'s own `prop` holds, and hands that on.
+fn twice<F: Layout>(length: usize, width: usize) -> usize where F::holds(length, width) {
+	let same = length;
+	F::at(same, width) + F::at(length, width)
+}
+
+/// Checks first, so it asks nothing.
+fn checked<F: Layout>(length: usize, width: usize) -> usize {
+	if F::is_held(length, width) { twice<F>(length, width) } else { 0 }
+}
+
+fn crossed<F: Layout + Room>(length: usize, width: usize) -> usize
+	where F::Layout::holds(length, width) && F::Room::holds(width, length)
+{
+	F::at(length, width) + F::left(width, length)
+}
+
+/// A struct whose fact is a bound's `prop`.
+type Kept<F: Layout> = struct {
+	length: usize;
+	width: usize;
+} where {
+	fact held = F::holds(self.length, self.width);
+};
+
+impl<F> Kept<F> {
+	method& read() -> usize {
+		F::at(self.length, self.width)
+	}
+}
+
+fn main() {
+	print("{twice<Plain>(10, 3)} {twice<After<After<Plain>>>(10, 3)} {twice<usize>(1000, 3)}\n");
+	print("{checked<Plain>(3, 10)} {checked<After<usize>>(1000, 3)}\n");
+	print("{Plain::try_at(9, 4) is Some} {Plain::try_at(4, 9) is Some}\n");
+	print("{crossed<Both>(10, 3)}\n");
+	print("{Kept<Plain> { length: 7, width: 2 }.read()}\n");
+}

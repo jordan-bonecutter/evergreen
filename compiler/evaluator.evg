@@ -19,7 +19,7 @@ use path::{join, parent};
 use scopes::{Scopes, item_name};
 use std::{str::is_digit, fs::is_directory, collections::map::HashMap, mem::replace};
 use trait_homes::{
-	first_home, gives_home, home_gives, home_member, home_uncovered, housed, next_home,
+	first_home, gives_home, home_given, home_gives, home_member, home_uncovered, housed, next_home,
 	register_homes,
 };
 
@@ -1293,7 +1293,12 @@ impl Evaluator {
 	mut method& item(item: usize, scope: usize, name: str) -> Value {
 		let found = *self.tree.nodes.try_index(item).or_panic();
 		if found.kind == FUNCTION {
-			return Value::Function(self.function(Function::of(&found).declaration, scope));
+			let declaration = Function::of(&found).declaration;
+			let declared = self.tree.declarations.try_index(declaration).or_panic();
+			if declared.prop && declared.body == NONE {
+				return self.trait_prop(scope, declaration, name);
+			}
+			return Value::Function(self.function(declaration, scope));
 		}
 		if found.kind == USE {
 			return self.resolve(Use::of(&found).path, self.at(item));
@@ -1315,8 +1320,70 @@ impl Evaluator {
 		value
 	}
 
+	/// What a trait's `prop` is for the type `scope` is the trait's instance of: its own `impl`'s,
+	/// or the trait's bare declaration, which says nothing, for a type known only by its bounds.
+	mut method& trait_prop(scope: usize, declaration: usize, name: str) -> Value {
+		let at = self.tree.declarations.try_index(declaration).or_panic().at;
+		let own = if self.scopes.all.try_index(scope).or_panic().instance {
+			self.member(scope, "Self", at)
+		} else {
+			Option<Value>::None()
+		};
+		if own is None || !((own as Some) is Type) {
+			return self.error(
+				at,
+				"`{name}` is a `prop` of whatever implements this trait, so it is named through one: `T::{name}`".into(),
+			);
+		}
+		let ty = (own as Some).id();
+		let info = *self.types.all.try_index(ty).or_panic();
+		if info.abstract && self.waits(ty) {
+			return self.later(ty, at);
+		}
+		if info.abstract {
+			return Value::Function(self.function(declaration, scope));
+		}
+		let hidden = self.unsealed(ty);
+		let owner = if hidden != 0 { hidden } else { ty };
+		let given = self.given_prop(owner, scope, name, at);
+		if given is None {
+			return self.error(
+				at,
+				"`{self.types.show(owner)}` implements a trait with `prop {name}(...);` and gives no `prop {name}(...) = ...;`".into(),
+			);
+		}
+		Value::Function(given as Some)
+	}
+
+	/// The `prop` called `name` the `impl` of a type for the trait `scope` is an instance of gives.
+	mut method& given_prop(ty: usize, scope: usize, name: str, at: usize) -> Option<usize> {
+		let given = Option<Value>::None();
+		if self.types.all.try_index(ty).or_panic().subs != 0 {
+			given = self.sought(ty, name, scope, at);
+		}
+		if given is None {
+			given = self.own_member(ty, name, at);
+		}
+		if given is None {
+			given = home_given(self, ty, self.implemented(scope), name, at);
+		}
+		let found = function_id(given);
+		if found is None {
+			return Option::None();
+		}
+		let declaration = self.functions.try_index(found as Some).or_panic().declaration;
+		if !self.tree.declarations.try_index(declaration).or_panic().prop {
+			return Option::None();
+		}
+		found
+	}
+
 	mut method& associated(scope: usize, name: str, bounds: usize, at: usize) -> Value {
-		let own = self.member(scope, "Self", at);
+		let own = if self.scopes.all.try_index(scope).or_panic().instance {
+			self.member(scope, "Self", at)
+		} else {
+			Option<Value>::None()
+		};
 		if own is None || !((own as Some) is Type) {
 			return self.error(
 				at,
@@ -6337,7 +6404,7 @@ impl Evaluator {
 		let declaration = *self.tree.declarations
 			.try_index(self.functions.try_index(id).or_panic().declaration)
 			.or_panic();
-		if !declaration.ideal && !(declaration.prop && self.keeping) {
+		if !declaration.ideal && !(declaration.prop && declaration.body != NONE && self.keeping) {
 			return self.actual(at);
 		}
 		let wanted = self.tree.count(declaration.parameters);
@@ -6682,6 +6749,36 @@ impl Evaluator {
 		} else if Fact::of(&found).name == "match" && !self.truth(Fact::of(&found).value, scope) {
 			self.error(self.at(node), "this `match` does not cover every variant");
 		}
+	}
+
+	/// Whether `scope` is a trait's for some type, or inside one.
+	method& within_trait(scope: usize) -> bool {
+		let inner = scope;
+		while inner != 0 {
+			if self.scopes.all.try_index(inner).or_panic().instance {
+				return true;
+			}
+			inner = (self.scopes.all.try_index(inner) as Some).parent;
+		}
+		false
+	}
+
+	/// Whether `scope` holds the members of a type or a trait, not the items of a file.
+	method& member_scope(scope: usize) -> bool {
+		let found = self.scopes.all.try_index(scope).or_panic();
+		found.table != 0 && found.parent != 0
+	}
+
+	/// A `prop` as its trait declares it: `sized(length, width, height)`.
+	method& spelled_prop(declared: Declaration) -> String {
+		let shown = String::new();
+		for i in 0..self.tree.count(declared.parameters) {
+			if i != 0 {
+				shown.push_str(", ");
+			}
+			shown.push_str(self.binding(declared.parameters, i).name);
+		}
+		"{declared.name}({shown})".into()
 	}
 
 	method& spelled_call(name: str, count: usize) -> String {
@@ -7532,7 +7629,7 @@ impl Evaluator {
 		let declared = *self.tree.declarations
 			.try_index(self.functions.try_index(callee as Function).or_panic().declaration)
 			.or_panic();
-		if !declared.ideal && !(declared.prop && self.keeping) {
+		if !declared.ideal && !(declared.prop && declared.body != NONE && self.keeping) {
 			return if (self.tentative && !self.filling)
 				|| variants::literal(self, callee as Function) is None
 			{

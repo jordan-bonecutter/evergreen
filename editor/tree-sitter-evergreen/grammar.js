@@ -417,6 +417,14 @@ module.exports = grammar({
       ';',
     ),
 
+    // In a trait a `prop` has no body: each `impl` gives it one.
+    _trait_prop: ($) => seq(
+      'prop',
+      field('name', $.identifier),
+      field('parameters', $.prop_parameters),
+      ';',
+    ),
+
     prop_parameters: ($) => seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)), optional(','))), ')'),
 
     // `#[no_inline]` and `#[cfg(...)]` before an item, which the compiler
@@ -524,7 +532,7 @@ module.exports = grammar({
 
     member_list: ($) => seq(
       '{',
-      repeat(choice($.attribute, $._item, $.method_declaration, $.variant_block)),
+      repeat(choice($.attribute, $._item, $.prop_declaration, $.method_declaration, $.variant_block)),
       '}',
     ),
 
@@ -561,6 +569,7 @@ module.exports = grammar({
         $.type_declaration,
         alias($._associated_type, $.type_declaration),
         $.const_declaration,
+        alias($._trait_prop, $.prop_declaration),
         alias($._trait_function, $.function_declaration),
         alias($._trait_method, $.method_declaration),
       )),

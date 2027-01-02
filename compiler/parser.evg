@@ -1010,6 +1010,17 @@ impl Parser {
 			} else {
 				""
 			};
+			if !claimed
+				&& found.kind == FUNCTION
+				&& self.tree.declarations
+					.try_index(Function::of(&found).declaration)
+					.or_panic().prop
+			{
+				self.sources.fail(
+					found.at,
+					"a `prop` of an `impl` says what the `prop` of a trait means for this type, so it is written in the `impl` of that trait; any other `prop` is an item of the file",
+				);
+			}
 			if !claimed && name == "drop" {
 				self.sources.fail(
 					found.at,
@@ -1458,7 +1469,7 @@ impl Parser {
 			self.at += 1;
 			return self.trait_item(at);
 		}
-		if !member && self.starts("prop") {
+		if self.starts("prop") {
 			self.at += 1;
 			return self.prop(at);
 		}
@@ -1673,8 +1684,15 @@ impl Parser {
 			}
 		}
 		self.marks.mark(Marks::PARAMS, open, self.at, 0);
-		self.expect("=");
-		let body = self.expression();
+		if self.bodiless && self.is("=") {
+			self.fail(
+				"a trait declares its `prop` as `prop {name}(...);` and each `impl` says what it means; a proposition that is the same for every type is a `prop` outside the trait".into()
+			);
+		}
+		if !self.bodiless {
+			self.expect("=");
+		}
+		let body: usize = if self.bodiless { NONE } else { self.expression() };
 		self.expect(";");
 		let list = self.tree.list(&parameters);
 		let declaration = self.tree.declare(Declaration {

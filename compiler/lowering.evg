@@ -1033,6 +1033,12 @@ impl Lowering {
 			if node.kind != FUNCTION {
 				continue;
 			}
+			if self.typing.evaluator.tree.declarations
+				.try_index(Function::of(&node).declaration)
+				.or_panic().prop {
+				self.meets_prop(ty, wanted, Function::of(&node).declaration, at);
+				continue;
+			}
 			let declared = self.typing.evaluator.function(
 				Function::of(&node).declaration,
 				instance,
@@ -1078,6 +1084,37 @@ impl Lowering {
 					self.request(declared);
 				}
 			}
+		}
+	}
+
+	/// Refuses an `impl` that leaves out a `prop` of its trait or gives it other parameters.
+	mut method& meets_prop(ty: usize, wanted: usize, declaration: usize, at: usize) {
+		let declared = *self.typing.evaluator.tree.declarations.try_index(declaration).or_panic();
+		let spelled = self.typing.evaluator.spelled_prop(declared);
+		let found = self.typing.evaluator.given_prop(
+			ty,
+			self.typing.evaluator.instance(wanted, ty),
+			declared.name,
+			at,
+		);
+		if found is None {
+			self.fail(
+				at,
+				"`{self.typing.show(ty)}` implements `{self.typing.show(wanted)}`, which needs `prop {spelled} = ...;`".into(),
+			);
+		}
+		let given = *self.typing.evaluator.tree.declarations
+			.try_index(
+				self.typing.evaluator.functions.try_index(found as Some).or_panic().declaration
+			)
+			.or_panic();
+		let have = self.typing.evaluator.tree.count(given.parameters);
+		let want = self.typing.evaluator.tree.count(declared.parameters);
+		if have != want {
+			self.fail(
+				given.at,
+				"`prop {declared.name}` takes {have} parameters and `{self.typing.show(wanted)}` declares `prop {spelled}`, which takes {want}".into(),
+			);
 		}
 	}
 
@@ -8007,6 +8044,9 @@ impl Lowering {
 			let pointer = self.expr(call.callee, 0);
 			return self.indirect(pointer, call.arguments, at);
 		}
+		if self.draft.ghost {
+			self.undeclared_prop(call.callee);
+		}
 		let callee = self.typing.callee(call.callee, self.draft.scope, expected);
 		if callee is Builtin && (callee as Builtin) == builtin::ADDRESS {
 			return self.located(call, at);
@@ -8134,6 +8174,23 @@ impl Lowering {
 		self.paired(operator, held, given, result, at)
 	}
 
+	/// Refuses a proposition of a trait that calls a name nothing declares, with how a `prop` is.
+	mut method& undeclared_prop(callee: usize) {
+		let named = *self.typing.evaluator.tree.nodes.try_index(callee).or_panic();
+		if named.kind != NAME || !self.typing.evaluator.within_trait(self.draft.scope) {
+			return;
+		}
+		let name = Named::of(&named).name;
+		if self.typing.evaluator.visible(self.draft.scope, name, named.at) is None
+			&& self.typing.evaluator.builtins.get(&name) is None
+		{
+			self.fail(
+				named.at,
+				"there is no `{name}` in scope: a `prop` that each `impl` defines is declared in the trait, as `prop {name}(...);`".into(),
+			);
+		}
+	}
+
 	mut method& reached(prop: usize, at: usize) {
 		let info = *self.typing.evaluator.functions.try_index(prop).or_panic();
 		let made = self.typing.evaluator.tree.declarations
@@ -8167,6 +8224,7 @@ impl Lowering {
 				"`{declaration.name}` takes {self.typing.evaluator.tree.count(declaration.parameters)} arguments, found {count}".into(),
 			);
 		}
+		let typeless = self.typing.evaluator.member_scope(info.scope);
 		let given = Vec<Operand>::new();
 		let quantified = self.quantified;
 		self.flipped += 1;
@@ -8174,8 +8232,12 @@ impl Lowering {
 		let first = self.covered;
 		for i in 0..count {
 			let argument = self.expr(self.typing.evaluator.binding(arguments, i).value, 0);
+			let widened = typeless
+				&& self.typing.numeric(argument.ty, at)
+				&& !self.typing.float(argument.ty)
+				&& argument.ty != self.typing.integer;
 			given.push(
-				if self.typing.repeated(&given, argument) {
+				if widened || self.typing.repeated(&given, argument) {
 					self.related(ADD, argument, self.constant(Value::count(0), at), at)
 				} else {
 					argument
@@ -8205,7 +8267,11 @@ impl Lowering {
 				return self.sure(named, first, cast, at);
 			}
 		}
-		let value = self.expand(prop, &given, true, at);
+		let value = if declaration.body == NONE {
+			self.unread(prop, &given, at)
+		} else {
+			self.expand(prop, &given, true, at)
+		};
 		self.sure(value, first, cast, at)
 	}
 
@@ -8230,6 +8296,22 @@ impl Lowering {
 		}
 		let found = self.solving.found.get(&node);
 		if found is Some { (found as Some).ty.into_usize() } else { 0 }
+	}
+
+	/// A trait's `prop` over a type known only by its bounds: a truth its arguments decide. An `impl`'s `prop` is given each number as an `Integer`, so that it cannot tell apart two arguments this takes for one.
+	mut method& unread(prop: usize, given: &Vec<Operand>, at: usize) -> Operand {
+		for i in 0..given.len {
+			let ty = given[i].ty;
+			if self.typing.float(ty)
+				|| (ty != self.typing.known.boolean && !self.typing.numeric(ty, at))
+			{
+				self.fail(
+					at,
+					"a trait's `prop` takes whole numbers and truths, not a `{self.typing.show(ty)}`: what an `impl` reads behind it is not known here".into(),
+				);
+			}
+		}
+		self.atom(prop, given, at)
 	}
 
 	mut method& expand(prop: usize, given: &Vec<Operand>, truth: bool, at: usize) -> Operand {

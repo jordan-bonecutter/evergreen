@@ -1,0 +1,76 @@
+prop rows(length, width, height, size) = length == height * (width * size);
+
+trait Layout {
+	prop sized(length, width, height);
+
+	type Pixel;
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height);
+
+	fn sample(bytes: &Vec<u8>, width: usize, height: usize, x: usize, y: usize) -> Self::Pixel
+		where sized(bytes.len, width, height) && x < width && y < height;
+}
+
+trait Interleaved: Layout {
+	fn size() -> usize;
+}
+
+type Grey = struct {
+	light: u8;
+};
+
+impl Layout for Grey {
+	prop sized(length, width, height) = rows(length, width, height, 1);
+
+	type Pixel = Grey;
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		let row = width.checked_mul(1)?;
+		height.checked_mul(row)
+	}
+
+	fn sample(bytes: &Vec<u8>, width: usize, height: usize, x: usize, y: usize) -> Grey
+		where sized(bytes.len, width, height) && x < width && y < height
+	{
+		Grey { light: bytes[y * width + x] }
+	}
+}
+
+impl Interleaved for Grey {
+	fn size() -> usize {
+		1
+	}
+}
+
+type Image<F: Layout> = struct {
+	width: usize;
+	height: usize;
+	bytes: Vec<u8>;
+} where {
+	fact sized = F::sized(self.bytes.len, self.width, self.height);
+};
+
+impl<F: Layout> Image<F> {
+	fn blank(width: usize, height: usize) -> Option<Self> {
+		let length = F::length(width, height)?;
+		Option::Some(Self { width: width, height: height, bytes: Vec<u8>::filled(7, length) })
+	}
+
+	method& sample(x: usize, y: usize) -> F::Pixel where x < self.width && y < self.height {
+		F::sample(&self.bytes, self.width, self.height, x, y)
+	}
+}
+
+fn bytes_of<F: Interleaved>(image: &Image<F>) -> usize {
+	image.width * image.height * F::size()
+}
+
+fn main() {
+	let image = Image<Grey>::blank(4, 3).or_panic();
+	if 3 < image.width && 2 < image.height {
+		print("{image.sample(3, 2).light} {image.bytes.len} {bytes_of(&image)}\n");
+	}
+}

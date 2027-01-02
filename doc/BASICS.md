@@ -200,6 +200,45 @@ Each `impl` must give a type that implements the bound, and through a
 parameter the type is known by it: with `D: Driver`, `driver.work().run()`
 calls `Task`'s member and `D::Work::Out` names `Task`'s associated type.
 
+A trait may declare a `prop`, a proposition each `impl` defines for its own
+type, as it gives an associated type:
+
+```evg
+trait Layout {
+    prop holds(length, width);
+    fn is_held(length: usize, width: usize) -> bool ensures result => holds(length, width);
+    fn at(length: usize, width: usize) -> usize where holds(length, width);
+    fn try_at(length: usize, width: usize) -> Option<usize> {
+        if Self::is_held(length, width) { Option::Some(Self::at(length, width)) } else { Option::None() }
+    }
+}
+
+impl Layout for Plain {
+    prop holds(length, width) = width <= length;
+    ...
+}
+```
+
+The trait's contracts name it bare, generic code through the parameter
+(`where L::holds(length, 3)`). Through a parameter it is opaque: known only
+where it was stated, of equal arguments, and never by what it means. For a
+known type it is that `impl`'s, and proven for real. Its arguments there are
+whole numbers and truths, and an `impl` sees each number as an `Integer`,
+whatever its type. It has no default: a proposition that is the same for
+every type is a `prop` of the file (`tests/trait_prop.evg`).
+
+A `prop` is never run, so code that must check one at run time calls a
+**checked twin**: a function whose `true` implies the `prop`, as `is_held`
+above, `ensures result => holds(...)`. It is what lets a `try_` member be
+written once, in the trait. The twin is written by hand because a `prop`'s
+arithmetic is exact and the machine's is not: running the `prop`'s own body
+would be wrong exactly at the overflow a bounds check exists to catch, so it
+is refused (`tests/reject/checked_twin_unchecked`) and the twin uses
+`checked_mul`. The law is `=>` and not `<=>`, because a checked body may
+honestly answer `false` where the exact `prop` holds (no rows of a width too
+large to multiply, `tests/reject/checked_twin_both_ways`), and one way is all
+a `try_` needs.
+
 Two traits may declare a member of the same name, and a type may implement
 both: each trait's members are in that trait's part of the type. A name only
 one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of
