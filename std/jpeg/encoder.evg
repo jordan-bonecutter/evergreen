@@ -1,5 +1,12 @@
 use std::{
-	image::{error::Error, layout::Interleaved, Image},
+	image::{
+		error::Error,
+		grey::Grey,
+		layout::{Interleaved, Pixel},
+		rgb::Rgb,
+		sampled::rendered,
+		Image,
+	},
 	jpeg::{
 		band::Band,
 		blocks::Blocks,
@@ -444,7 +451,25 @@ impl Encoder {
 	}
 }
 
-fn encode<F: Interleaved>(
+/// `image` as a JPEG file of 8 bits a sample; an image of a deep layout is narrowed first.
+fn encode<F: Pixel>(
+	image: &Image<F>,
+	quality: usize,
+	halved: bool,
+	coding: Coding,
+) -> Result<String, Error> {
+	if !F::is_deep() {
+		return encode_plain(image, quality, halved, coding);
+	}
+	if F::channels() < 3 {
+		let grey = rendered<Image<F>, Grey>(image).ok_or(Error::TOO_LARGE)?;
+		return encode_plain(&grey, quality, halved, coding);
+	}
+	let colours = rendered<Image<F>, Rgb>(image).ok_or(Error::TOO_LARGE)?;
+	encode_plain(&colours, quality, halved, coding)
+}
+
+fn encode_plain<F: Interleaved>(
 	image: &Image<F>,
 	quality: usize,
 	halved: bool,
@@ -461,7 +486,7 @@ fn encode<F: Interleaved>(
 	if width > 65535 || height > 65535 {
 		return Result::Err(Error::OVERSIZED);
 	}
-	if image.pixels().len / F::channels() < width * height {
+	if image.pixels().len / F::size() < width * height {
 		return Result::Err(Error::DATA);
 	}
 	let grey = F::channels() < 3;

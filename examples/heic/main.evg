@@ -2,13 +2,16 @@ use std::{
 	env::try_argument,
 	fs::{read_file, write_file},
 	heic::{claims, decode_any, Heic},
+	image::decoder::decode_eight,
 	png::encode_any,
 };
 
 /// Decodes the HEIC file named first and writes it to the file named second: as a PNG when
-/// that name ends in `.png`, else as its bare bytes, row after row.
+/// that name ends in `.png`, else as its bare bytes, row after row. A picture of more than 8
+/// bits is decoded to 16, each two bytes with the less significant first, unless `--eight`
+/// follows.
 fn main() -> Result<(), String> {
-	let usage = "usage: heic picture.heic out.png, or out.raw for the bare pixel bytes";
+	let usage = "usage: heic picture.heic out.png [--eight], or out.raw for the bare pixel bytes";
 	let from = try_argument(1).ok_or(String::from(usage))?;
 	let to = try_argument(2).ok_or(String::from(usage))?;
 	let read = read_file(from);
@@ -24,7 +27,8 @@ fn main() -> Result<(), String> {
 		return Result::Err("{from}: {opened as Err}".into());
 	}
 	let heic = opened as Ok;
-	let decoded = decode_any(file.as_str());
+	let eight = try_argument(3).is_some_and(fn(word: str) -> bool { word == "--eight" });
+	let decoded = if eight { decode_eight<Heic>(file.as_str()) } else { decode_any(file.as_str()) };
 	if decoded is Err {
 		return Result::Err("{from}: {decoded as Err}".into());
 	}
@@ -32,7 +36,7 @@ fn main() -> Result<(), String> {
 	let exif = heic.exif();
 	let profile = heic.icc();
 	print(
-		"{image.width()}x{image.height()}, {image.channels()} channels, exif {if exif is Some { (exif as Some).len() } else { 0 }} bytes, icc {if profile is Some { (profile as Some).len } else { 0 }} bytes\n"
+		"{image.width()}x{image.height()}, {image.channels()} channels{if image.is_deep() { " of 16 bits" } else { "" }}, exif {if exif is Some { (exif as Some).len() } else { 0 }} bytes, icc {if profile is Some { (profile as Some).len } else { 0 }} bytes\n"
 	);
 	let written = if to.ends_with(".png") {
 		write_file(

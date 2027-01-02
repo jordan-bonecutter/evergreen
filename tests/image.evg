@@ -3,7 +3,7 @@ use std::{
 	image::{
 		any::AnyImage,
 		codecs::{Codec, Codecs},
-		colour::Colour,
+		colour::{Colour, Colour16},
 		decoder::{decode, decode_any, Decoder, Described},
 		encoder::Encoder,
 		error::Error,
@@ -15,7 +15,9 @@ use std::{
 		orientation::Orientation,
 		oriented::Oriented,
 		rgb::Rgb,
+		rgb16::Rgb16,
 		rgba::Rgba,
+		rgba16::Rgba16,
 		sampled::{rendered, Sampled},
 		Image,
 	},
@@ -172,6 +174,7 @@ impl Decoder for Flat {
 			width: (self.file[0] & 15).into_usize(),
 			height: (self.file[1] & 15).into_usize(),
 			channels: 1,
+			deep: false,
 			orientation: Orientation::UPRIGHT,
 		}
 	}
@@ -183,7 +186,7 @@ impl Decoder for Flat {
 	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Error> {
 		let width = self.described().width;
 		let row = self.file.try_after(2 + self.row * width).ok_or(Error::TRUNCATED)?;
-		into.store(self.row, row.try_slice(0, width).ok_or(Error::TRUNCATED)?, 1);
+		into.store(self.row, row.try_slice(0, width).ok_or(Error::TRUNCATED)?, 1, false);
 		self.row += 1;
 		Result::Ok(self.row)
 	}
@@ -222,6 +225,30 @@ fn main() {
 	);
 	let same = AnyImage::Rgba(colours).into<Rgba>().or_panic();
 	print("an image asked in its own layout: {same.pixels()[3]}\n");
+
+	let deep = Image<Rgb16>::new(2, 1).or_panic();
+	deep.paint16(0, 0, Colour16 { red: 65535, green: 32768, blue: 258, alpha: 65535 });
+	deep.paint(1, 0, Colour { red: 1, green: 128, blue: 255, alpha: 255 });
+	let bytes = deep.pixels();
+	print(
+		"16 bit pixels, low byte first: {bytes[0]} {bytes[1]} {bytes[2]} {bytes[3]} {bytes[4]} {bytes[5]}, and an 8 bit colour widened: {bytes[6]} {bytes[7]} {bytes[8]} {bytes[9]} {bytes[10]} {bytes[11]}\n"
+	);
+	let narrow = rendered<Image<Rgb16>, Rgb>(&deep).or_panic();
+	print(
+		"narrowed to the nearest: {narrow.pixels()[0]} {narrow.pixels()[1]} {narrow.pixels()[2]}, {narrow.pixels()[3]} {narrow.pixels()[4]} {narrow.pixels()[5]}\n"
+	);
+	let sideways = Oriented<Image<Rgb16>> {
+		stored: deep,
+		orientation: Orientation::exif(6).or_panic(),
+	};
+	let kept = rendered<Oriented<Image<Rgb16>>, Rgba16>(&sideways).or_panic();
+	print(
+		"a deep picture turned keeps its 16 bits: {kept.width}x{kept.height}, green {kept.colour16(0, 0).green}, alpha {kept.colour16(0, 0).alpha}\n"
+	);
+	let any = AnyImage::Rgba16(kept);
+	print(
+		"as any image: {any.channels()} channels, deep {yes(any.is_deep())}, {any.pixels().len} bytes\n"
+	);
 
 	let block = exif(6);
 	let read = Exif::parse(block.as_str()).or_panic();

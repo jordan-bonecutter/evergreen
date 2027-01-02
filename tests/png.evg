@@ -2,20 +2,29 @@ use png_files::fixtures::{GREY_1_WOVEN, GREY_ALPHA_WOVEN, PALETTE_2_KEYED, RGBA_
 use std::{
 	hash::crc32::crc32,
 	image::{
+		any::AnyImage,
+		decoder::decode_eight,
+		grey16::Grey16,
+		rgba16::Rgba16,
 		error::Error, grey::Grey, grey_alpha::GreyAlpha, layout::Pixel, rgb::Rgb, rgba::Rgba,
 		Image,
 	},
-	png::{chunk::Chunk, decode_any, encode},
+	png::{chunk::Chunk, decode, decode_any, encode, Png},
 };
 
 fn show(name: str, file: str) {
-	let decoded = decode_any(file);
+	shown(name, decode_any(file));
+}
+
+fn shown(name: str, decoded: Result<AnyImage, Error>) {
 	if decoded is Err {
 		print("{name}: {decoded as Err}\n");
 		return;
 	}
 	let image = decoded as Ok;
-	print("{name}: {image.width()}x{image.height()}, channels {image.channels()}\n");
+	print(
+		"{name}: {image.width()}x{image.height()}, channels {image.channels()}{if image.is_deep() { " of 16 bits" } else { "" }}\n"
+	);
 	for y in 0..image.height() {
 		let row = image.row(y);
 		let line = String::new();
@@ -139,6 +148,14 @@ fn main() {
 	show("palette 2 bits with alphas", str { data: &palette_2_keyed[0..124], len: 124 });
 	let rgba_16: array(u8, 205) = RGBA_16;
 	show("rgba 16 bits", str { data: &rgba_16[0..205], len: 205 });
+	shown("rgba 16 bits as 8", decode_eight<Png>(str { data: &rgba_16[0..205], len: 205 }));
+	let deep = decode<Rgba16>(str { data: &rgba_16[0..205], len: 205 }).or_panic();
+	let again = decode_any(encode(&deep).or_panic().as_str()).or_panic();
+	print(
+		"16 bits written and read again: {yes(again.is_deep() && again.channels() == 4 && again.pixels() == deep.pixels())}\n"
+	);
+	let grey_deep = decode<Grey16>(str { data: &rgba_16[0..205], len: 205 }).or_panic();
+	print("the first pixel as 16 bit grey: {grey_deep.pixels()[0]} {grey_deep.pixels()[1]}\n");
 	let rgb_keyed: array(u8, 163) = RGB_KEYED;
 	show("rgb with a colour key", str { data: &rgb_keyed[0..163], len: 163 });
 	let grey_alpha_woven: array(u8, 261) = GREY_ALPHA_WOVEN;

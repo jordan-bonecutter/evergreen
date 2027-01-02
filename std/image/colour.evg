@@ -30,6 +30,16 @@ impl Colour {
 		}
 	}
 
+	/// The same colour in 16 bits.
+	method& widened() -> Colour16 {
+		Colour16 {
+			red: widen(self.red),
+			green: widen(self.green),
+			blue: widen(self.blue),
+			alpha: widen(self.alpha),
+		}
+	}
+
 	fn grey(light: u8, alpha: u8) -> Colour {
 		Colour { red: light, green: light, blue: light, alpha: alpha }
 	}
@@ -41,5 +51,83 @@ impl Colour {
 			>> 8)
 			.min(255)
 			.into_u8_trunc()
+	}
+}
+
+/// One pixel as 16 bit red, green, blue and alpha, which is 65535 where nothing is seen
+/// through.
+type Colour16 = struct {
+	red: u16;
+	green: u16;
+	blue: u16;
+	alpha: u16;
+};
+
+/// A 16 bit sample as the nearest 8 bit one.
+fn narrow(sample: u16) -> u8 {
+	((sample.into_u32() * 255 + 32767) / 65535).min(255).into_u8_trunc()
+}
+
+/// An 8 bit sample as the 16 bit one of the same part of the whole range.
+fn widen(sample: u8) -> u16 {
+	sample.into_u16() * 257
+}
+
+/// The 16 bit sample whose less significant byte is at `at` of `bytes`, and 0 outside them.
+fn sample16(bytes: str, at: usize) -> u16 {
+	if at >= bytes.len || bytes.len - at < 2 {
+		return 0;
+	}
+	bytes.data[at].into_u16() + bytes.data[at + 1].into_u16() * 256
+}
+
+impl Colour16 {
+	/// The colour whose samples begin `bytes`, which holds `channels` of them, each two bytes
+	/// with the less significant first, in the order `Colour::plain` reads them.
+	fn plain(bytes: str, channels: usize) -> Colour16 where 1 <= channels && channels <= 4 {
+		let light = sample16(bytes, 0);
+		if bytes.len < 2 * channels {
+			Colour16 { red: 0, green: 0, blue: 0, alpha: 0 }
+		} else if channels == 1 {
+			Colour16::grey(light, 65535)
+		} else if channels == 2 {
+			Colour16::grey(light, sample16(bytes, 2))
+		} else if channels == 3 {
+			Colour16 {
+				red: light,
+				green: sample16(bytes, 2),
+				blue: sample16(bytes, 4),
+				alpha: 65535,
+			}
+		} else {
+			Colour16 {
+				red: light,
+				green: sample16(bytes, 2),
+				blue: sample16(bytes, 4),
+				alpha: sample16(bytes, 6),
+			}
+		}
+	}
+
+	fn grey(light: u16, alpha: u16) -> Colour16 {
+		Colour16 { red: light, green: light, blue: light, alpha: alpha }
+	}
+
+	/// How light the colour is, weighed as `Colour::light` weighs.
+	method& light() -> u16 {
+		((77 * self.red.into_u32() + 150 * self.green.into_u32() + 29 * self.blue.into_u32() + 128)
+			>> 8)
+			.min(65535)
+			.into_u16_trunc()
+	}
+
+	/// The nearest 8 bit colour.
+	method& narrowed() -> Colour {
+		Colour {
+			red: narrow(self.red),
+			green: narrow(self.green),
+			blue: narrow(self.blue),
+			alpha: narrow(self.alpha),
+		}
 	}
 }

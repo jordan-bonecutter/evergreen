@@ -2,12 +2,12 @@ use std::{
 	alloc::exhausted::OutOfMemory,
 	result::Result,
 	heic::{planes::Planes, view::View},
-	image::{colour::Colour, layout::Pixel, Image},
+	image::{colour::{Colour, Colour16}, layout::Pixel, Image},
 	video::{depth::Depth, h265::intra::sample, plane::Plane},
 };
 
-/// The whole number factors that turn samples into 8 bit colours, each with 22 bits of
-/// fraction: a channel is `luma * (Y - floor)` plus its chroma factors times the chroma
+/// The whole number factors that turn samples into colours, 8 bit ones with 22 bits of
+/// fraction or 16 bit ones with 21: a channel is `luma * (Y - floor)` plus its chroma factors times the chroma
 /// samples less `middle`, where chroma samples and `middle` are counted in eighths.
 type Weights = struct {
 	luma: i64;
@@ -49,11 +49,16 @@ fn clamped(value: i64) -> u8 {
 	(value >> 22).max(0).min(255).into_u8_trunc()
 }
 
+fn clamped16(value: i64) -> u16 {
+	(value >> 21).max(0).min(65535).into_u16_trunc()
+}
+
 impl Weights {
 	/// The weights for samples of `depth` bits with chroma of `chroma_depth` bits, each from 8
 	/// to 14, in the whole range of their bits when `full` and else in the narrow one; `None`
-	/// for a matrix that is not a weighted sum of red, green and blue.
-	fn of(matrix: u8, full: bool, depth: u8, chroma_depth: u8) -> Option<Weights> {
+	/// for a matrix that is not a weighted sum of red, green and blue. The colours are 16 bit
+	/// ones when `deep`.
+	fn of(matrix: u8, full: bool, depth: u8, chroma_depth: u8, deep: bool) -> Option<Weights> {
 		let weights = lumas(matrix)?;
 		if depth < 8 || depth > 14 || chroma_depth < 8 || chroma_depth > 14 {
 			return Option::None();
@@ -66,7 +71,7 @@ impl Weights {
 		let red = weights[0];
 		let blue = weights[1];
 		let green = 10000 - red - blue;
-		let scale: i64 = 255 * 4194304;
+		let scale: i64 = if deep { 65535 * 2097152 } else { 255 * 4194304 };
 		Option::Some(Weights {
 			luma: nearest(scale, span),
 			floor: if full { 0 } else { 16 * unit },
@@ -106,9 +111,10 @@ fn paint<D: Depth, F: Pixel>(
 	from: usize,
 	to: usize,
 ) -> Result<(), OutOfMemory> {
-	let channels = F::channels();
-	let coloured = channels >= 3 && !planes.grey;
-	let half: i64 = 2097152;
+	let channels = F::size();
+	let coloured = F::channels() >= 3 && !planes.grey;
+	let deep = F::is_deep();
+	let half: i64 = if deep { 1048576 } else { 2097152 };
 	let blues = Vec<i64>::try_filled(0, planes.cb.width)?;
 	let reds = Vec<i64>::try_filled(0, planes.cb.width)?;
 	if blues.len == 0 || reds.len != blues.len {
@@ -145,7 +151,24 @@ fn paint<D: Depth, F: Pixel>(
 				let at = start + column * channels;
 				let base = luma * (D::value(planes.luma.samples[first + column]).into_i64() - floor)
 					+ half;
-				if coloured {
+				if deep && coloured {
+					let left = (x / 2).min(last);
+					let right = (left + x % 2).min(last);
+					let cb = blues[left] + blues[right] - middle;
+					let cr = reds[left] + reds[right] - middle;
+					F::put16(
+						&mut image.bytes,
+						at,
+						Colour16 {
+							red: clamped16(base + red_cr * cr),
+							green: clamped16(base - green_cb * cb - green_cr * cr),
+							blue: clamped16(base + blue_cb * cb),
+							alpha: 65535,
+						},
+					);
+				} else if deep {
+					F::put16(&mut image.bytes, at, Colour16::grey(clamped16(base), 65535));
+				} else if coloured {
 					let left = (x / 2).min(last);
 					let right = (left + x % 2).min(last);
 					let cb = blues[left] + blues[right] - middle;
@@ -177,6 +200,14 @@ fn opacity(value: i64, most: i64) -> u8 {
 	((value * 510 + most) / (2 * most)).into_u8_trunc()
 }
 
+/// `value` of `most` as so much of 65535, to the nearest.
+fn opacity16(value: i64, most: i64) -> u16 {
+	if most < 1 || most > 65535 || value < 0 || value >= most {
+		return 65535;
+	}
+	((value * 131070 + most) / (2 * most)).into_u16_trunc()
+}
+
 /// Writes to the alpha of rows `from` to `to` of `image`, which holds the rectangle of
 /// `view` as it is stored, the luma `veil` shows of `planes` where each pixel is shown: 0 is
 /// clear and the most a sample can be is opaque.
@@ -188,7 +219,7 @@ fn veil<D: Depth, F: Pixel>(
 	from: usize,
 	to: usize,
 ) {
-	let channels = F::channels();
+	let channels = F::size();
 	let most = planes.luma.most().into_i64();
 	let shown = view.orientation();
 	let kept = veil.orientation();
@@ -204,9 +235,15 @@ fn veil<D: Depth, F: Pixel>(
 					veil.left + found.0,
 					veil.top + found.1,
 				).into_i64();
-				let colour = F::get(image.pixels(), at);
-				colour.alpha = opacity(value, most);
-				F::put(&mut image.bytes, at, colour);
+				if F::is_deep() {
+					let colour = F::get16(image.pixels(), at);
+					colour.alpha = opacity16(value, most);
+					F::put16(&mut image.bytes, at, colour);
+				} else {
+					let colour = F::get(image.pixels(), at);
+					colour.alpha = opacity(value, most);
+					F::put(&mut image.bytes, at, colour);
+				}
 			}
 		}
 	}

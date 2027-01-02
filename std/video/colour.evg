@@ -1,5 +1,5 @@
 use std::{
-	image::{layout::Interleaved, rgb::Rgb, rgba::Rgba, Image},
+	image::{layout::{Interleaved, Pixel}, rgb::Rgb, rgba::Rgba, sampled::Sampled, Image},
 	video::{frame::Frame, plane::Plane},
 };
 
@@ -32,7 +32,7 @@ fn converted<F: Interleaved>(frame: &Frame) -> Option<Image<F>> {
 			bytes.push(clamped_byte(brightness + 104597 * r));
 			bytes.push(clamped_byte(brightness - 25675 * b - 53279 * r));
 			bytes.push(clamped_byte(brightness + 132201 * b));
-			if F::channels() == 4 {
+			if F::size() == 4 {
 				bytes.push(255);
 			}
 		}
@@ -40,15 +40,20 @@ fn converted<F: Interleaved>(frame: &Frame) -> Option<Image<F>> {
 	Image<F>::from_bytes(width, height, bytes)
 }
 
-fn channel_sample<F: Interleaved>(image: &Image<F>, x: usize, y: usize, channel: usize) -> i32 {
-	let pixels = image.pixels();
+fn channel_sample<F: Pixel>(image: &Image<F>, x: usize, y: usize, channel: usize) -> i32 {
 	let column = x.min(image.width.max(1) - 1);
 	let row = y.min(image.height.max(1) - 1);
-	let at = (row * image.width + column) * F::channels() + channel.min(F::channels() - 1);
-	if at < pixels.len { pixels.data[at].into_i32() } else { 0 }
+	let colour = image.colour(column, row);
+	if channel == 0 {
+		colour.red.into_i32()
+	} else if channel == 1 {
+		colour.green.into_i32()
+	} else {
+		colour.blue.into_i32()
+	}
 }
 
-fn fill<F: Interleaved>(
+fn fill<F: Pixel>(
 	plane: &mut Plane,
 	image: &Image<F>,
 	scale: usize,
@@ -75,7 +80,7 @@ fn fill<F: Interleaved>(
 	}
 }
 
-fn from_image<F: Interleaved>(image: &Image<F>) -> Option<Frame> {
+fn from_image<F: Pixel>(image: &Image<F>) -> Option<Frame> {
 	let made = Frame::new(image.width, image.height);
 	if made is None || image.bytes.len == 0 {
 		return Option::None();

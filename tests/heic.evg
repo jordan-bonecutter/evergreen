@@ -1,5 +1,8 @@
 use heic_files::fixtures::{DEEP, GRID};
-use std::{heic::{claims, decode_any, error::Error, Heic}, image::any::AnyImage};
+use std::{
+	heic::{claims, decode_any, error::Error, Heic},
+	image::{any::AnyImage, decoder::decode_eight},
+};
 
 fn checksum(image: &AnyImage) -> u64 {
 	let pixels = image.pixels();
@@ -26,7 +29,7 @@ fn show(name: str, file: str) {
 	let exif = heic.exif();
 	let profile = heic.icc();
 	print(
-		"{name}: {image.width()}x{image.height()} as opened {heic.width}x{heic.height}, channels {image.channels()}, sum {checksum(&image)}, exif {if exif is Some { (exif as Some).len() } else { 0 }} bytes, icc {if profile is Some { (profile as Some).len } else { 0 }} bytes\n"
+		"{name}: {image.width()}x{image.height()} as opened {heic.width}x{heic.height}, channels {image.channels()}, deep {image.is_deep()}, sum {checksum(&image)}, exif {if exif is Some { (exif as Some).len() } else { 0 }} bytes, icc {if profile is Some { (profile as Some).len } else { 0 }} bytes\n"
 	);
 }
 
@@ -115,6 +118,10 @@ fn main() {
 	print("claims: {claims(grid)} {claims(deep)} {claims("GIF89a")} {claims("")}\n");
 	show("grid of four with alpha, cropped and turned", grid);
 	show("10 bits, mirrored", deep);
+	let narrowed = decode_eight<Heic>(deep).or_panic();
+	print(
+		"10 bits, mirrored, as 8: channels {narrowed.channels()}, deep {narrowed.is_deep()}, sum {checksum(&narrowed)}\n"
+	);
 	refusal("not a HEIF file", "GIF89a, which is not one");
 	let brands = spelled(
 		spelled(spelled(grid, 8, "avif").as_str(), 16, "avis").as_str(),

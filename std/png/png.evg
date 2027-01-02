@@ -190,6 +190,7 @@ impl Decoder for Png {
 			width: self.layout.header.width,
 			height: self.layout.header.height,
 			channels: self.layout.channels(),
+			deep: self.layout.is_deep(),
 			orientation: self.metadata().orientation,
 		}
 	}
@@ -217,22 +218,23 @@ impl Decoder for Png {
 	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Error> {
 		let header = self.layout.header;
 		let channels = self.layout.channels();
+		let deep = F::is_deep() && self.layout.is_deep();
 		if !self.begun {
 			let data = decompress(self.packed.as_str()).ok_or(Error::DATA)?;
 			self.packed = String::new();
 			if header.interlaced {
-				self.woven = self.layout.woven(data.as_str()).ok_or(Error::DATA)?;
+				self.woven = self.layout.woven(data.as_str(), deep).ok_or(Error::DATA)?;
 			} else {
 				self.lines = data;
 			}
 			self.begun = true;
 		}
-		let stride = header.width * channels;
+		let stride = header.width * channels * (if deep { 2 } else { 1 });
 		let to = header.height.min(self.row + (65536 / stride.max(1)).max(1));
 		if header.interlaced {
 			while self.row < to {
 				let rows = self.woven.as_str().try_after(self.row * stride).ok_or(Error::DATA)?;
-				into.store(self.row, rows.try_slice(0, stride).ok_or(Error::DATA)?, channels);
+				into.store(self.row, rows.try_slice(0, stride).ok_or(Error::DATA)?, channels, deep);
 				self.row += 1;
 			}
 			return Result::Ok(self.row);
@@ -258,13 +260,13 @@ impl Decoder for Png {
 			let plain = self.plain.as_str();
 			let row = plain.after(plain.len - line);
 			if header.is_direct() && self.layout.key is None {
-				into.store(self.row, row, channels);
+				into.store(self.row, row, channels, false);
 			} else {
 				self.pixels.clear();
-				if !self.layout.widen(row, header.width, &mut self.pixels.bytes) {
+				if !self.layout.widen(row, header.width, &mut self.pixels.bytes, deep) {
 					return Result::Err(Error::DATA);
 				}
-				into.store(self.row, self.pixels.as_str(), channels);
+				into.store(self.row, self.pixels.as_str(), channels, deep);
 			}
 			self.used += 1 + line;
 			self.row += 1;
@@ -294,6 +296,10 @@ fn encode_any(image: &AnyImage) -> Option<String> {
 		GreyAlpha(held) => encode(held),
 		Rgb(held) => encode(held),
 		Rgba(held) => encode(held),
+		Grey16(held) => encode(held),
+		GreyAlpha16(held) => encode(held),
+		Rgb16(held) => encode(held),
+		Rgba16(held) => encode(held),
 	}
 }
 
@@ -306,9 +312,10 @@ impl Encoder for Png {
 	type Options = ();
 	type Fault = Error;
 
-	/// `image` as a PNG file, with a palette when that is smaller.
+	/// `image` as a PNG file: of 16 bits a sample when its layout is deep, and else of 8 or
+	/// with a palette when that is smaller.
 	fn encode<F: Pixel>(image: &Image<F>, options: &()) -> Result<String, Error> {
-		let indexed = Indexed::of(image);
+		let indexed = if F::is_deep() { Option<Indexed>::None() } else { Indexed::of(image) };
 		let header = Header::of(image, indexed is Some);
 		if !header.is_sized() {
 			return Result::Err(Error::TOO_LARGE);
@@ -327,8 +334,16 @@ impl Encoder for Png {
 				whole = Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str()) && whole;
 			}
 			scanlines(mapped.indices.as_str(), image.width, 1, false)
+		} else if F::is_deep() {
+			let pixels = image.pixels();
+			let swapped = String::new();
+			for pair in 0..pixels.len / 2 {
+				swapped.push(pixels.data[2 * pair + 1]);
+				swapped.push(pixels.data[2 * pair]);
+			}
+			scanlines(swapped.as_str(), image.stride(), F::size(), true)
 		} else {
-			scanlines(image.pixels(), image.stride(), F::channels(), true)
+			scanlines(image.pixels(), image.stride(), F::size(), true)
 		};
 		whole = Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str()) && whole;
 		whole = Chunk::write(&mut file, Chunk::IEND, "") && whole;

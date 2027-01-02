@@ -54,10 +54,29 @@ impl Layout {
 		)
 	}
 
-	method& paint(pixel: &Vec<u16>, to: &mut Vec<u8>) -> bool {
+	/// Whether the file holds 16 bits a sample.
+	method& is_deep() -> bool {
+		self.header.depth == 16
+	}
+
+	/// Appends one pixel to `to`: a byte a channel, or when `deep`, which only a file that
+	/// is deep may be asked, its samples whole, the less significant byte first.
+	method& paint(pixel: &Vec<u16>, to: &mut Vec<u8>, deep: bool) -> bool {
 		if self.palette is Some {
 			let index = pixel.try_index(0);
 			return index is Some && (self.palette as Some).paint(*(index as Some), to);
+		}
+		if deep {
+			for channel in 0..pixel.len {
+				to.push((pixel[channel] & 255).into_u8_trunc());
+				to.push((pixel[channel] >> 8).into_u8_trunc());
+			}
+			if self.key is Some {
+				let alpha: u8 = if (self.key as Some).hides(pixel) { 0 } else { 255 };
+				to.push(alpha);
+				to.push(alpha);
+			}
+			return true;
 		}
 		for channel in 0..pixel.len {
 			let eight = self.header.eight(pixel[channel]);
@@ -72,7 +91,7 @@ impl Layout {
 		true
 	}
 
-	method& widen(row: str, columns: usize, to: &mut Vec<u8>) -> bool {
+	method& widen(row: str, columns: usize, to: &mut Vec<u8>, deep: bool) -> bool {
 		let samples = Samples { row: row, depth: self.header.depth.into_usize(), bit: 0 };
 		let pixel = Vec<u16>::new();
 		for column in 0..columns {
@@ -84,14 +103,14 @@ impl Layout {
 				}
 				pixel.push(sample as Some);
 			}
-			if !self.paint(&pixel, to) {
+			if !self.paint(&pixel, to, deep) {
 				return false;
 			}
 		}
 		true
 	}
 
-	method& pixels(data: str, columns: usize, to: &mut Vec<u8>) -> bool {
+	method& pixels(data: str, columns: usize, to: &mut Vec<u8>, deep: bool) -> bool {
 		let line = self.header.line(columns);
 		if self.header.is_direct() && self.key is None {
 			return unfilter(data, line, self.header.unit(), to);
@@ -102,7 +121,7 @@ impl Layout {
 		}
 		let rest = plain.as_str();
 		while line > 0 && rest.len >= line {
-			if !self.widen(rest.slice(0, line), columns, to) {
+			if !self.widen(rest.slice(0, line), columns, to, deep) {
 				return false;
 			}
 			rest = rest.after(line);
@@ -111,8 +130,8 @@ impl Layout {
 	}
 
 	/// The pixels of an interlaced picture whose scanlines are `data`, row after row, each
-	/// pixel `channels()` bytes.
-	method& woven(data: str) -> Option<String> {
+	/// pixel `channels()` samples as `paint` appends them.
+	method& woven(data: str, deep: bool) -> Option<String> {
 		let lanes = String::new();
 		let rest = data;
 		for index in 0..PASSES {
@@ -124,12 +143,14 @@ impl Layout {
 				return Option::None();
 			}
 			let size = rows * line;
-			if rest.len < size || !self.pixels(rest.slice(0, size), columns, &mut lanes.bytes) {
+			if rest.len < size
+				|| !self.pixels(rest.slice(0, size), columns, &mut lanes.bytes, deep)
+			{
 				return Option::None();
 			}
 			rest = rest.after(size);
 		}
-		let size = self.channels();
+		let size = self.channels() * (if deep { 2 } else { 1 });
 		let length = interleaved(self.header.width, self.header.height, size)?;
 		if rest.len != 0 {
 			return Option::None();

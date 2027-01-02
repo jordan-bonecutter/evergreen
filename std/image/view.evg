@@ -1,4 +1,4 @@
-use std::image::{colour::Colour, layout::Pixel, rgba::Rgba, sampled::Sampled};
+use std::image::{colour::{Colour, Colour16}, layout::Pixel, rgba::Rgba, sampled::Sampled};
 
 /// Part of an image, read and not owned: `width` by `height` pixels of layout `F`, each row
 /// `stride` bytes after the one above, the first at the start of `bytes`.
@@ -22,7 +22,7 @@ impl<F: Pixel> View<F> {
 		}
 		let below = self.bytes.try_after(top.checked_mul(self.stride)?)?;
 		Option::Some(View<F> {
-			bytes: below.try_after(left.checked_mul(F::channels())?)?,
+			bytes: below.try_after(left.checked_mul(F::size())?)?,
 			width: width,
 			height: height,
 			stride: self.stride,
@@ -32,7 +32,7 @@ impl<F: Pixel> View<F> {
 	/// The bytes of the pixels of row `y`, and none outside the view.
 	method& row(y: usize) -> str {
 		let from = y.checked_mul(self.stride);
-		let count = self.width * F::channels();
+		let count = self.width * F::size();
 		if y >= self.height || from is None {
 			return "";
 		}
@@ -58,6 +58,14 @@ impl<F: Pixel> Sampled for View<F> {
 		if x >= self.width {
 			return Colour { red: 0, green: 0, blue: 0, alpha: 0 };
 		}
-		F::get(row, x * F::channels())
+		F::get(row, x * F::size())
+	}
+
+	method& colour16(x: usize, y: usize) -> Colour16 {
+		let row = self.row(y);
+		if x >= self.width {
+			return Colour16 { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		F::get16(row, x * F::size())
 	}
 }

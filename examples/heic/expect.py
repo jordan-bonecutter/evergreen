@@ -10,6 +10,7 @@ first, when deeper than 8 bits), or luma alone with --grey.
   --matrix N         matrix coefficients (6)
   --narrow           samples use the narrow range
   --grey             there is no chroma
+  --deep             16 bit channels, two bytes each, low first, and not 8 bit ones
   --alpha A.yuv      the luma of this file is the alpha
   --do NAME[,NAME]   clap:W:H:X:Y, irot:N and imir:AXIS, in the order to do them
 
@@ -52,13 +53,15 @@ def between(plane, x, near, far):
 	return 3 * plane[near][left] + plane[far][left] + 3 * plane[near][right] + plane[far][right]
 
 
-def clamped(value):
+def clamped(value, deep=False):
+	if deep:
+		return max(0, min(65535, value >> 21))
 	return max(0, min(255, value >> 22))
 
 
 def main(words):
 	source, width, height, out = words[0], int(words[1]), int(words[2]), words[3]
-	depth, matrix, full, grey, alpha, steps = 8, 6, True, False, None, []
+	depth, matrix, full, grey, alpha, steps, deep = 8, 6, True, False, None, [], False
 	at = 4
 	while at < len(words):
 		word = words[at]
@@ -66,6 +69,8 @@ def main(words):
 			full = False
 		elif word == "--grey":
 			grey = True
+		elif word == "--deep":
+			deep = True
 		else:
 			at += 1
 			if word == "--depth":
@@ -83,7 +88,7 @@ def main(words):
 	chroma_span = 8 * (256 * unit - 1 if full else 224 * unit)
 	red, blue = KINDS[matrix]
 	green = 10000 - red - blue
-	scale = 255 << 22
+	scale = 65535 << 21 if deep else 255 << 22
 	weight = nearest(scale, span)
 	floor = 0 if full else 16 * unit
 	middle = 8 * 128 * unit
@@ -100,17 +105,17 @@ def main(words):
 			near = y // 2
 			far = max(near, 1) - 1 if y % 2 == 0 else min(near + 1, len(cb) - 1)
 		for x in range(width):
-			base = weight * (luma[y][x] - floor) + (1 << 21)
+			base = weight * (luma[y][x] - floor) + (1 << 20 if deep else 1 << 21)
 			if grey:
-				pixel = [clamped(base)]
+				pixel = [clamped(base, deep)]
 			else:
 				b = between(cb, x, near, far) - middle
 				r = between(cr, x, near, far) - middle
-				pixel = [clamped(base + red_cr * r), clamped(base - green_cb * b - green_cr * r),
-					clamped(base + blue_cb * b)]
+				pixel = [clamped(base + red_cr * r, deep), clamped(base - green_cb * b - green_cr * r, deep),
+					clamped(base + blue_cb * b, deep)]
 			if veil:
-				pixel.append((veil[y][x] * 510 + most) // (2 * most))
-			row.append(bytes(pixel))
+				pixel.append((veil[y][x] * (131070 if deep else 510) + most) // (2 * most))
+			row.append(b"".join(v.to_bytes(2, "little") for v in pixel) if deep else bytes(pixel))
 		rows.append(row)
 	for step in steps:
 		parts = step.split(":")

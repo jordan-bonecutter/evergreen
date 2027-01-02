@@ -48,7 +48,14 @@ same turned whole.yuv 200 120 turned.want --narrow --matrix 1 --alpha veil.yuv -
 coded deep testsrc2=size=200x120:rate=1 yuv420p10le crf=20
 samples deep.hevc deep.yuv yuv420p10le
 python3 "$here/mux.py" deep.heic --nclx 9,16,9,1 deep.hevc
-same deep deep.yuv 200 120 deep.want --depth 10 --matrix 9
+same deep deep.yuv 200 120 deep.want --depth 10 --matrix 9 --deep
+"$work/heic" deep.heic deep8.raw --eight > /dev/null
+python3 "$here/expect.py" deep.yuv 200 120 deep8.want --depth 10 --matrix 9
+cmp deep8.raw deep8.want
+coded deepveil mandelbrot=size=200x120:rate=1 gray10le crf=20:range=full
+samples deepveil.hevc deepveil.yuv gray10le
+python3 "$here/mux.py" deepturned.heic --alpha deepveil.hevc --nclx 9,16,9,1 --irot 3 deep.hevc
+same deepturned deep.yuv 200 120 deepturned.want --depth 10 --matrix 9 --deep --alpha deepveil.yuv --do irot:3
 python3 "$here/mux.py" grey.heic veil.hevc
 same grey veil.yuv 200 120 grey.want --grey
 head -c 400 whole.heic > short.heic
@@ -57,4 +64,4 @@ if "$work/heic" short.heic short.raw 2> short.err; then
 	exit 1
 fi
 grep -q "lies outside the file\|ends early" short.err
-echo "heic ok: a picture, a grid of six tiles cut to size, a 10 bit picture and a grey one decode to the bytes worked out from ffmpeg's samples; alpha, Exif, a crop, a turn and a mirror are applied; a file cut short is an error"
+echo "heic ok: a picture, a grid of six tiles cut to size, a 10 bit picture in 16 bits and in 8, one with a 10 bit alpha turned, and a grey one decode to the bytes worked out from ffmpeg's samples; alpha, Exif, a crop, a turn and a mirror are applied; a file cut short is an error"
