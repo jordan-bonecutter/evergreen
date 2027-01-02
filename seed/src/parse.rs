@@ -16,6 +16,7 @@ pub struct Parser {
     angled: bool,
     erased: Vec<String>,
     target: Rc<Target>,
+    more: Vec<Rc<Item>>,
 }
 
 const LEVELS: [&[(&str, Binary)]; 10] = [
@@ -38,7 +39,7 @@ const FACTORS: &[(&str, Binary)] = &[("*", Binary::Mul), ("/", Binary::Div), ("%
 const COMPOUND: [(&str, Binary); 5] = [("+=", Binary::Add), ("-=", Binary::Sub), ("*=", Binary::Mul), ("/=", Binary::Div), ("%=", Binary::Rem)];
 
 pub fn parse(tokens: Vec<Token>, target: Rc<Target>) -> Res<Vec<Rc<Item>>> {
-    let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new(), target };
+    let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new(), target, more: Vec::new() };
     let mut items = Vec::new();
     while parser.peek() != &Tok::End {
         parser.erased.clear();
@@ -47,6 +48,7 @@ pub fn parse(tokens: Vec<Token>, target: Rc<Target>) -> Res<Vec<Rc<Item>>> {
             parser.attach(&mut items)?;
         } else {
             items.extend(parser.item(false)?);
+            items.append(&mut parser.more);
         }
     }
     Ok(items)
@@ -287,6 +289,7 @@ impl Parser {
         let mut items = Vec::new();
         while !self.eat("}") {
             items.extend(self.item(true)?);
+            items.append(&mut self.more);
         }
         Ok(items)
     }
@@ -326,6 +329,40 @@ impl Parser {
         })
     }
 
+    /// One path of a `use` that began with `before`: the `use` it is, or those its braces hold.
+    fn used(&mut self, before: &mut Vec<String>, made: &mut Vec<Rc<Item>>, span: Span) -> Res<()> {
+        let kept = before.len();
+        let mut glob = false;
+        let mut grouped = self.is("{");
+        if !grouped {
+            before.push(self.ident()?);
+        }
+        while !grouped && self.eat("::") {
+            if self.eat("*") {
+                glob = true;
+            } else if self.is("{") {
+                grouped = true;
+            } else {
+                before.push(self.ident()?);
+            }
+        }
+        if grouped {
+            self.expect("{")?;
+            while !self.eat("}") {
+                let span = self.span();
+                self.used(before, made, span)?;
+                if !self.is("}") {
+                    self.expect(",")?;
+                }
+            }
+        }
+        if !grouped {
+            made.push(Rc::new(Item::Use { path: before.clone(), glob, span }));
+        }
+        before.truncate(kept);
+        Ok(())
+    }
+
     fn item(&mut self, member: bool) -> Res<Option<Rc<Item>>> {
         if self.is("#") && matches!(self.ahead(2), Tok::Ident(name) if name == "cfg") {
             self.at += 3;
@@ -338,17 +375,12 @@ impl Parser {
         }
         let span = self.span();
         if self.eat_word("use") {
-            let mut path = vec![self.ident()?];
-            let mut glob = false;
-            while self.eat("::") {
-                if self.eat("*") {
-                    glob = true;
-                } else {
-                    path.push(self.ident()?);
-                }
-            }
+            let mut made = Vec::new();
+            self.used(&mut Vec::new(), &mut made, span)?;
             self.expect(";")?;
-            return Ok(Some(Rc::new(Item::Use { path, glob, span })));
+            let first = made.remove(0);
+            self.more.extend(made);
+            return Ok(Some(first));
         }
         if !member && self.starts("trait") {
             self.at += 2;
@@ -958,7 +990,7 @@ impl Parser {
                 let piece = |part| match part {
                     Part::Text(text) => Ok(Piece::Text(Rc::new(text))),
                     Part::Hole(tokens) => {
-                        let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new(), target: self.target.clone() };
+                        let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new(), target: self.target.clone(), more: Vec::new() };
                         let hole = parser.expr()?;
                         if parser.peek() == &Tok::End { Ok(Piece::Hole(hole)) } else { fail(parser.span(), format!("expected `}}`, found {}", parser.shown())) }
                     }

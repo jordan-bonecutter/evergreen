@@ -1496,7 +1496,12 @@ so `std/str/text.evg` holds `str` and `std/utf8/view.evg` holds `utf8`. A
 directory's module offers its items, not its files' `use`s.
 `use std::image::Image as Bitmap;` binds the item as `Bitmap` in this
 file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
-renames the same way (`use std::image as pictures;`). Paths start at
+renames the same way (`use std::image as pictures;`). Paths that start
+alike are written once, with what follows each in braces:
+`use std::{collections::map::HashMap, ops::{eq::Eq, hash::Hash}};` is the
+three `use` lines it stands for, and a path in braces may end in `*` or in
+`as` and a name. A file whose paths share no start puts them all in one
+pair of braces, `use {lexer::Lexer, tree::Tree};`. Paths start at
 `core`, `std`, `machine`, `platform` or `main`, or else at the program's root
 directory, where they name its subdirectories. `main` names the root package
 from anywhere below it (`use main::lowering::Lowering;` in `compiler/lsp/`);

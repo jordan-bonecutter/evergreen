@@ -320,7 +320,7 @@ module.exports = grammar({
     // `as` follows a path, never a value, so it is not the cast.
     use_declaration: ($) => seq(
       'use',
-      field('path', $.use_path),
+      field('path', choice($.use_path, $.use_group)),
       optional(seq('as', field('alias', $.identifier))),
       ';',
     ),
@@ -328,8 +328,19 @@ module.exports = grammar({
     use_path: ($) => seq(
       $.identifier,
       repeat(seq('::', $.identifier)),
-      optional(seq('::', $.use_wildcard)),
+      optional(seq('::', choice($.use_wildcard, $.use_group))),
     ),
+
+    // `use std::ops::{eq::Eq, hash::Hash};`: paths that start alike.
+    use_group: ($) => seq(
+      '{',
+      $._use_entry,
+      repeat(seq(',', $._use_entry)),
+      optional(','),
+      '}',
+    ),
+
+    _use_entry: ($) => seq($.use_path, optional(seq('as', field('alias', $.identifier)))),
 
     use_wildcard: (_) => '*',
 

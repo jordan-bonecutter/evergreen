@@ -1,21 +1,10 @@
-use fmt::command::*;
-use fmt::doc::Doc;
-use fmt::parsed::Parsed;
-use fmt::printer::render;
-use fmt::region::Region;
-use main::marks::Marks::*;
-use main::operator::level;
-use main::token::DECIMAL;
-use main::token::FORMAT_CLOSE;
-use main::token::FORMAT_OPEN;
-use main::token::HUGE;
-use main::token::NUMERAL;
-use main::token::PUNCT;
-use main::token::QUOTE;
-use main::token::Token;
-use main::token::WORD;
-use std::str::is_digit;
-use std::str::is_space;
+use fmt::{command::*, doc::Doc, parsed::Parsed, printer::render, region::Region};
+use main::{
+	marks::Marks::*,
+	operator::level,
+	token::{DECIMAL, FORMAT_CLOSE, FORMAT_OPEN, HUGE, NUMERAL, PUNCT, QUOTE, Token, WORD},
+};
+use std::str::{is_digit, is_space};
 
 type Formatter = struct {
 	text: str;
@@ -419,6 +408,7 @@ impl Formatter {
 			|| kind == HOLES
 			|| kind == TUPLE
 			|| kind == ARRAY
+			|| kind == USES
 			|| kind == LITERAL
 			|| kind == PATTERN
 		{
@@ -596,6 +586,10 @@ impl Formatter {
 			self.fill(at, &elements);
 			return;
 		}
+		if region.kind == USES && self.childless(&elements) {
+			self.fill(at, &elements);
+			return;
+		}
 		if self.hugs(&elements) {
 			self.token(open);
 			for i in 0..elements.len {
@@ -641,6 +635,17 @@ impl Formatter {
 		self.line(if brace { LINE } else { SOFT });
 		self.token(close);
 		self.doc.add(END, 0, 0, 0);
+	}
+
+	/// Whether none of `elements` holds a region of its own: the paths of a `use` that have no
+	/// braces in them, which are laid out as many to a line as fit.
+	method& childless(elements: &Vec<usize>) -> bool {
+		for i in 0..elements.len {
+			if self.region(*(elements.try_index(i) as Some)).child != 0 {
+				return false;
+			}
+		}
+		true
 	}
 
 	method& atoms_only(elements: &Vec<usize>) -> bool {

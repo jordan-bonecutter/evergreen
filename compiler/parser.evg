@@ -33,6 +33,7 @@ type Parser = struct {
 	apart: bool;
 	holed: bool;
 	origins: Vec<usize>;
+	more: Vec<usize>;
 	marks: Marks;
 	cfg: Option<Cfg>;
 };
@@ -1111,6 +1112,9 @@ impl Parser {
 				continue;
 			}
 			let item = self.item(true, first);
+			if self.more.len != 0 {
+				self.fail("a `use` here names one path");
+			}
 			self.marks.mark(Marks::ITEM, first, self.at, 0);
 			let found = *self.tree.nodes.try_index(item).or_panic();
 			let called = if found.kind == FUNCTION {
@@ -1368,6 +1372,12 @@ impl Parser {
 		let item = self.item(member, first);
 		if item != NONE && kept {
 			items.push(item);
+		}
+		while self.more.len != 0 {
+			let next = self.more.try_pop().or_panic();
+			if kept {
+				items.push(next);
+			}
 		}
 	}
 
@@ -1711,30 +1721,73 @@ impl Parser {
 		})
 	}
 
+	/// Reads a `use` after the word: one path, or several that start alike, written once with
+	/// what follows each in braces, `use std::ops::{eq::Eq, hash::Hash};`. Each path read is a
+	/// `use` of its own; the first is given back and the rest wait in `more`.
 	mut method& import(at: usize) -> usize {
 		let names = Vec<usize>::new();
+		let made = Vec<usize>::new();
+		self.used(&mut names, &mut made, at);
+		self.expect(";");
+		for i in 1..made.len {
+			self.more.push(made[i]);
+		}
+		*made.try_index(0).or_panic()
+	}
+
+	/// Reads one path of a `use` that began with the names in `before`, and adds to `made` the
+	/// `use` it is, or those its braces hold.
+	mut method& used(before: &mut Vec<usize>, made: &mut Vec<usize>, at: usize) {
+		let kept = before.len;
 		let glob = false;
-		names.push(self.named());
-		while self.eat("::") {
+		let grouped = self.is("\{");
+		if !grouped {
+			before.push(self.named());
+		}
+		while !grouped && self.eat("::") {
 			if self.eat("*") {
 				glob = true;
+			} else if self.is("\{") {
+				grouped = true;
 			} else {
-				names.push(self.named());
+				before.push(self.named());
 			}
 		}
-		if glob && self.is("as") {
-			self.fail(
-				"a `*` import binds every name of the module, so it has no one name to rename"
+		if grouped {
+			let open = self.at;
+			self.at += 1;
+			if self.is("\}") {
+				self.fail("the braces of a `use` hold at least one path");
+			}
+			while !self.eat("\}") {
+				let first = self.at;
+				self.used(before, made, self.position());
+				self.marks.mark(Marks::ELEMENT, first, self.at, 0);
+				if !self.is("\}") {
+					self.expect(",");
+				}
+			}
+			self.marks.mark(Marks::USES, open, self.at, 0);
+		}
+		if !grouped {
+			if glob && self.is("as") {
+				self.fail(
+					"a `*` import binds every name of the module, so it has no one name to rename"
+				);
+			}
+			let rename = if self.eat("as") { self.renamed(before) } else { NONE };
+			let path = self.tree.list(before);
+			made.push(
+				self.tree.add(Node {
+					kind: USE,
+					at: at,
+					payload: Use { path: path, glob: glob, rename: rename },
+				})
 			);
 		}
-		let rename = if self.eat("as") { self.renamed(&names) } else { NONE };
-		self.expect(";");
-		let path = self.tree.list(&names);
-		self.tree.add(Node {
-			kind: USE,
-			at: at,
-			payload: Use { path: path, glob: glob, rename: rename },
-		})
+		while before.len > kept {
+			before.try_pop();
+		}
 	}
 
 	mut method& renamed(names: &Vec<usize>) -> usize {

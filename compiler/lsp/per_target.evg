@@ -1,11 +1,9 @@
-use lsp::pairing::Pairing;
-use lsp::scan::is_word_byte;
-use lsp::workspace::word_after;
+use lsp::{pairing::Pairing, scan::is_word_byte, uses::used_paths, workspace::word_after};
 
 /// A name reached through `platform::` or `machine::`, which each target resolves to a file of
 /// its own: `module` is the path up to the module, such as `platform::objc`.
 type PerTarget = struct {
-	module: str;
+	module: String;
 };
 
 impl PerTarget {
@@ -31,26 +29,25 @@ impl PerTarget {
 		}
 		let path = text.try_slice(start, end).or_panic();
 		if is_per_target(path) {
-			return Option::Some(Self { module: module_of(path) });
+			return Option::Some(Self { module: String::from(module_of(path)) });
 		}
 		let head = word_after(path, 0);
-		for line in text.lines() {
-			if line.starts_with("use ") && line.ends_with(";") {
-				let used = line.try_slice(4, line.len - 1).or("");
-				let renamed = used.find_str(" as ");
-				let named = if renamed is Some {
-					used.try_slice(0, renamed as Some).or("")
-				} else {
-					used
-				};
-				let bound = if renamed is Some {
-					used.try_after((renamed as Some) + 4).or("")
-				} else {
-					last_of(named)
-				};
-				if bound == head && is_per_target(named) {
-					return Option::Some(Self { module: module_of(named) });
-				}
+		let paths = used_paths(text);
+		for i in 0..paths.len {
+			let used = paths[i].as_str();
+			let renamed = used.find_str(" as ");
+			let named = if renamed is Some {
+				used.try_slice(0, renamed as Some).or("")
+			} else {
+				used
+			};
+			let bound = if renamed is Some {
+				used.try_after((renamed as Some) + 4).or("")
+			} else {
+				last_of(named)
+			};
+			if bound == head && is_per_target(named) {
+				return Option::Some(Self { module: String::from(module_of(named)) });
 			}
 		}
 		Option::None()
@@ -63,7 +60,7 @@ impl PerTarget {
 
 	/// The target of `pairing` this path is resolved by: its machine or its platform.
 	method& target(pairing: Pairing) -> str {
-		if self.module.starts_with("machine") { pairing.machine } else { pairing.platform }
+		if self.module.as_str().starts_with("machine") { pairing.machine } else { pairing.platform }
 	}
 }
 

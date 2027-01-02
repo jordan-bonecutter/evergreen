@@ -1,0 +1,89 @@
+use lsp::scan::is_word_byte;
+
+/// The paths the `use` statements of `text` name, each as it would be written alone: a
+/// statement with braces gives one for every path its braces hold, so
+/// `use a::{b::C, d::E as F};` gives `a::b::C` and `a::d::E as F`.
+fn used_paths(text: str) -> Vec<String> {
+	let found = Vec<String>::new();
+	let at: usize = 0;
+	while at < text.len {
+		let end = at;
+		while end < text.len && text[end] != '\n' {
+			end += 1;
+		}
+		if text.try_slice(at, end).or("").starts_with("use ") {
+			let close = at;
+			while close < text.len && text[close] != ';' {
+				close += 1;
+			}
+			let written = tight(text.try_slice(at + 4, close).or(""));
+			spread(written.as_str(), "", &mut found);
+			end = usize::max(end, close);
+		}
+		at = end + 1;
+	}
+	found
+}
+
+/// Where the `use` statement that starts at `at` in `text` ends: past its `;` and the line end
+/// after it.
+fn use_end(text: str, at: usize) -> usize {
+	let end = at;
+	while end < text.len && text[end] != ';' {
+		end += 1;
+	}
+	while end < text.len && text[end] != '\n' {
+		end += 1;
+	}
+	usize::min(end + 1, text.len)
+}
+
+/// `written` with no space in it but one between two words, as `E as F` has.
+fn tight(written: str) -> String {
+	let made = String::new();
+	let spaced = false;
+	for i in 0..written.len {
+		let byte = written[i];
+		if byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' {
+			spaced = true;
+			continue;
+		}
+		if spaced
+			&& made.bytes.len != 0
+			&& is_word_byte(made.as_str(), made.bytes.len - 1)
+			&& is_word_byte(written, i)
+		{
+			made.push(' ');
+		}
+		spaced = false;
+		made.push(byte);
+	}
+	made
+}
+
+/// Adds to `found` the paths `written` names after `before`: itself, or each its braces hold.
+fn spread(written: str, before: str, found: &mut Vec<String>) {
+	let open = written.find('{');
+	if open is None {
+		if written.len != 0 {
+			found.push("{before}{written}".into());
+		}
+		return;
+	}
+	let head: String = "{before}{written.try_slice(0, open as Some).or("")}".into();
+	let depth: usize = 0;
+	let start = (open as Some) + 1;
+	for i in start..written.len {
+		let byte = written[i];
+		if byte == '{' {
+			depth += 1;
+		}
+		if byte == ',' && depth == 0 || byte == '}' && depth == 0 {
+			spread(written.try_slice(start, i).or(""), head.as_str(), found);
+			start = i + 1;
+		}
+		if byte == '}' && depth != 0 {
+			depth -= 1;
+		}
+	}
+}
