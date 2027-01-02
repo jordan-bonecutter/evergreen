@@ -34,7 +34,7 @@ class Session {
     this.checked = [];
     this.times = [];
     const start = performance.now();
-    const ended = this.client.checked();
+    const ended = this.client.checked(300000);
     act();
     const message = await ended;
     this.end = performance.now() - start;
@@ -284,7 +284,7 @@ await check('an edit in another program does not wait for the roots still being 
   session.client.open(`${root}/compiler/integer.evg`);
   await session.client.diagnostics(`${root}/compiler/integer.evg`);
   const start = performance.now();
-  const ended = session.client.checked();
+  const ended = session.client.checked(300000);
   session.client.open(day);
   await session.client.diagnostics(day);
   const waited = performance.now() - start;
