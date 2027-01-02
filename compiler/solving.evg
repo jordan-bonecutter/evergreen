@@ -781,7 +781,9 @@ impl Solving {
 			}
 		}
 		for i in 0..typing.evaluator.tree.count(declaration.requires) {
-			solving.expr(typing, typing.evaluator.tree.item(declaration.requires, i), Self::any());
+			let clause = typing.evaluator.tree.item(declaration.requires, i);
+			let read = solving.expr(typing, clause, Self::any());
+			solving.truth(typing, read, clause);
 		}
 		solving.give("result", solving.bound(typing, signature.result));
 		solving.measured(typing, declaration.result);
@@ -792,7 +794,8 @@ impl Solving {
 				solving.expr(typing, (sides as Some).left, Self::any());
 				solving.expr(typing, (sides as Some).right, Self::any());
 			} else {
-				solving.expr(typing, clause, Self::any());
+				let read = solving.expr(typing, clause, Self::any());
+				solving.truth(typing, read, clause);
 			}
 		}
 		solving
@@ -1101,6 +1104,20 @@ impl Solving {
 			self.fit(typing, found, passed, node, typing.evaluator.at(node));
 		}
 		passed
+	}
+
+	/// Refuses the proposition at `node`, a clause of a contract, which gives `read`, when that
+	/// is not a truth.
+	mut method& truth(typing: &mut Typing, read: Option<Typed>, node: usize) {
+		if read is Some {
+			self.fit(
+				typing,
+				(read as Some).ty.into_usize(),
+				typing.known.boolean,
+				node,
+				typing.evaluator.at(node),
+			);
+		}
 	}
 
 	/// Refuses the condition at `node`, which gives `read`, when that is not a truth, where the
