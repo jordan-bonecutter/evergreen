@@ -32,8 +32,8 @@ fn bind_on<A: Address>(descriptor: isize, address: &A) -> Option<IoError> {
 	IoError::check(bind(descriptor, &raw.bytes, raw.length.into_usize()))
 }
 
-fn listen_on(descriptor: isize) -> Option<IoError> {
-	IoError::check(listen(descriptor, BACKLOG))
+fn listen_on(descriptor: isize, count: isize) -> Option<IoError> {
+	IoError::check(listen(descriptor, count))
 }
 
 /// Accepts a connection, its status flags being `flags`: the socket, and who connected.
@@ -183,7 +183,21 @@ impl Socket {
 		if failed is Some {
 			return failed;
 		}
-		listen_on(self.descriptor)
+		listen_on(self.descriptor, BACKLOG)
+	}
+
+	/// Lets other sockets listen on the address this one will: the kernel then spreads the
+	/// connections that come over them, which is how each thread of a server accepts its own.
+	method& share_port() -> Option<IoError> {
+		let on: i32 = 1;
+		IoError::check(setsockopt(self.descriptor, SOCKET_LEVEL, REUSE_PORT, &on, 4))
+	}
+
+	/// Has a listening socket hold up to `count` connections it has not accepted yet, where it
+	/// holds 128 unless told; the system's own limit caps it. A server that many clients reach
+	/// at once asks for more, so a burst waits to be accepted and is not turned away.
+	method& hold(count: isize) -> Option<IoError> where count > 0 {
+		listen_on(self.descriptor, count)
 	}
 
 	method& connect<A: Address>(address: A) -> Option<IoError> {

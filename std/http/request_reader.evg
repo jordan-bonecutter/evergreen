@@ -1,0 +1,262 @@
+use std::{
+	http::{
+		asked::Asked,
+		head::{is_token, is_value, is_visible, version},
+		header::Header,
+		headers::listed,
+		http_wire_error::HttpWireError,
+		limits::Limits,
+		unread::Unread,
+	},
+	result::Result,
+	str::{cut::Cut, hex_value, same_ignoring_case},
+};
+
+/// A request read off the front of a connection's bytes: how many of them it `used`, whether
+/// its `body` is still `chunked` as it came, for `dechunk` to gather, and whether it is the
+/// `last` its connection is to take, as `Connection: close` says.
+type Read = struct {
+	asked: Asked;
+	used: usize;
+	chunked: bool;
+	last: bool;
+};
+
+/// What the bytes a connection has received hold of its next request: `Partial(needed)` while
+/// the request is not all there, `needed` being a count of bytes it cannot be whole without;
+/// `Whole(read)`; or `Refused(error)` when they are not a request.
+type Framed = pattern {
+	Partial(usize),
+	Whole(Read),
+	Refused(HttpWireError),
+};
+
+/// How a request says where its body ends.
+type BodyFraming = pattern {
+	Bodiless,
+	Sized(usize),
+	Chunked,
+};
+
+/// Reads the request `bytes` start with, in one pass over them, keeping no state and copying
+/// nothing: a connection that got `Partial` asks again once it holds more.
+fn read_request(bytes: str, limits: Limits) -> Framed {
+	let unread = Unread::of(bytes);
+	let read = request_of(&mut unread, limits);
+	match read {
+		Ok(read) => {
+			if read is Some {
+				Framed::Whole(read as Some)
+			} else {
+				Framed::Partial(unread.needed.max(bytes.len + 1))
+			}
+		}
+		Err(error) => Framed::Refused(error),
+	}
+}
+
+fn request_of(unread: &mut Unread, limits: Limits) -> Result<Option<Read>, HttpWireError> {
+	let first = unread.line();
+	while first is Some && (first as Some).len == 0 {
+		first = unread.line();
+	}
+	if first is None {
+		return within(unread, limits.head);
+	}
+	let asked = started(first as Some)?;
+	let from = unread.at;
+	let framing = BodyFraming::Bodiless();
+	let close = false;
+	let keep = false;
+	fact onward = from <= unread.at;
+	while true {
+		let line = unread.line();
+		if line is None {
+			return within(unread, limits.head);
+		}
+		if (line as Some).len == 0 {
+			break;
+		}
+		let header = field(line as Some)?;
+		framing = framed(header, framing)?;
+		if same_ignoring_case(header.name, "Connection") {
+			close = close || listed(header.value, "close");
+			keep = keep || listed(header.value, "keep-alive");
+		}
+	}
+	if unread.at > limits.head {
+		return Result::Err(HttpWireError::HeadTooLarge());
+	}
+	if framing is Chunked && asked.minor == 0 {
+		return Result::Err(HttpWireError::Unframed());
+	}
+	asked.block = unread.since(from);
+	let body = unread.at;
+	if !passed(unread, framing, limits.body)? {
+		return Result::Ok(Option<Read>::None());
+	}
+	asked.body = unread.since(body);
+	Result::Ok(
+		Option<Read>::Some(Read {
+			asked: asked,
+			used: unread.at,
+			chunked: framing is Chunked,
+			last: close || (asked.minor == 0 && !keep),
+		})
+	)
+}
+
+/// Nothing yet, unless the unfinished head has already outgrown `most`.
+fn within(unread: &Unread, most: usize) -> Result<Option<Read>, HttpWireError> {
+	if unread.text.len > most {
+		return Result::Err(HttpWireError::HeadTooLarge());
+	}
+	Result::Ok(Option<Read>::None())
+}
+
+/// The request a request line starts, `method target version`, its headers and body to come.
+fn started(line: str) -> Result<Asked, HttpWireError> {
+	let first = line.cut(' ').ok_or(HttpWireError::BadStartLine())?;
+	let second = first.after.cut(' ').ok_or(HttpWireError::BadStartLine())?;
+	if !is_token(first.before) || second.before.len == 0 || !is_visible(second.before) {
+		return Result::Err(HttpWireError::BadStartLine());
+	}
+	Result::Ok(Asked {
+		method: first.before,
+		target: second.before,
+		minor: version(second.after)?.minor(),
+		block: "",
+		body: "",
+	})
+}
+
+/// The field a header `line` holds, its name a token and its value free of control bytes.
+fn field(line: str) -> Result<Header, HttpWireError> {
+	let parts = line.cut(':').ok_or(HttpWireError::BadHeader())?;
+	let value = parts.after.trim();
+	if !is_token(parts.before) || !is_value(value) {
+		return Result::Err(HttpWireError::BadHeader());
+	}
+	Result::Ok(Header { name: parts.before, value: value })
+}
+
+/// The framing `header` leaves a body that had `framing` before it.
+fn framed(header: Header, framing: BodyFraming) -> Result<BodyFraming, HttpWireError> {
+	if same_ignoring_case(header.name, "Content-Length") {
+		let length = usize::parse(header.value).ok_or(HttpWireError::BadLength())?;
+		if framing is Chunked || (framing is Sized && (framing as Sized) != length) {
+			return Result::Err(HttpWireError::BadLength());
+		}
+		return Result::Ok(BodyFraming::Sized(length));
+	}
+	if same_ignoring_case(header.name, "Transfer-Encoding") {
+		if !same_ignoring_case(header.value, "chunked") {
+			return Result::Err(HttpWireError::BadEncoding());
+		}
+		if framing is Sized {
+			return Result::Err(HttpWireError::BadLength());
+		}
+		return Result::Ok(BodyFraming::Chunked());
+	}
+	Result::Ok(framing)
+}
+
+/// Passes the body `framing` says follows, at most `most` bytes of it: whether it was all there.
+fn passed(unread: &mut Unread, framing: BodyFraming, most: usize) -> Result<bool, HttpWireError>
+	ensures unread.at >= old(unread.at)
+{
+	if framing is Sized {
+		return sized(unread, framing as Sized, most);
+	}
+	if framing is Chunked {
+		return chunked(unread, most);
+	}
+	Result::Ok(true)
+}
+
+/// Passes a body of `length` bytes: whether it was all there.
+fn sized(unread: &mut Unread, length: usize, most: usize) -> Result<bool, HttpWireError>
+	ensures unread.at >= old(unread.at)
+{
+	if length > most {
+		return Result::Err(HttpWireError::BodyTooLarge());
+	}
+	Result::Ok(unread.take(length) is Some)
+}
+
+/// The size a chunk's first line gives, its extensions passed over.
+fn chunk_size(line: str) -> Result<usize, HttpWireError> {
+	let digits = line.cut(';').map(fn(cut: Cut) -> str { cut.before }).or(line).trim();
+	if digits.len == 0 || digits.len > 12 {
+		return Result::Err(HttpWireError::BadChunk());
+	}
+	let size: usize = 0;
+	for at in 0..digits.len {
+		let digit = hex_value(digits.data[at]).ok_or(HttpWireError::BadChunk())?;
+		size = size * 16 + digit.into_usize();
+	}
+	Result::Ok(size)
+}
+
+/// Passes a chunked body and its trailers, at most `most` bytes of body: whether it was all
+/// there.
+fn chunked(unread: &mut Unread, most: usize) -> Result<bool, HttpWireError>
+	ensures unread.at >= old(unread.at)
+{
+	let from = unread.at;
+	let total: usize = 0;
+	fact onward = from <= unread.at;
+	while true {
+		let line = unread.line();
+		if line is None {
+			return Result::Ok(false);
+		}
+		let size = chunk_size(line as Some)?;
+		if size == 0 {
+			break;
+		}
+		if size > most || total > most - size {
+			return Result::Err(HttpWireError::BodyTooLarge());
+		}
+		total += size;
+		if unread.take(size) is None {
+			return Result::Ok(false);
+		}
+		let ending = unread.line();
+		if ending is None {
+			return Result::Ok(false);
+		}
+		if (ending as Some).len != 0 {
+			return Result::Err(HttpWireError::BadChunk());
+		}
+	}
+	fact still_onward = from <= unread.at;
+	while true {
+		let trailer = unread.line();
+		if trailer is None {
+			return Result::Ok(false);
+		}
+		if (trailer as Some).len == 0 {
+			return Result::Ok(true);
+		}
+		if (trailer as Some).cut(':') is None {
+			return Result::Err(HttpWireError::BadTrailer());
+		}
+	}
+}
+
+/// Gathers into `body` the chunks of `raw`, a chunked body `read_request` passed.
+fn dechunk(raw: str, body: &mut String) {
+	body.clear();
+	let unread = Unread::of(raw);
+	let line = unread.line();
+	while line is Some {
+		let chunk = unread.take(chunk_size(line as Some).or(0));
+		if chunk is None || (chunk as Some).len == 0 {
+			return;
+		}
+		body.push_str(chunk as Some);
+		unread.line();
+		line = unread.line();
+	}
+}

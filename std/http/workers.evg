@@ -1,0 +1,59 @@
+use std::{
+	epoll::listener::Listener,
+	http::{
+		async_server::serve_here, response::Response, service::Service, serving::Serving,
+	},
+	io::io_error::IoError,
+	net::socket_addr_v4::SocketAddrV4,
+	ops::clone::Clone,
+	result::Result,
+	thread::both,
+};
+
+/// Listeners on one address, one for each worker of a server: the kernel gives each its own
+/// share of the connections.
+fn listeners(address: SocketAddrV4, workers: usize) -> Result<Vec<Listener>, IoError> {
+	let bound = Vec<Listener>::new();
+	for worker in 0..workers {
+		bound.push(Listener::bind_shared(address)?);
+	}
+	Result::Ok(bound)
+}
+
+/// Serves on each of `listeners` with a clone of `service`, a thread to each, this one
+/// included. Returns when every worker has ended, with the error of one that could not start.
+fn serve_on<S: Service + Clone>(
+	listeners: Vec<Listener>,
+	service: S,
+	serving: Serving,
+) -> Result<(), IoError>
+	where S::Answer::Out == Response && !shares(S)
+{
+	let popped = listeners.try_pop();
+	if popped is None {
+		return Result::Ok(());
+	}
+	let listener = popped as Some;
+	let mine = service.clone();
+	let (here, others) = both(fn() -> Result<(), IoError> {
+		serve_here<S>(listener, mine, serving)
+	}, fn() -> Result<(), IoError> {
+		serve_on<S>(listeners, service, serving)
+	});
+	here?;
+	others
+}
+
+/// Serves `address` with `service` on `workers` threads, each accepting and answering its own
+/// connections on a reactor of its own with a clone of `service`. Returns only the error that
+/// kept it from starting.
+fn serve_async<S: Service + Clone>(
+	address: SocketAddrV4,
+	workers: usize,
+	service: S,
+	serving: Serving,
+) -> Result<(), IoError>
+	where S::Answer::Out == Response && !shares(S)
+{
+	serve_on<S>(listeners(address, workers)?, service, serving)
+}

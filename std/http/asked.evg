@@ -1,0 +1,67 @@
+use std::{
+	http::{fields::{Fields, fields_of}, headers::keep_alive, request::Request},
+	str::{same_ignoring_case, until},
+};
+
+/// A request as a server reads it: each part is the connection's own bytes, lent for as long as
+/// the service looks at it, so reading a request copies and allocates nothing. What a service
+/// keeps for later it copies out (`to_request` copies it all).
+type Asked = struct {
+	method: str;
+	target: str;
+	minor: u8;
+	block: str;
+	body: str;
+};
+
+impl Asked {
+	/// The target up to its `?`.
+	method& path() -> str {
+		self.target.slice(0, until(self.target, "?"))
+	}
+
+	/// The target after its `?`, empty when it has none.
+	method& query() -> str {
+		let end = until(self.target, "?");
+		if end == self.target.len { "" } else { self.target.after(end + 1) }
+	}
+
+	/// The value of the query's first `name=value`, as written: escapes are left as they are.
+	method& parameter(name: str) -> Option<str> {
+		for piece in self.query().split('&') {
+			let parts = piece.cut('=');
+			if parts is Some && (parts as Some).before == name {
+				return Option::Some((parts as Some).after);
+			}
+		}
+		Option::None()
+	}
+
+	/// The header fields, in the order they came.
+	method& headers() -> Fields {
+		fields_of(self.block)
+	}
+
+	/// The value of the first header named `name`, whatever its case.
+	method& header(name: str) -> Option<str> {
+		for field in self.headers() {
+			if same_ignoring_case(field.name, name) {
+				return Option::Some(field.value);
+			}
+		}
+		Option::None()
+	}
+
+	method& keeps_alive() -> bool {
+		keep_alive(self.headers(), self.minor)
+	}
+
+	/// The same request owning its parts, to keep past the call it was lent for.
+	method& to_request() -> Request {
+		let request = Request::new(self.method, self.target);
+		request.minor = self.minor;
+		request.headers.lines.push_str(self.block);
+		request.body.push_str(self.body);
+		request
+	}
+}

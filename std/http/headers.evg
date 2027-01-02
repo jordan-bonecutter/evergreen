@@ -1,40 +1,81 @@
-use std::{http::header::Header, str::same_ignoring_case};
+use std::{http::{fields::{Fields, fields_of}, head::{is_token, is_value}}, str::same_ignoring_case};
 
+/// A message's header fields, kept as the lines that go on the wire, `Name: value` and a line
+/// end each, so a message's headers are one piece of text however many there are. A field whose
+/// name is not a token, or whose value holds a control byte, would read back as other fields
+/// than the one meant, so it is left out and `flawed` says one was: a client refuses to send
+/// such headers.
 type Headers = struct {
-	fields: Vec<Header>;
+	lines: String;
+	flawed: bool;
 };
 
 fn is_framing(name: str) -> bool {
 	same_ignoring_case(name, "Content-Length") || same_ignoring_case(name, "Transfer-Encoding")
 }
 
+/// Whether `value`, a list with commas between, holds `token`.
+fn listed(value: str, token: str) -> bool {
+	for piece in value.split(',') {
+		if same_ignoring_case(piece.trim(), token) {
+			return true;
+		}
+	}
+	false
+}
+
+/// Whether one of the `fields` named `name` lists `token`, as `Connection: close` lists `close`.
+fn lists(fields: Fields, name: str, token: str) -> bool {
+	for field in fields {
+		if same_ignoring_case(field.name, name) && listed(field.value, token) {
+			return true;
+		}
+	}
+	false
+}
+
+/// Whether a message of HTTP/1.`minor` with these `fields` leaves its connection open.
+fn keep_alive(fields: Fields, minor: u8) -> bool {
+	!lists(fields, "Connection", "close")
+		&& (minor != 0 || lists(fields, "Connection", "keep-alive"))
+}
+
 impl Headers {
 	fn new() -> Self {
-		Self { fields: Vec<Header>::new() }
+		Self { lines: String::new(), flawed: false }
+	}
+
+	method& iter() -> Fields {
+		fields_of(self.lines.as_str())
+	}
+
+	method& len() -> usize {
+		self.iter().count()
 	}
 
 	mut method& add(name: str, value: str) {
-		self.fields.push(Header { name: "{name}".into(), value: "{value}".into() });
+		if !is_token(name) || !is_value(value) {
+			self.flawed = true;
+			return;
+		}
+		"{name}: {value}\r\n".write(&mut self.lines);
 	}
 
 	mut method& set(name: str, value: str) {
-		let kept = Vec<Header>::new();
-		while self.fields.len != 0 {
-			let field = self.fields.try_pop() as Some;
-			if !same_ignoring_case(field.name.as_str(), name) {
-				kept.push(field);
+		let kept = String::new();
+		for field in self.iter() {
+			if !same_ignoring_case(field.name, name) {
+				"{field.name}: {field.value}\r\n".write(&mut kept);
 			}
 		}
-		while kept.len != 0 {
-			self.fields.push(kept.try_pop() as Some);
-		}
+		self.lines = kept;
 		self.add(name, value);
 	}
 
 	method& get(name: str) -> Option<str> {
-		for at in 0..self.fields.len {
-			if same_ignoring_case(self.fields[at].name.as_str(), name) {
-				return Option::Some(self.fields[at].value.as_str());
+		for field in self.iter() {
+			if same_ignoring_case(field.name, name) {
+				return Option::Some(field.value);
 			}
 		}
 		Option::None()
@@ -42,8 +83,8 @@ impl Headers {
 
 	method& count(name: str) -> usize {
 		let count: usize = 0;
-		for at in 0..self.fields.len {
-			if same_ignoring_case(self.fields[at].name.as_str(), name) {
+		for field in self.iter() {
+			if same_ignoring_case(field.name, name) {
 				count += 1;
 			}
 		}
@@ -51,27 +92,17 @@ impl Headers {
 	}
 
 	method& has_token(name: str, token: str) -> bool {
-		for at in 0..self.fields.len {
-			if same_ignoring_case(self.fields[at].name.as_str(), name) {
-				for piece in self.fields[at].value.as_str().split(',') {
-					if same_ignoring_case(piece.trim(), token) {
-						return true;
-					}
-				}
-			}
-		}
-		false
+		lists(self.iter(), name, token)
 	}
 
 	method& keeps_alive(minor: u8) -> bool {
-		!self.has_token("Connection", "close")
-			&& (minor != 0 || self.has_token("Connection", "keep-alive"))
+		keep_alive(self.iter(), minor)
 	}
 
 	method& write_unframed(to: &mut String) {
-		for field in self.fields.iter() {
-			if !is_framing(field.name.as_str()) {
-				to.push_str(String::from("{field.name}: {field.value}\r\n").as_str());
+		for field in self.iter() {
+			if !is_framing(field.name) {
+				"{field.name}: {field.value}\r\n".write(to);
 			}
 		}
 	}

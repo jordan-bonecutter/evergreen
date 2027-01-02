@@ -1,33 +1,18 @@
-use std::{
-	async::{context::Context, future::Future},
-	http::{connection::Connection, request::Request},
-};
+use std::{http::limits::Limits, time::duration::{Nanoseconds, Seconds}};
 
+/// How a server treats each connection: the most a request may take, and how long a connection
+/// may sit without progress before it is closed.
 type Serving = struct {
-	connection: Option<Connection>;
+	limits: Limits;
+	idle: Nanoseconds;
 };
 
-impl Future for Serving {
-	type Out = Option<(Connection, Request)>;
-
-	mut method& poll(context: &mut Context) -> Option<Option<(Connection, Request)>> {
-		if self.connection is None {
-			return Option::None();
+impl Serving {
+	/// 16 KiB of head, 1 MiB of body, and a minute of idling.
+	fn usual() -> Self {
+		Self {
+			limits: Limits { head: 1 << 14, body: 1 << 20 },
+			idle: Seconds { count: 60 }.into_nanos(),
 		}
-		let connection = self.connection.take();
-		let asked = connection.advance(context);
-		if asked is None {
-			self.connection = Option<Connection>::Some(connection);
-			return Option::None();
-		}
-		let request = asked as Some;
-		if request is None {
-			return Option::Some(Option<(Connection, Request)>::None());
-		}
-		Option::Some(Option<(Connection, Request)>::Some((connection, request as Some)))
 	}
-}
-
-fn serving(connection: Connection) -> Serving {
-	Serving { connection: Option<Connection>::Some(connection) }
 }

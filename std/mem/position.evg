@@ -1,0 +1,25 @@
+use {std::mem::block_at, machine::lanes::matching};
+
+/// The position of the first `byte` in `bytes`, or `None`: what `bytes.find(byte)` gives,
+/// looking at sixteen bytes at a time while that many are left, for text long enough to gain.
+fn position(bytes: str, byte: u8) -> Option<usize>
+	ensures result is Some => (result as Some) < bytes.len
+{
+	let wanted = u8x16::splat(byte);
+	let at: usize = 0;
+	fact inside = at <= bytes.len;
+	while bytes.len - at >= 16 {
+		let hits = matching(block_at(bytes, at), wanted);
+		let found = at + hits.trailing_zeros().into_usize();
+		if hits != 0 && found < bytes.len {
+			return Option::Some(found);
+		}
+		at += 16;
+	}
+	for i in at..bytes.len {
+		if bytes.data[i] == byte {
+			return Option::Some(i);
+		}
+	}
+	Option::None()
+}

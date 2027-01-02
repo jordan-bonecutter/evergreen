@@ -1,4 +1,4 @@
-use platform::{epoll::*, epoll_event::EpollEvent, system::close};
+use platform::{epoll::*, epoll_event::EpollEvent, system::close, timespec::Timespec};
 use std::{
 	async::{reactor::Reactor, source::Source, task::Task},
 	io::io_error::IoError,
@@ -10,10 +10,12 @@ const BATCH = 256;
 /// The longest wait `epoll_wait` takes in milliseconds, and its spelling of a wait with no end.
 const LONGEST = 0x7FFFFFFF;
 const FOREVER: isize = -1;
+const NO_SUCH_CALL: isize = -38;
 
 type Epoll = struct {
 	descriptor: isize;
 	events: Vec<EpollEvent>;
+	exact: bool;
 } where {
 	fact open = self.descriptor >= 0;
 	fact batched = self.events.len == BATCH;
@@ -22,6 +24,11 @@ type Epoll = struct {
 fn milliseconds(patience: Nanoseconds) -> isize ensures 0 <= result {
 	let count = patience.count.max(0).min(LONGEST * 1000000);
 	((count + 999999) / 1000000).into_isize()
+}
+
+fn timespec(patience: Nanoseconds) -> Timespec {
+	let count = patience.count.max(0).into_u64_trunc();
+	Timespec { seconds: count / 1000000000, nanoseconds: count % 1000000000 }
 }
 
 impl Epoll {
@@ -33,7 +40,39 @@ impl Epoll {
 		Result::Ok(Self {
 			descriptor: descriptor,
 			events: Vec<EpollEvent>::filled(EpollEvent { events: 0, task: 0, spare: 0 }, BATCH),
+			exact: true,
 		})
+	}
+}
+
+impl Epoll {
+	/// Waits for events for as long as `patience`, to the nanosecond where the kernel can: a
+	/// timer is then late by what the system adds, not by the rest of a millisecond. How many
+	/// events came, or the system's error.
+	mut method& waited(patience: Option<Nanoseconds>) -> isize ensures result <= BATCH {
+		let room = self.events.len;
+		if patience is None {
+			return epoll_wait(self.descriptor, &mut self.events.data[0..room], room, FOREVER);
+		}
+		if self.exact {
+			let wait = timespec(patience as Some);
+			let count = epoll_wait_for(
+				self.descriptor,
+				&mut self.events.data[0..room],
+				room,
+				&wait,
+			);
+			if count != NO_SUCH_CALL {
+				return count;
+			}
+			self.exact = false;
+		}
+		epoll_wait(
+			self.descriptor,
+			&mut self.events.data[0..room],
+			room,
+			milliseconds(patience as Some),
+		)
 	}
 }
 
@@ -65,8 +104,7 @@ impl Reactor for Epoll {
 		if room == 0 {
 			return;
 		}
-		let timeout = if patience is Some { milliseconds(patience as Some) } else { FOREVER };
-		let count = epoll_wait(self.descriptor, &mut self.events.data[0..room], room, timeout);
+		let count = self.waited(patience);
 		if count <= 0 {
 			return;
 		}

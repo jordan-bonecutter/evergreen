@@ -1,5 +1,5 @@
 use machine::{asm::*, register::*, types::*};
-use platform::{epoll_event::EpollEvent, kernel_event::KernelEvent};
+use platform::{epoll_event::EpollEvent, kernel_event::KernelEvent, timespec::Timespec};
 
 const NON_BLOCKING = 0x800;
 const SET_STATUS = 4;
@@ -70,3 +70,19 @@ fn accept4(socket: isize, address: &mut array(u8, 110), length: &mut u32, flags:
 fn epoll_create1(flags: isize) -> isize
 	by {trustme}
 	= register_op(system_call(20), operands: [X0], result: X0);
+
+/// `epoll_wait` with the wait given to the nanosecond, which here is rounded up to the
+/// millisecond `epoll_wait` counts in.
+fn epoll_wait_for(
+	epoll: isize,
+	events: &mut array_head(EpollEvent, n: ideal room),
+	room: usize,
+	patience: &Timespec,
+) -> isize
+	where room <= 2147483647
+	ensures result <= room
+{
+	let whole = patience.seconds.min(2000000) * 1000
+		+ (patience.nanoseconds.min(999999999) + 999999) / 1000000;
+	epoll_wait(epoll, events, room, whole.into_isize_trunc())
+}
