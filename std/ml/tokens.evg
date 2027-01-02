@@ -1,0 +1,269 @@
+/// What ideal code read out of a JSON text: the bytes or the number it found, and the place
+/// after it.
+type Read = struct {
+	text: list(Byte);
+	number: Integer;
+	next: Integer;
+};
+
+/// The place of the first byte from `at` that is not a space, a line end or a comma.
+ideal fn past_space(file: list(Byte), at: Integer) -> Integer {
+	while at < file.len
+		&& (file[at] == ' ' || file[at] == 10 || file[at] == 13 || file[at] == 9 || file[at] == ',')
+	{
+		at = at + 1;
+	}
+	at
+}
+
+/// The number the four hexadecimal digits from `at` write.
+ideal fn four_hex(file: list(Byte), at: Integer) -> Integer {
+	let made = 0;
+	for digit in file[at..at + 4] {
+		let value = if digit >= '0' && digit <= '9' {
+			digit - '0'
+		} else if digit >= 'a' && digit <= 'f' {
+			digit - 'a' + 10
+		} else if digit >= 'A' && digit <= 'F' {
+			digit - 'A' + 10
+		} else {
+			fail("a `\\u` in the tokenizer's JSON is not followed by four hexadecimal digits")
+		};
+		made = made * 16 + value;
+	}
+	made
+}
+
+/// The bytes UTF-8 writes the character `code` in.
+ideal fn utf8(code: Integer) -> list(Byte) {
+	if code < 0x80 {
+		[Byte::from(code)]
+	} else if code < 0x800 {
+		[Byte::from(0xC0 | (code >> 6)), Byte::from(0x80 | (code & 0x3F))]
+	} else if code < 0x10000 {
+		[
+			Byte::from(0xE0 | (code >> 12)),
+			Byte::from(0x80 | ((code >> 6) & 0x3F)),
+			Byte::from(0x80 | (code & 0x3F)),
+		]
+	} else {
+		[
+			Byte::from(0xF0 | (code >> 18)),
+			Byte::from(0x80 | ((code >> 12) & 0x3F)),
+			Byte::from(0x80 | ((code >> 6) & 0x3F)),
+			Byte::from(0x80 | (code & 0x3F)),
+		]
+	}
+}
+
+/// The JSON string whose opening quote is at `at`, its escapes undone.
+ideal fn string_at(file: list(Byte), at: Integer) -> Read {
+	if at >= file.len || file[at] != 34 {
+		fail("the tokenizer's JSON has no string where one is read, at byte ", at);
+	}
+	let text: list(Byte) = [];
+	let from = at + 1;
+	at = from;
+	while at < file.len && file[at] != 34 {
+		if file[at] == 92 {
+			text = text ++ file[from..at];
+			let escape = file[at + 1];
+			if escape == 'u' {
+				let code = four_hex(file, at + 2);
+				at = at + 6;
+				if code >= 0xD800 && code < 0xDC00 {
+					code = 0x10000 + ((code - 0xD800) << 10) + (four_hex(file, at + 2) - 0xDC00);
+					at = at + 6;
+				}
+				text = text ++ utf8(code);
+			} else {
+				text = text
+					++ [
+						if escape == 'n' {
+							10
+						} else if escape == 't' {
+							9
+						} else if escape == 'r' {
+							13
+						} else if escape == 'b' {
+							8
+						} else if escape == 'f' {
+							12
+						} else {
+							escape
+						}
+					];
+				at = at + 2;
+			}
+			from = at;
+		} else {
+			at = at + 1;
+		}
+	}
+	Read { text: text ++ file[from..at], number: 0, next: at + 1 }
+}
+
+/// The whole number written from `at`, or the word there (`true`, `false`, `null`) as text.
+ideal fn scalar_at(file: list(Byte), at: Integer) -> Read {
+	let from = at;
+	let number = 0;
+	while at < file.len && file[at] >= '0' && file[at] <= '9' {
+		number = number * 10 + (file[at] - '0');
+		at = at + 1;
+	}
+	if at != from {
+		return Read { text: [], number: number, next: at };
+	}
+	while at < file.len && file[at] >= 'a' && file[at] <= 'z' {
+		at = at + 1;
+	}
+	if at == from {
+		fail(
+			"the tokenizer's JSON has neither a number nor a word where one is read, at byte ",
+			from,
+		);
+	}
+	Read { text: file[from..at], number: 0, next: at }
+}
+
+/// The place after the key `key` and its colon, looked for from `at`.
+ideal fn after_key(file: list(Byte), key: list(Byte), at: Integer) -> Integer {
+	let quoted = [34] ++ key ++ [34];
+	while at + quoted.len <= file.len {
+		if file[at] == 34 && file[at..at + quoted.len] == quoted {
+			at = past_space(file, at + quoted.len);
+			if at < file.len && file[at] == ':' {
+				return past_space(file, at + 1);
+			}
+		} else {
+			at = at + 1;
+		}
+	}
+	fail("the tokenizer's JSON has no `", key, "`")
+}
+
+/// `piece` as a transcript shows it: the mark a tokenizer writes a space with made a space, and
+/// a piece that names one byte, `<0x41>`, made that byte.
+ideal fn shown(piece: list(Byte)) -> list(Byte) {
+	if piece.len == 6 && piece[0..3] == "<0x" && piece[5] == '>' {
+		return [Byte::from(four_hex([48, 48] ++ piece[3..5], 0))];
+	}
+	let made: list(Byte) = [];
+	let from = 0;
+	let at = 0;
+	while at + 3 <= piece.len {
+		if piece[at] == 0xE2 && piece[at + 1] == 0x96 && piece[at + 2] == 0x81 {
+			made = made ++ piece[from..at] ++ " ";
+			at = at + 3;
+			from = at;
+		} else {
+			at = at + 1;
+		}
+	}
+	made ++ piece[from..piece.len]
+}
+
+/// The pieces of text a tokenizer's tokens stand for, out of the `tokenizer.json` a model is
+/// published with, as the bytes a `Pieces` reads: for each token where its piece starts, four
+/// bytes each and one more for the end, then the pieces one after another. The vocabulary's
+/// pieces are taken as a transcript shows them, and the tokens the file adds that it calls
+/// special, which mark where a transcript starts and ends, have no text.
+ideal fn pieces(file: list(Byte)) -> list(Byte) {
+	let names: list(list(Byte)) = [];
+	let at = after_key(file, "added_tokens", 0);
+	let added: list(Read) = [];
+	if file[at] != '[' {
+		fail("the tokenizer's `added_tokens` is not a list");
+	}
+	at = past_space(file, at + 1);
+	while file[at] == '{' {
+		at = past_space(file, at + 1);
+		let id = 0;
+		let content: list(Byte) = [];
+		let special = false;
+		while file[at] != '}' {
+			let key = string_at(file, at);
+			at = past_space(file, key.next);
+			at = past_space(file, at + 1);
+			if file[at] == 34 {
+				let value = string_at(file, at);
+				content = if key.text == "content" { value.text } else { content };
+				at = past_space(file, value.next);
+			} else {
+				let value = scalar_at(file, at);
+				id = if key.text == "id" { value.number } else { id };
+				special = special || (key.text == "special" && value.text == "true");
+				at = past_space(file, value.next);
+			}
+		}
+		added = added ++ [Read { text: if special { [] } else { content }, number: id, next: 0 }];
+		at = past_space(file, at + 1);
+	}
+	at = after_key(file, "vocab", at);
+	if file[at] != '{' {
+		fail("the tokenizer's `vocab` is not a table of pieces");
+	}
+	at = past_space(file, at + 1);
+	while file[at] != '}' {
+		let piece = string_at(file, at);
+		at = past_space(file, piece.next);
+		let id = scalar_at(file, past_space(file, at + 1));
+		if id.number != names.len {
+			fail(
+				"the tokenizer's vocabulary is read in the order of its tokens, and `",
+				piece.text,
+				"` is out of it",
+			);
+		}
+		names = names ++ [shown(piece.text)];
+		at = past_space(file, id.next);
+	}
+	for token in added {
+		while names.len <= token.number {
+			names = names ++ [[]];
+		}
+		names = names[0..token.number] ++ [token.text] ++ names[token.number + 1..names.len];
+	}
+	let starts: list(Byte) = [];
+	let text: list(Byte) = [];
+	let start = 4 * (names.len + 1);
+	for name in names {
+		starts = starts ++ four_bytes(start);
+		start = start + name.len;
+		text = text ++ name;
+	}
+	starts ++ four_bytes(start) ++ text
+}
+
+/// `number` as four bytes, the lowest first.
+ideal fn four_bytes(number: Integer) -> list(Byte) {
+	[
+		Byte::from(number & 0xFF),
+		Byte::from((number >> 8) & 0xFF),
+		Byte::from((number >> 16) & 0xFF),
+		Byte::from((number >> 24) & 0xFF),
+	]
+}
+
+/// The pieces of text a model's tokens stand for, over the bytes `pieces` made: a transcript is
+/// the pieces of its tokens one after another, less the space the first begins with.
+type Pieces = struct {
+	table: str;
+};
+
+impl Pieces {
+	/// The text of `token`: nothing for a token the tokenizer does not have or one that marks
+	/// where a transcript starts or ends.
+	method& piece(token: usize) -> str {
+		let size = self.table.len;
+		if size < 8 || token >= size / 4 - 1 {
+			return "";
+		}
+		let from = u32::read_le(&self.table.data[4 * token..4 * token + 4]).into_usize();
+		let to = u32::read_le(&self.table.data[4 * token + 4..4 * token + 8]).into_usize();
+		if from > to || to > size {
+			return "";
+		}
+		str { data: &self.table.data[from..to], len: to - from }
+	}
+}
