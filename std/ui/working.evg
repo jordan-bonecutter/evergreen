@@ -70,6 +70,17 @@ impl<M, W> Working<M, W> where !lends_mut(M) && !lends_mut(W) {
 		any
 	}
 
+	/// Drops every task still running, each where it waits and with all it owns, and what was
+	/// ordered and never started: the end of the tasks, before the app that started them goes.
+	mut method& end<R: Reactor>(executor: &mut Executor<Running<W>, R>) {
+		let unstarted = self.tasks.ordered();
+		let held = self.running.try_pop();
+		while held is Some {
+			let stopped = executor.cancel((held as Some).1);
+			held = self.running.try_pop();
+		}
+	}
+
 	/// Forgets `job` and gives the executor's task it was.
 	mut method& ended(job: Job) -> Option<Task> {
 		let at = self.running.rposition(fn(held: &const (Job, Task)) -> bool { held.0 == job })?;

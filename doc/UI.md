@@ -1889,8 +1889,8 @@ object, for JNI to set up as the app is made; a task that needs JNI later
 keeps the `Vm` and calls `vm.with(..)`. Java reaches the app only through a
 descriptor a task reads, a `std::epoll::pipe::Pipe`, never by calling into
 Evergreen. What `start` set up is undone by the app's `Drop`: when the
-activity is destroyed its tasks are dropped first, each closing what it
-owns, then the app.
+activity is destroyed every task still running is dropped where it waits,
+each closing what it owns, and then the app is.
 
 The tasks run in a `std::epoll::driven::Driven`: an `Executor` over an
 `Epoll` with a timer descriptor kept armed for its earliest deadline, so the
