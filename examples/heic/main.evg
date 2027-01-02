@@ -1,0 +1,44 @@
+use std::{env::try_argument, fs::{read_file, write_file}, heic::{claims, Heic}, png::encode};
+
+/// Decodes the HEIC file named first and writes it to the file named second: as a PNG when
+/// that name ends in `.png`, else as its bare bytes, row after row.
+fn main() -> Result<(), String> {
+	let usage = "usage: heic picture.heic out.png, or out.raw for the bare pixel bytes";
+	let from = try_argument(1).ok_or(String::from(usage))?;
+	let to = try_argument(2).ok_or(String::from(usage))?;
+	let read = read_file(from);
+	if read is Err {
+		return Result::Err("cannot read {from}".into());
+	}
+	let file = read as Ok;
+	if !claims(file.as_str()) {
+		return Result::Err("{from} is not a HEIC file".into());
+	}
+	let opened = Heic::open(file.as_str());
+	if opened is Err {
+		return Result::Err("{from}: {opened as Err}".into());
+	}
+	let heic = opened as Ok;
+	let decoded = heic.decode();
+	if decoded is Err {
+		return Result::Err("{from}: {decoded as Err}".into());
+	}
+	let image = decoded as Ok;
+	let exif = heic.exif();
+	let profile = heic.icc();
+	print(
+		"{image.width}x{image.height}, {image.format.channels} channels, exif {if exif is Some { (exif as Some).len() } else { 0 }} bytes, icc {if profile is Some { (profile as Some).len } else { 0 }} bytes\n"
+	);
+	let written = if to.ends_with(".png") {
+		write_file(
+			to,
+			encode(&image).ok_or(String::from("the image is too large for a PNG"))?.as_str(),
+		)
+	} else {
+		write_file(to, image.pixels())
+	};
+	if written is Err {
+		return Result::Err("cannot write {to}".into());
+	}
+	Result::Ok(())
+}

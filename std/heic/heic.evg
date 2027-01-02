@@ -1,0 +1,564 @@
+use std::{
+	alloc::exhausted::OutOfMemory,
+	heic::{
+		colour::{paint, veil, Weights},
+		container::{brands, Container},
+		error::Error,
+		kinds::{
+			AUXC, AUXL, AV01, CDSC, CLAP, COLR, DIMG, EXIF, GRID, HVC1, HVCC, IDEN, IMIR, IOVL,
+			IROT,
+			ISPE, MIME, NCLX, PIXI, PREM, PROF, RICC,
+		},
+		planes::{Planes, Signal},
+		view::View,
+	},
+	image::{format::Format, Image},
+	result::Result,
+	video::{
+		deep::Deep,
+		h264::shown::Shown,
+		h265::{decoder::Decoder, error::Error as Coded},
+		mp4::{nals::Nals, reader::Reader},
+	},
+};
+
+/// The samples of an image, of 8 bits or of more.
+type Canvas = pattern { Eight(Planes), Deep(Planes<Deep>) };
+
+/// A HEIC file whose boxes are read and whose primary image is not decoded yet: `width` and
+/// `height` are those of the image `decode` gives, after the file's cropping and turning.
+type Heic = struct {
+	container: Container;
+	view: View;
+	width: usize;
+	height: usize;
+	alpha: Option<u32>;
+};
+
+/// Whether `file` begins as a HEIF file does.
+fn claims(file: str) -> bool {
+	brands(file) == 1
+}
+
+/// The primary image of the HEIC file `file`.
+fn decode(file: str) -> Result<Image, Error> {
+	Heic::open(file)?.decode()
+}
+
+fn coded(inner: Coded) -> Error {
+	Error::coded(inner)
+}
+
+fn too_large(full: OutOfMemory) -> Error {
+	Error::TOO_LARGE
+}
+
+/// Decodes the HEVC picture whose parameter sets are in the `hvcC` box `config` and whose
+/// slices are `data`, each behind its length.
+fn pictured(config: str, data: str) -> Result<Canvas, Error> {
+	let reader = Reader::over(config);
+	reader.skip(21);
+	let length_size = (reader.byte() & 3).into_usize() + 1;
+	let arrays = reader.byte();
+	let decoder = Decoder::new();
+	for array in 0..arrays.into_usize() {
+		reader.skip(1);
+		let count = reader.u16();
+		for at in 0..count.into_usize() {
+			let length = reader.u16().into_usize();
+			let nal = reader.take(length);
+			if reader.short {
+				return Result::Err(Error::BOX);
+			}
+			decoder.unit(nal).map_error(coded)?;
+		}
+	}
+	if reader.short {
+		return Result::Err(Error::BOX);
+	}
+	for nal in Nals::over(data, length_size) {
+		decoder.unit(nal).map_error(coded)?;
+	}
+	let signalled = false;
+	let matrix: u8 = 2;
+	let full = false;
+	let sequence = decoder.sequence();
+	if sequence is Some {
+		signalled = (sequence as Some).described;
+		matrix = (sequence as Some).matrix;
+		full = (sequence as Some).full;
+	}
+	let shown = decoder.finish().map_error(coded)?;
+	match shown {
+		Eight(frame) => {
+			let planes = Planes::new(
+				frame.width,
+				frame.height,
+				frame.luma.depth,
+				frame.cb.depth,
+				frame.chroma == 0,
+			).ok_or(Error::TOO_LARGE)?;
+			planes.paste(&frame, 0, 0);
+			planes.signalled = signalled;
+			planes.matrix = matrix;
+			planes.full = full;
+			Result::Ok(Canvas::Eight(planes))
+		}
+		Deep(frame) => {
+			let planes = Planes<Deep>::new(
+				frame.width,
+				frame.height,
+				frame.luma.depth,
+				frame.cb.depth,
+				frame.chroma == 0,
+			).ok_or(Error::TOO_LARGE)?;
+			planes.paste(&frame, 0, 0);
+			planes.signalled = signalled;
+			planes.matrix = matrix;
+			planes.full = full;
+			Result::Ok(Canvas::Deep(planes))
+		}
+	}
+}
+
+impl Canvas {
+	method& width() -> usize {
+		match self {
+			Eight(planes) => planes.luma.width,
+			Deep(planes) => planes.luma.width,
+		}
+	}
+
+	method& height() -> usize {
+		match self {
+			Eight(planes) => planes.luma.height,
+			Deep(planes) => planes.luma.height,
+		}
+	}
+
+	method& is_grey() -> bool {
+		match self {
+			Eight(planes) => planes.grey,
+			Deep(planes) => planes.grey,
+		}
+	}
+
+	/// A canvas of `width` by `height` whose samples are of the kind of this one's.
+	method& sized(width: usize, height: usize) -> Option<Canvas> {
+		match self {
+			Eight(planes) => Option::Some(
+				Canvas::Eight(
+					Planes::new(width, height, planes.luma.depth, planes.cb.depth, planes.grey)?
+				)
+			),
+			Deep(planes) => Option::Some(
+				Canvas::Deep(
+					Planes<Deep>::new(
+						width,
+						height,
+						planes.luma.depth,
+						planes.cb.depth,
+						planes.grey,
+					)?
+				)
+			),
+		}
+	}
+
+	/// Puts `tile` with its top left at `x`, `y`, and is false when its samples are of another
+	/// kind than this canvas's.
+	mut method& lay(tile: &Canvas, x: usize, y: usize) -> bool {
+		if *self is Eight && *tile is Eight {
+			let into = self as Eight;
+			let from = tile as Eight;
+			if into.luma.depth != from.luma.depth
+				|| into.cb.depth != from.cb.depth
+				|| into.grey != from.grey
+			{
+				return false;
+			}
+			into.lay(from, x, y);
+			return true;
+		}
+		if *self is Deep && *tile is Deep {
+			let into = self as Deep;
+			let from = tile as Deep;
+			if into.luma.depth != from.luma.depth
+				|| into.cb.depth != from.cb.depth
+				|| into.grey != from.grey
+			{
+				return false;
+			}
+			into.lay(from, x, y);
+			return true;
+		}
+		false
+	}
+
+	/// Takes what the coded picture of `other` says of its colours.
+	mut method& signal(other: &Canvas) {
+		let signalled = false;
+		let matrix: u8 = 2;
+		let full = false;
+		match other {
+			Eight(planes) => {
+				signalled = planes.signalled;
+				matrix = planes.matrix;
+				full = planes.full;
+			}
+			Deep(planes) => {
+				signalled = planes.signalled;
+				matrix = planes.matrix;
+				full = planes.full;
+			}
+		}
+		if *self is Eight {
+			let into = self as Eight;
+			into.signalled = signalled;
+			into.matrix = matrix;
+			into.full = full;
+		} else {
+			let into = self as Deep;
+			into.signalled = signalled;
+			into.matrix = matrix;
+			into.full = full;
+		}
+	}
+
+	/// The colours `view` shows, into `image`, by what `given` says of them and else what the
+	/// picture itself does.
+	method& paint(given: Option<Signal>, view: &View, image: &mut Image) -> Result<(), Error> {
+		match self {
+			Eight(planes) => {
+				let signal = given.or(planes.signal());
+				let weights = Weights::of(
+					signal.matrix,
+					signal.full,
+					planes.luma.depth,
+					planes.cb.depth,
+				).ok_or(Error::MATRIX)?;
+				paint(planes, &weights, view, image).map_error(too_large)
+			}
+			Deep(planes) => {
+				let signal = given.or(planes.signal());
+				let weights = Weights::of(
+					signal.matrix,
+					signal.full,
+					planes.luma.depth,
+					planes.cb.depth,
+				).ok_or(Error::MATRIX)?;
+				paint(planes, &weights, view, image).map_error(too_large)
+			}
+		}
+	}
+
+	method& veil(view: &View, image: &mut Image) {
+		match self {
+			Eight(planes) => veil(planes, view, image),
+			Deep(planes) => veil(planes, view, image),
+		}
+	}
+}
+
+fn is_turning(kind: u32) -> bool {
+	kind == CLAP || kind == IROT || kind == IMIR
+}
+
+fn is_known(kind: u32) -> bool {
+	kind == HVCC || kind == ISPE || kind == COLR || kind == PIXI || kind == AUXC || is_turning(kind)
+}
+
+/// The width and height an `ispe` property gives `item`.
+fn extent(container: &Container, item: u32) -> Result<array(usize, 2), Error> {
+	let reader = Reader::over(container.property(item, ISPE).ok_or(Error::MISSING)?);
+	reader.skip(4);
+	let width = reader.u32();
+	let height = reader.u32();
+	if reader.short {
+		return Result::Err(Error::BOX);
+	}
+	if width == 0 || height == 0 {
+		return Result::Err(Error::SIZE);
+	}
+	if width > 65536 || height > 65536 {
+		return Result::Err(Error::TOO_LARGE);
+	}
+	Result::Ok([width.into_usize(), height.into_usize()])
+}
+
+/// The pixels of the picture of `item` that its image shows: all of them, then what each of
+/// its `clap`, `irot` and `imir` properties does in the order the file lists them.
+fn view_of(container: &Container, item: u32) -> Result<View, Error> {
+	let size = extent(container, item)?;
+	let view = View::all(size[0], size[1]);
+	for at in 0..container.joins.len {
+		let join = &container.joins[at];
+		if join.item == item && join.index >= 1 {
+			let found = container.properties.try_index(join.index - 1).ok_or(Error::MISSING)?;
+			let reader = Reader::over(found.body);
+			if found.kind == IROT {
+				for turn in 0..(reader.byte() & 3).into_usize() {
+					view.turn();
+				}
+			} else if found.kind == IMIR {
+				view.mirror(reader.byte() & 1 == 1);
+			} else if found.kind == CLAP {
+				let numbers: array(i64, 8) = [0; 8];
+				for part in 0..8 {
+					let word = reader.u32();
+					numbers[part] = if part == 4 || part == 6 {
+						word.into_i32_bits().into_i64()
+					} else {
+						word.into_i64()
+					};
+				}
+				if reader.short {
+					return Result::Err(Error::BOX);
+				}
+				if !view.aperture(&numbers) {
+					return Result::Err(Error::APERTURE);
+				}
+			} else if join.essential && !is_known(found.kind) {
+				return Result::Err(Error::PROPERTY);
+			}
+			if reader.short {
+				return Result::Err(Error::BOX);
+			}
+		}
+	}
+	Result::Ok(view)
+}
+
+/// The kind of `item` when it is one this decoder makes a picture of.
+fn kind_of(container: &Container, item: u32) -> Result<u32, Error> {
+	let info = container.info(item).ok_or(Error::MISSING)?;
+	if info.protected {
+		return Result::Err(Error::PROTECTED);
+	}
+	if info.kind == HVC1 || info.kind == GRID || info.kind == IDEN {
+		return Result::Ok(info.kind);
+	}
+	if info.kind == AV01 {
+		return Result::Err(Error::AV1);
+	}
+	if info.kind == IOVL {
+		return Result::Err(Error::OVERLAY);
+	}
+	Result::Err(Error::CODEC)
+}
+
+/// The samples of `item`, which is `depth` steps of derivation below the image asked for.
+fn canvas(container: &Container, item: u32, depth: usize) -> Result<Canvas, Error> {
+	if depth > 4 {
+		return Result::Err(Error::NESTED);
+	}
+	let kind = kind_of(container, item)?;
+	for at in 0..container.joins.len {
+		let join = &container.joins[at];
+		if join.item == item && join.index >= 1 {
+			let found = container.properties.try_index(join.index - 1).ok_or(Error::MISSING)?;
+			if depth > 0 && is_turning(found.kind) {
+				return Result::Err(Error::TURNED_INPUT);
+			}
+			if join.essential && !is_known(found.kind) {
+				return Result::Err(Error::PROPERTY);
+			}
+		}
+	}
+	let inputs = container.targets(item, DIMG);
+	if kind == HVC1 {
+		let config = container.property(item, HVCC).ok_or(Error::MISSING)?;
+		let data = container.data(item)?;
+		let made = pictured(config, data.as_str())?;
+		if container.property(item, ISPE) is Some {
+			let size = extent(container, item)?;
+			if made.width() != size[0] || made.height() != size[1] {
+				return Result::Err(Error::SIZE);
+			}
+		}
+		return Result::Ok(made);
+	}
+	if kind == IDEN {
+		if inputs.len != 1 {
+			return Result::Err(Error::MISSING);
+		}
+		return canvas(container, inputs[0], depth + 1);
+	}
+	let data = container.data(item)?;
+	let reader = Reader::over(data.as_str());
+	let version = reader.byte();
+	let flags = reader.byte();
+	let rows = reader.byte().into_usize() + 1;
+	let columns = reader.byte().into_usize() + 1;
+	let field: usize = if flags & 1 != 0 { 4 } else { 2 };
+	let width = reader.sized(field);
+	let height = reader.sized(field);
+	if reader.short || version != 0 || width == 0 || height == 0 || inputs.len != rows * columns {
+		return Result::Err(Error::GRID);
+	}
+	if width > 65536 || height > 65536 {
+		return Result::Err(Error::TOO_LARGE);
+	}
+	let first = canvas(container, *inputs.try_index(0).ok_or(Error::GRID)?, depth + 1)?;
+	let wide = first.width();
+	let high = first.height();
+	if wide * columns < width.into_usize_trunc() || high * rows < height.into_usize_trunc() {
+		return Result::Err(Error::GRID);
+	}
+	if !first.is_grey() && ((columns > 1 && wide % 2 != 0) || (rows > 1 && high % 2 != 0)) {
+		return Result::Err(Error::GRID);
+	}
+	let whole = first
+		.sized(width.into_usize_trunc(), height.into_usize_trunc())
+		.ok_or(Error::TOO_LARGE)?;
+	whole.signal(&first);
+	if !whole.lay(&first, 0, 0) {
+		return Result::Err(Error::GRID);
+	}
+	for at in 1..inputs.len {
+		let tile = canvas(container, *inputs.try_index(at).ok_or(Error::GRID)?, depth + 1)?;
+		if tile.width() != wide
+			|| tile.height() != high
+			|| !whole.lay(&tile, (at % columns) * wide, (at / columns) * high)
+		{
+			return Result::Err(Error::GRID);
+		}
+	}
+	Result::Ok(whole)
+}
+
+impl Heic {
+	/// Reads the boxes of `file` and finds its primary image, decoding no picture.
+	fn open(file: str) -> Result<Heic, Error> {
+		let container = Container::parse(file)?;
+		let primary = container.primary;
+		kind_of(&container, primary)?;
+		let view = view_of(&container, primary)?;
+		let alpha = Option<u32>::None();
+		for at in 0..container.links.len {
+			let link = &container.links[at];
+			if link.kind == AUXL && link.to == primary && alpha is None {
+				let described = container.property(link.from, AUXC);
+				if described is Some {
+					let name = (described as Some).try_after(4).or("");
+					if name.starts_with("urn:mpeg:hevc:2015:auxid:1")
+						|| name.starts_with("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha")
+					{
+						alpha = Option::Some(link.from);
+					}
+				}
+			}
+			if link.kind == PREM && link.from == primary {
+				return Result::Err(Error::PREMULTIPLIED);
+			}
+		}
+		Result::Ok(Heic {
+			container: container,
+			view: view,
+			width: view.shown_width(),
+			height: view.shown_height(),
+			alpha: alpha,
+		})
+	}
+
+	method& has_alpha() -> bool {
+		self.alpha is Some
+	}
+
+	/// The ICC colour profile of the image, which `decode` does not apply.
+	method& icc() -> Option<str> {
+		let found = self.container.colour(self.container.primary, PROF);
+		if found is Some {
+			return found;
+		}
+		self.container.colour(self.container.primary, RICC)
+	}
+
+	/// The bytes of the first item of kind `kind` that describes the primary image, and when
+	/// `content` is not empty has that content type.
+	method& describing(kind: u32, content: str) -> Option<String> {
+		for at in 0..self.container.infos.len {
+			let info = &self.container.infos[at];
+			if info.kind == kind && (content.len == 0 || info.content == content) {
+				let described = self.container.targets(info.id, CDSC);
+				for to in 0..described.len {
+					if described[to] == self.container.primary {
+						let data = self.container.data(info.id);
+						if data is Ok {
+							return Option::Some(data as Ok);
+						}
+					}
+				}
+			}
+		}
+		Option::None()
+	}
+
+	/// The Exif of the image, from the byte its TIFF header begins at.
+	method& exif() -> Option<String> {
+		let item = self.describing(EXIF, "")?;
+		let reader = Reader::over(item.as_str());
+		let before = reader.u32();
+		if reader.short || before.into_u64() > reader.left().into_u64() {
+			return Option::None();
+		}
+		reader.skip(before.into_usize_trunc());
+		let bytes = String::new();
+		bytes.push_str(reader.rest());
+		Option::Some(bytes)
+	}
+
+	/// The XMP packet of the image.
+	method& xmp() -> Option<String> {
+		self.describing(MIME, "application/rdf+xml")
+	}
+
+	/// The primary image: grey or red, green and blue in 8 bits, with its alpha when the file
+	/// holds an alpha plane for it, cropped, turned and mirrored as the file says.
+	method& decode() -> Result<Image, Error> {
+		let primary = self.container.primary;
+		let made = canvas(&self.container, primary, 0)?;
+		let size = extent(&self.container, primary)?;
+		if made.width() != size[0] || made.height() != size[1] {
+			return Result::Err(Error::SIZE);
+		}
+		let given = Option<Signal>::None();
+		let described = self.container.colour(primary, NCLX);
+		if described is Some {
+			let reader = Reader::over(described as Some);
+			reader.skip(4);
+			let matrix = reader.u16();
+			let range = reader.byte();
+			if reader.short {
+				return Result::Err(Error::BOX);
+			}
+			given = Option::Some(Signal {
+				matrix: matrix.min(255).into_u8_trunc(),
+				full: range >= 128,
+			});
+		}
+		let format = if made.is_grey() {
+			if self.alpha is Some { Format::GREY_ALPHA } else { Format::GREY }
+		} else if self.alpha is Some {
+			Format::RGBA
+		} else {
+			Format::RGB
+		};
+		let image = Image::try_new(self.width, self.height, format).map_error(too_large)?;
+		made.paint(given, &self.view, &mut image)?;
+		if self.alpha is Some {
+			let item = self.alpha as Some;
+			let veiled = canvas(&self.container, item, 0)?;
+			let view = view_of(&self.container, item)?;
+			if view.shown_width() != self.width
+				|| view.shown_height() != self.height
+				|| veiled.width() < view.left + view.width
+				|| veiled.height() < view.top + view.height
+			{
+				return Result::Err(Error::ALPHA);
+			}
+			veiled.veil(&view, &mut image);
+		}
+		Result::Ok(image)
+	}
+}

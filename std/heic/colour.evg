@@ -1,0 +1,206 @@
+use std::{
+	alloc::exhausted::OutOfMemory,
+	result::Result,
+	heic::{planes::Planes, view::View},
+	image::Image,
+	video::{depth::Depth, h265::intra::sample, plane::Plane},
+};
+
+/// The whole number factors that turn samples into 8 bit colours, each with 22 bits of
+/// fraction: a channel is `luma * (Y - floor)` plus its chroma factors times the chroma
+/// samples less `middle`, where chroma samples and `middle` are counted in eighths.
+type Weights = struct {
+	luma: i64;
+	floor: i64;
+	middle: i64;
+	red_cr: i64;
+	green_cb: i64;
+	green_cr: i64;
+	blue_cb: i64;
+};
+
+/// `top / bottom` to the nearest whole number, for a `top` that is not negative.
+fn nearest(top: i64, bottom: i64) -> i64 {
+	if bottom <= 0 {
+		return 0;
+	}
+	(top + bottom / 2) / bottom
+}
+
+/// The luma weights of matrix coefficients `matrix` of ISO/IEC 23091-2 in ten thousandths,
+/// red then blue, for the ones that are a plain weighted sum.
+fn lumas(matrix: u8) -> Option<array(i64, 2)> {
+	if matrix == 1 {
+		Option::Some([2126, 722])
+	} else if matrix == 2 || matrix == 5 || matrix == 6 {
+		Option::Some([2990, 1140])
+	} else if matrix == 4 {
+		Option::Some([3000, 1100])
+	} else if matrix == 7 {
+		Option::Some([2120, 870])
+	} else if matrix == 9 {
+		Option::Some([2627, 593])
+	} else {
+		Option::None()
+	}
+}
+
+fn clamped(value: i64) -> u8 {
+	(value >> 22).max(0).min(255).into_u8_trunc()
+}
+
+impl Weights {
+	/// The weights for samples of `depth` bits with chroma of `chroma_depth` bits, each from 8
+	/// to 14, in the whole range of their bits when `full` and else in the narrow one; `None`
+	/// for a matrix that is not a weighted sum of red, green and blue.
+	fn of(matrix: u8, full: bool, depth: u8, chroma_depth: u8) -> Option<Weights> {
+		let weights = lumas(matrix)?;
+		if depth < 8 || depth > 14 || chroma_depth < 8 || chroma_depth > 14 {
+			return Option::None();
+		}
+		let one: i64 = 1;
+		let unit = one << (depth - 8).into_i64();
+		let chroma_unit = one << (chroma_depth - 8).into_i64();
+		let span = if full { 256 * unit - 1 } else { 219 * unit };
+		let chroma_span = 8 * (if full { 256 * chroma_unit - 1 } else { 224 * chroma_unit });
+		let red = weights[0];
+		let blue = weights[1];
+		let green = 10000 - red - blue;
+		let scale: i64 = 255 * 4194304;
+		Option::Some(Weights {
+			luma: nearest(scale, span),
+			floor: if full { 0 } else { 16 * unit },
+			middle: 8 * 128 * chroma_unit,
+			red_cr: nearest(2 * scale * (10000 - red), 10000 * chroma_span),
+			green_cb: nearest(2 * scale * blue * (10000 - blue), 10000 * green * chroma_span),
+			green_cr: nearest(2 * scale * red * (10000 - red), 10000 * green * chroma_span),
+			blue_cb: nearest(2 * scale * (10000 - blue), 10000 * chroma_span),
+		})
+	}
+}
+
+/// Fills `row` with four times each chroma sample of `plane` as it lies on a luma row whose
+/// nearer chroma row is `near` and farther one `far`: chroma rows lie midway between two
+/// luma rows, and a luma row takes three parts of the nearer to one of the farther.
+fn blend<D: Depth>(plane: &Plane<D>, near: usize, far: usize, row: &mut Vec<i64>) {
+	if near >= plane.height || far >= plane.height {
+		return;
+	}
+	let first = plane.at(0, near);
+	let second = plane.at(0, far);
+	for at in 0..plane.width.min(row.len) {
+		row[at] = (3 * D::value(plane.samples[first + at])
+			+ D::value(plane.samples[second + at])).into_i64();
+	}
+}
+
+/// Writes the pixels `view` shows of `planes` to `image` as grey or as red, green and blue,
+/// and 255 as the alpha of an image that has one. Chroma samples lie on the even luma
+/// columns, and a luma column between two takes half of each.
+fn paint<D: Depth>(
+	planes: &Planes<D>,
+	weights: &Weights,
+	view: &View,
+	image: &mut Image,
+) -> Result<(), OutOfMemory> {
+	let channels = image.format.channels;
+	let colours = channels - (if image.format.has_alpha() { 1 } else { 0 });
+	let coloured = colours == 3 && !planes.grey;
+	let half: i64 = 2097152;
+	let blues = Vec<i64>::try_filled(0, planes.cb.width)?;
+	let reds = Vec<i64>::try_filled(0, planes.cb.width)?;
+	if blues.len == 0 || reds.len != blues.len {
+		return Result::Ok(());
+	}
+	let last = blues.len - 1;
+	let stride = channels * (if view.swapped { view.height } else { 1 });
+	let luma = weights.luma;
+	let floor = weights.floor;
+	let middle = weights.middle;
+	let red_cr = weights.red_cr;
+	let green_cb = weights.green_cb;
+	let green_cr = weights.green_cr;
+	let blue_cb = weights.blue_cb;
+	if view.left >= planes.luma.width || view.width > planes.luma.width - view.left {
+		return Result::Ok(());
+	}
+	for row in 0..view.height {
+		let y = view.top + row;
+		if y < planes.luma.height {
+			let near = (y / 2).min(planes.cb.height - 1);
+			let far = if y % 2 == 0 {
+				near.max(1) - 1
+			} else {
+				(near + 1).min(planes.cb.height - 1)
+			};
+			if coloured {
+				blend(&planes.cb, near, far, &mut blues);
+				blend(&planes.cr, near, far, &mut reds);
+			}
+			let from = planes.luma.at(view.left, y);
+			let start = view.place(0, row) * channels;
+			for column in 0..view.width {
+				let x = view.left + column;
+				let at = if view.across {
+					start - column * stride
+				} else {
+					start + column * stride
+				};
+				let base = luma * (D::value(planes.luma.samples[from + column]).into_i64() - floor)
+					+ half;
+				if at <= image.bytes.len && image.bytes.len - at >= channels {
+					if colours < channels {
+						image.bytes[at + channels - 1] = 255;
+					}
+					if coloured && channels >= 3 {
+						let left = (x / 2).min(last);
+						let right = (left + x % 2).min(last);
+						let cb = blues[left] + blues[right] - middle;
+						let cr = reds[left] + reds[right] - middle;
+						image.bytes[at] = ((base + red_cr * cr) >> 22)
+							.max(0)
+							.min(255)
+							.into_u8_trunc();
+						image.bytes[at + 1] = ((base - green_cb * cb - green_cr * cr) >> 22)
+							.max(0)
+							.min(255)
+							.into_u8_trunc();
+						image.bytes[at + 2] = ((base + blue_cb * cb) >> 22)
+							.max(0)
+							.min(255)
+							.into_u8_trunc();
+					} else {
+						for channel in 0..colours {
+							image.bytes[at + channel] = clamped(base);
+						}
+					}
+				}
+			}
+		}
+	}
+	Result::Ok(())
+}
+
+/// `value` of `most` as so much of 255, to the nearest.
+fn opacity(value: i64, most: i64) -> u8 {
+	if most < 1 || most > 65535 || value < 0 || value >= most {
+		return 255;
+	}
+	((value * 510 + most) / (2 * most)).into_u8_trunc()
+}
+
+/// Writes the luma `view` shows of `planes` to the alpha of `image`: 0 is clear and the most
+/// a sample can be is opaque.
+fn veil<D: Depth>(planes: &Planes<D>, view: &View, image: &mut Image) {
+	let channels = image.format.channels;
+	let most = planes.luma.most().into_i64();
+	for row in 0..view.height {
+		for column in 0..view.width {
+			let at = view.place(column, row) * channels + channels - 1;
+			let value = sample(&planes.luma, view.left + column, view.top + row).into_i64();
+			if at < image.bytes.len {
+				image.bytes[at] = opacity(value, most);
+			}
+		}
+	}
+}

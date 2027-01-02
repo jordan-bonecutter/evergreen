@@ -1,0 +1,141 @@
+use heic_files::fixtures::{DEEP, GRID};
+use std::{heic::{claims, decode, error::Error, Heic}, image::Image};
+
+fn checksum(image: &Image) -> u64 {
+	let pixels = image.pixels();
+	let total: u64 = 0;
+	for at in 0..pixels.len {
+		total += (at % 251 + 1).into_u64() * pixels[at].into_u64();
+	}
+	total
+}
+
+fn show(name: str, file: str) {
+	let opened = Heic::open(file);
+	if opened is Err {
+		print("{name}: {opened as Err}\n");
+		return;
+	}
+	let heic = opened as Ok;
+	let decoded = heic.decode();
+	if decoded is Err {
+		print("{name}: {decoded as Err}\n");
+		return;
+	}
+	let image = decoded as Ok;
+	let exif = heic.exif();
+	let profile = heic.icc();
+	print(
+		"{name}: {image.width}x{image.height} as opened {heic.width}x{heic.height}, channels {image.format.channels}, sum {checksum(&image)}, exif {if exif is Some { (exif as Some).len() } else { 0 }} bytes, icc {if profile is Some { (profile as Some).len } else { 0 }} bytes\n"
+	);
+}
+
+fn changed(file: str, at: usize, byte: u8) -> String {
+	let copy = String::new();
+	copy.push_str(file);
+	let place = copy.bytes.try_index(at);
+	if place is Some {
+		*(place as Some) = byte;
+	}
+	copy
+}
+
+fn spelled(file: str, at: usize, word: str) -> String {
+	let copy = String::new();
+	copy.push_str(file);
+	for step in 0..word.len {
+		let place = copy.bytes.try_index(at + step);
+		if place is Some {
+			*(place as Some) = word[step];
+		}
+	}
+	copy
+}
+
+fn find(file: str, word: str) -> usize {
+	for at in 0..file.len {
+		if file.after(at).starts_with(word) {
+			return at;
+		}
+	}
+	0
+}
+
+fn refusal(name: str, file: str) {
+	let decoded = decode(file);
+	if decoded is Err {
+		print("{name}: {decoded as Err}\n");
+	} else {
+		print("{name}: decodes\n");
+	}
+}
+
+/// Every file made by cutting `file` short at each `stride`th length must be refused unless
+/// only its Exif is cut, and no file made by changing one of each `stride`th byte may stop the
+/// program.
+fn damaged(name: str, file: str, stride: usize) {
+	let refused: usize = 0;
+	let tried: usize = 0;
+	let length: usize = 0;
+	while length < file.len {
+		tried += 1;
+		if decode(file.slice(0, length)) is Err {
+			refused += 1;
+		}
+		length += stride.max(1);
+	}
+	print("{name}: {refused} of {tried} shortened files are refused\n");
+	let decoded: usize = 0;
+	let at: usize = 0;
+	while at < file.len {
+		for step in 0..3 {
+			let byte = if step == 0 {
+				file[at] ^ 1
+			} else if step == 1 {
+				file[at] ^ 128
+			} else {
+				255
+			};
+			if decode(changed(file, at, byte).as_str()) is Ok {
+				decoded += 1;
+			}
+		}
+		at += stride.max(1);
+	}
+	print(
+		"{name}: changing a byte never stops the decoder; {decoded} changed files still decode\n"
+	);
+}
+
+fn main() {
+	let grid_bytes = GRID;
+	let grid = str { data: &grid_bytes[0..3587], len: 3587 };
+	let deep_bytes = DEEP;
+	let deep = str { data: &deep_bytes[0..1186], len: 1186 };
+	print("claims: {claims(grid)} {claims(deep)} {claims("GIF89a")} {claims("")}\n");
+	show("grid of four with alpha, cropped and turned", grid);
+	show("10 bits, mirrored", deep);
+	refusal("not a HEIF file", "GIF89a, which is not one");
+	let brands = spelled(
+		spelled(spelled(grid, 8, "avif").as_str(), 16, "avis").as_str(),
+		20,
+		"avif",
+	);
+	refusal("only AVIF brands", brands.as_str());
+	refusal("no primary item", spelled(grid, find(grid, "pitm"), "free").as_str());
+	refusal("no item locations", spelled(grid, find(grid, "iloc"), "free").as_str());
+	refusal("no properties", spelled(grid, find(grid, "iprp"), "free").as_str());
+	refusal("no references", spelled(grid, find(grid, "iref"), "free").as_str());
+	refusal("an unknown item type", spelled(grid, find(grid, "grid"), "what").as_str());
+	refusal("an AV1 item", spelled(deep, find(deep, "hvc1"), "av01").as_str());
+	refusal("an overlay", spelled(grid, find(grid, "grid"), "iovl").as_str());
+	refusal("an unknown essential property", spelled(deep, find(deep, "imir"), "what").as_str());
+	refusal(
+		"a picture larger than the file says",
+		changed(deep, find(deep, "ispe") + 11, 80).as_str(),
+	);
+	refusal("an unconverted matrix", changed(deep, find(deep, "nclx") + 9, 8).as_str());
+	refusal("an aperture outside the image", changed(grid, find(grid, "clap") + 7, 200).as_str());
+	damaged("grid", grid, 7);
+	damaged("deep", deep, 3);
+}

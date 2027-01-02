@@ -1,0 +1,123 @@
+/// Which pixels of a decoded picture an image shows and how it lays them out: the rectangle
+/// `width` by `height` at `left`, `top` of the picture, its columns reversed when `across`,
+/// its rows reversed when `down`, and then its columns and rows exchanged when `swapped`.
+type View = struct {
+	left: usize;
+	top: usize;
+	width: usize;
+	height: usize;
+	across: bool;
+	down: bool;
+	swapped: bool;
+};
+
+/// `top / bottom` when that is a whole number from 0 to 65536.
+fn whole(top: i64, bottom: i64) -> Option<usize> {
+	if bottom <= 0 || top < 0 || top % bottom != 0 || top / bottom > 65536 {
+		return Option::None();
+	}
+	Option::Some((top / bottom).into_usize_trunc())
+}
+
+impl View {
+	fn all(width: usize, height: usize) -> View {
+		View {
+			left: 0,
+			top: 0,
+			width: width,
+			height: height,
+			across: false,
+			down: false,
+			swapped: false,
+		}
+	}
+
+	method& shown_width() -> usize {
+		if self.swapped { self.height } else { self.width }
+	}
+
+	method& shown_height() -> usize {
+		if self.swapped { self.width } else { self.height }
+	}
+
+	/// Exchanges the left and right of the image when `sideways`, else its top and bottom.
+	mut method& mirror(sideways: bool) {
+		if sideways != self.swapped {
+			self.across = !self.across;
+		} else {
+			self.down = !self.down;
+		}
+	}
+
+	/// Turns the image a quarter circle anticlockwise.
+	mut method& turn() {
+		self.mirror(true);
+		self.swapped = !self.swapped;
+	}
+
+	/// Keeps the `width` by `height` pixels at `left`, `top` of the image as it is shown now,
+	/// and is false, changing nothing, when they are not all inside it.
+	mut method& crop(left: usize, top: usize, width: usize, height: usize) -> bool {
+		if left > self.shown_width()
+			|| width > self.shown_width() - left
+			|| top > self.shown_height()
+			|| height > self.shown_height() - top
+		{
+			return false;
+		}
+		let from = if self.swapped { top } else { left };
+		let wide = if self.swapped { height } else { width };
+		let under = if self.swapped { left } else { top };
+		let high = if self.swapped { width } else { height };
+		if from > self.width
+			|| wide > self.width - from
+			|| under > self.height
+			|| high > self.height - under
+		{
+			return false;
+		}
+		self.left += if self.across { self.width - from - wide } else { from };
+		self.top += if self.down { self.height - under - high } else { under };
+		self.width = wide;
+		self.height = high;
+		true
+	}
+
+	/// The clean aperture of a `clap` box, whose eight numbers are its width, height and the
+	/// place of its centre from the centre of the image, each a fraction.
+	mut method& aperture(numbers: &array(i64, 8)) -> bool {
+		let width = whole(numbers[0], numbers[1]);
+		let height = whole(numbers[2], numbers[3]);
+		if width is None || height is None || numbers[5] <= 0 || numbers[7] <= 0 {
+			return false;
+		}
+		if numbers[4].abs() > 4294967296 || numbers[6].abs() > 4294967296 {
+			return false;
+		}
+		let wide = (width as Some);
+		let high = (height as Some);
+		if wide > self.shown_width() || high > self.shown_height() {
+			return false;
+		}
+		let left = whole(
+			2 * numbers[4] + (self.shown_width() - wide).min(65536).into_i64() * numbers[5],
+			2 * numbers[5],
+		);
+		let top = whole(
+			2 * numbers[6] + (self.shown_height() - high).min(65536).into_i64() * numbers[7],
+			2 * numbers[7],
+		);
+		if left is None || top is None {
+			return false;
+		}
+		self.crop((left as Some), (top as Some), wide, high)
+	}
+
+	/// Where the pixel at column `x`, row `y` of the rectangle is shown, counted along the rows
+	/// of the image.
+	method& place(x: usize, y: usize) -> usize {
+		let column = if self.across { self.width - 1 - x } else { x };
+		let row = if self.down { self.height - 1 - y } else { y };
+		if self.swapped { column * self.height + row } else { row * self.width + column }
+	}
+}

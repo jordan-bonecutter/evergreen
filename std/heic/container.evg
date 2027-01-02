@@ -1,0 +1,389 @@
+use std::{
+	heic::{
+		error::Error,
+		kinds::{
+			AVIF, AVIS, COLR, HEIC, HEIM, HEIS, HEIX, HEVC, HEVX, FTYP, IDAT, IINF, ILOC, INFE,
+			IPCO,
+			IPMA, IPRP, IREF, META, MIF1, MSF1, PITM,
+		},
+	},
+	result::Result,
+	video::mp4::{atom::Atom, atoms::Atoms, reader::Reader},
+};
+
+/// What an item information entry says of one item; `content` is the content type of a
+/// `mime` item, without the zero that ends it.
+type Info = struct {
+	id: u32;
+	kind: u32;
+	hidden: bool;
+	protected: bool;
+	content: str;
+};
+
+/// One run of the bytes of an item: `length` bytes at `offset` of the file, or of the `idat`
+/// box when `inside`. A `length` of 0 is all that follows `offset`.
+type Extent = struct {
+	item: u32;
+	inside: bool;
+	offset: u64;
+	length: u64;
+};
+
+/// A reference of kind `kind` from item `from` to item `to`.
+type Link = struct {
+	kind: u32;
+	from: u32;
+	to: u32;
+};
+
+/// Item `item` has the property at `index` of the property container, counted from 1.
+type Join = struct {
+	item: u32;
+	index: usize;
+	essential: bool;
+};
+
+/// The `meta` box of a HEIF file, read into its lists; the boxes themselves stay in `file`.
+type Container = struct {
+	file: str;
+	primary: u32;
+	infos: Vec<Info>;
+	extents: Vec<Extent>;
+	links: Vec<Link>;
+	joins: Vec<Join>;
+	properties: Vec<Atom>;
+	idat: str;
+};
+
+fn is_heif(brand: u32) -> bool {
+	brand == HEIC
+		|| brand == HEIX
+		|| brand == HEIM
+		|| brand == HEIS
+		|| brand == HEVC
+		|| brand == HEVX
+		|| brand == MIF1
+		|| brand == MSF1
+}
+
+/// The brands of the file type box `file` begins with: 1 when one is a HEIF brand, 2 when
+/// none is but one is AVIF, else 0.
+fn brands(file: str) -> u8 {
+	let first = Atoms::over(file).next();
+	if first is None || (first as Some).kind != FTYP {
+		return 0;
+	}
+	let reader = Reader::over((first as Some).body);
+	let found: u8 = 0;
+	let major = reader.u32();
+	reader.skip(4);
+	let brand = major;
+	while !reader.short {
+		if is_heif(brand) {
+			return 1;
+		}
+		if brand == AVIF || brand == AVIS {
+			found = 2;
+		}
+		brand = reader.u32();
+	}
+	found
+}
+
+/// The text up to the first zero byte of what `reader` has left, which it steps past; all
+/// that is left when no zero ends it.
+fn terminated(reader: &mut Reader) -> str {
+	let rest = reader.rest();
+	let length: usize = 0;
+	while length < rest.len && rest.data[length] != 0 {
+		length += 1;
+	}
+	let text = reader.take(length);
+	if reader.left() > 0 {
+		reader.skip(1);
+	}
+	text
+}
+
+impl Container {
+	fn parse(file: str) -> Result<Container, Error> {
+		let claimed = brands(file);
+		if claimed == 2 {
+			return Result::Err(Error::AV1);
+		}
+		if claimed == 0 {
+			return Result::Err(Error::NOT_HEIF);
+		}
+		let meta = Atoms::of_kind(file, META).ok_or(Error::TRUNCATED)?;
+		let inner = meta.body.try_after(4).ok_or(Error::BOX)?;
+		let container = Container {
+			file: file,
+			primary: 0,
+			infos: Vec<Info>::new(),
+			extents: Vec<Extent>::new(),
+			links: Vec<Link>::new(),
+			joins: Vec<Join>::new(),
+			properties: Vec<Atom>::new(),
+			idat: "",
+		};
+		let named = false;
+		for found in Atoms::over(inner) {
+			if found.kind == PITM {
+				let reader = Reader::over(found.body);
+				let version = reader.byte();
+				reader.skip(3);
+				container.primary = if version == 0 {
+					reader.u16().into_u32()
+				} else {
+					reader.u32()
+				};
+				if reader.short {
+					return Result::Err(Error::BOX);
+				}
+				named = true;
+			} else if found.kind == IINF {
+				container.informed(found.body)?;
+			} else if found.kind == ILOC {
+				container.located(found.body)?;
+			} else if found.kind == IREF {
+				container.linked(found.body)?;
+			} else if found.kind == IPRP {
+				container.described(found.body)?;
+			} else if found.kind == IDAT {
+				container.idat = found.body;
+			}
+		}
+		if !named {
+			return Result::Err(Error::NO_PRIMARY);
+		}
+		Result::Ok(container)
+	}
+
+	mut method& informed(body: str) -> Result<(), Error> {
+		let reader = Reader::over(body);
+		let version = reader.byte();
+		reader.skip(3);
+		reader.skip(if version == 0 { 2 } else { 4 });
+		if reader.short {
+			return Result::Err(Error::BOX);
+		}
+		for found in Atoms::over(reader.rest()) {
+			if found.kind == INFE {
+				let entry = Reader::over(found.body);
+				let form = entry.byte();
+				entry.skip(2);
+				let flags = entry.byte();
+				if form >= 2 {
+					let id = if form == 2 { entry.u16().into_u32() } else { entry.u32() };
+					let protection = entry.u16();
+					let kind = entry.u32();
+					if entry.short {
+						return Result::Err(Error::BOX);
+					}
+					terminated(&mut entry);
+					let content = terminated(&mut entry);
+					self.infos.push(Info {
+						id: id,
+						kind: kind,
+						hidden: flags & 1 != 0,
+						protected: protection != 0,
+						content: content,
+					});
+				}
+			}
+		}
+		Result::Ok(())
+	}
+
+	mut method& located(body: str) -> Result<(), Error> {
+		let reader = Reader::over(body);
+		let version = reader.byte();
+		reader.skip(3);
+		let sizes = reader.byte();
+		let more = reader.byte();
+		let offset_size = (sizes >> 4).into_usize();
+		let length_size = (sizes & 15).into_usize();
+		let base_size = (more >> 4).into_usize();
+		let index_size: usize = if version == 0 { 0 } else { (more & 15).into_usize() };
+		if version > 2 || offset_size > 8 || length_size > 8 || base_size > 8 || index_size > 8 {
+			return Result::Err(Error::BOX);
+		}
+		let count = if version < 2 { reader.u16().into_u32() } else { reader.u32() };
+		let entry: u32 = 0;
+		while entry < count {
+			let id = if version < 2 { reader.u16().into_u32() } else { reader.u32() };
+			let method: u16 = if version == 0 { 0 } else { reader.u16() & 15 };
+			let elsewhere = reader.u16();
+			let base = reader.sized(base_size);
+			let runs = reader.u16();
+			if reader.short {
+				return Result::Err(Error::BOX);
+			}
+			for run in 0..runs.into_usize() {
+				reader.skip(index_size);
+				let offset = reader.sized(offset_size);
+				let length = reader.sized(length_size);
+				if reader.short || offset > u64::MAX - base {
+					return Result::Err(Error::BOX);
+				}
+				self.extents.push(Extent {
+					item: id,
+					inside: method == 1,
+					offset: if method > 1 || elsewhere != 0 { u64::MAX } else { base + offset },
+					length: length,
+				});
+			}
+			entry += 1;
+		}
+		Result::Ok(())
+	}
+
+	mut method& linked(body: str) -> Result<(), Error> {
+		let reader = Reader::over(body);
+		let version = reader.byte();
+		reader.skip(3);
+		if reader.short {
+			return Result::Err(Error::BOX);
+		}
+		for found in Atoms::over(reader.rest()) {
+			let entry = Reader::over(found.body);
+			let from = if version == 0 { entry.u16().into_u32() } else { entry.u32() };
+			let count = entry.u16();
+			for at in 0..count.into_usize() {
+				let to = if version == 0 { entry.u16().into_u32() } else { entry.u32() };
+				if entry.short {
+					return Result::Err(Error::BOX);
+				}
+				self.links.push(Link { kind: found.kind, from: from, to: to });
+			}
+		}
+		Result::Ok(())
+	}
+
+	mut method& described(body: str) -> Result<(), Error> {
+		for found in Atoms::over(body) {
+			if found.kind == IPCO {
+				for property in Atoms::over(found.body) {
+					self.properties.push(property);
+				}
+			} else if found.kind == IPMA {
+				let reader = Reader::over(found.body);
+				let version = reader.byte();
+				reader.skip(2);
+				let flags = reader.byte();
+				let count = reader.u32();
+				let entry: u32 = 0;
+				while entry < count {
+					let item = if version == 0 { reader.u16().into_u32() } else { reader.u32() };
+					let joined = reader.byte();
+					for at in 0..joined.into_usize() {
+						let word = if flags & 1 != 0 {
+							reader.u16()
+						} else {
+							let short = reader.byte().into_u16();
+							((short & 128) << 8) | (short & 127)
+						};
+						if reader.short {
+							return Result::Err(Error::BOX);
+						}
+						self.joins.push(Join {
+							item: item,
+							index: (word & 32767).into_usize(),
+							essential: word & 32768 != 0,
+						});
+					}
+					if reader.short {
+						return Result::Err(Error::BOX);
+					}
+					entry += 1;
+				}
+			}
+		}
+		Result::Ok(())
+	}
+
+	method& info(item: u32) -> Option<&Info> {
+		for at in 0..self.infos.len {
+			if self.infos[at].id == item {
+				return Option::Some(&self.infos[at]);
+			}
+		}
+		Option::None()
+	}
+
+	/// The first property of kind `kind` that `item` has.
+	method& property(item: u32, kind: u32) -> Option<str> {
+		for at in 0..self.joins.len {
+			let join = &self.joins[at];
+			if join.item == item && join.index >= 1 {
+				let found = self.properties.try_index(join.index - 1);
+				if found is Some && (found as Some).kind == kind {
+					return Option::Some((found as Some).body);
+				}
+			}
+		}
+		Option::None()
+	}
+
+	/// What follows the four bytes `form` in the first colour property of `item` that begins
+	/// with them.
+	method& colour(item: u32, form: u32) -> Option<str> {
+		for at in 0..self.joins.len {
+			let join = &self.joins[at];
+			if join.item == item && join.index >= 1 {
+				let found = self.properties.try_index(join.index - 1);
+				if found is Some && (found as Some).kind == COLR {
+					let reader = Reader::over((found as Some).body);
+					if reader.u32() == form && !reader.short {
+						return Option::Some(reader.rest());
+					}
+				}
+			}
+		}
+		Option::None()
+	}
+
+	/// The items `from` refers to with references of kind `kind`, in their order.
+	method& targets(from: u32, kind: u32) -> Vec<u32> {
+		let found = Vec<u32>::new();
+		for at in 0..self.links.len {
+			let link = &self.links[at];
+			if link.from == from && link.kind == kind {
+				found.push(link.to);
+			}
+		}
+		found
+	}
+
+	/// The bytes of `item`, its extents one after the other.
+	method& data(item: u32) -> Result<String, Error> {
+		let bytes = String::new();
+		let found = false;
+		for at in 0..self.extents.len {
+			let extent = &self.extents[at];
+			if extent.item == item {
+				found = true;
+				if extent.offset == u64::MAX {
+					return Result::Err(Error::EXTERNAL);
+				}
+				let source = if extent.inside { self.idat } else { self.file };
+				if extent.offset > source.len.into_u64() {
+					return Result::Err(Error::PLACE);
+				}
+				let rest = source.try_after(extent.offset.into_usize_trunc()).ok_or(Error::PLACE)?;
+				let length = if extent.length == 0 { rest.len.into_u64() } else { extent.length };
+				if length > rest.len.into_u64()
+					|| length > (self.file.len - bytes.len()).into_u64()
+				{
+					return Result::Err(Error::PLACE);
+				}
+				bytes.push_str(rest.try_slice(0, length.into_usize_trunc()).ok_or(Error::PLACE)?);
+			}
+		}
+		if !found {
+			return Result::Err(Error::MISSING);
+		}
+		Result::Ok(bytes)
+	}
+}
