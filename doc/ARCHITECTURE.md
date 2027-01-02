@@ -505,6 +505,35 @@ with edge operands and `encodings.s` is the assembly they must be;
 every test, day and the compiler for aarch64, and runs them when
 `qemu-aarch64` is installed.
 
+### 32-bit ARM
+
+`machines/arm32/` is ARMv7-A in A32 with VFPv3 and NEON, and
+`--machine arm32 --platform arm32-linux` a static ELF32 executable for Linux.
+A register holds 4 bytes there, which the backend asks the machine
+(`Types::word` is the pointer size of a register machine): a value is whole
+in a register up to that size, a struct crosses a call a word at a time, and
+an argument on the stack takes cells of a word.
+
+- `u64` and `i64` are still `make_type(size: 8, alignment: 8)`, and each of
+  their operations is a `soft_op`: a function over the two `u32` halves
+  (`wide_unsigned.evg`, `wide_signed.evg`), built from four operations that
+  carry between words (`cmn`/`adc`, `cmp`/`sbc`, `umull`/`mla`, `cmp`/`sbcs`).
+  The program, the folder and the prover see the same `add` with the same
+  `fold:` and `ensures` as on a 64-bit machine; after the checks each use is a
+  call, which inlining usually dissolves into its halves in registers.
+  Division of 64 bits is a loop in `wide.evg`.
+- The base of ARMv7-A has no divide instruction, so a 32-bit `div` is a
+  shift-and-subtract loop written inline (`ops.evg` `long_division`).
+- `R10` is the platform's register, as `x28` is on aarch64, `IP` and `LR` the
+  machine's scratch. Floats live in `Q0` to `Q6`, a single and a double in the
+  low bits of a quad register, so only `Q0` to `Q7` hold them.
+- An `f64` does not fit a word, so it crosses a call through the frame.
+- The vectors are the software lanes of wasm32, shared from
+  `machines/parts/word_lanes/`.
+
+`tests/arm32/encodings.sh` holds every encoder to `llvm-mc`, and `verify.sh`
+runs every test under `qemu-arm` when it is installed.
+
 ### A shared object
 
 `--machine aarch64/shared --platform android/aarch64/shared/native_activity` gives
@@ -528,8 +557,8 @@ libraries) and then `x86_64-linux`, whose system calls and ELF it uses, and
 
 | File | What it says |
 |------|--------------|
-| `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded |
-| `machines/aarch64/shared/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways; a plain executable has no `machine::foreign` |
+| `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded. An `Object` whose `word` is 4 is ELF32 with `.rel.dyn`. Exported data are a zeroed segment past the code (`.bss`), and `DT_INIT` names the code that fills them |
+| `machines/aarch64/shared/foreign.evg`, `machines/x86_64/shared/foreign.evg`, `machines/arm32/shared/foreign.evg` | the C calling convention, both ways; a plain executable has no `machine::foreign`. arm32's is the soft-float one of `armeabi-v7a`: C takes and gives every float in core registers and on the stack |
 | `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
 | `platforms/*/shared/elf.evg`, `parts/linux/shared/host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports; the exports are the program's own `export`s |
 | `platforms/parts/linux/shared/platform.evg` | `start` is empty, `entry` a C entry, `header` the file with the exports |
@@ -550,8 +579,10 @@ fn ldexp(value: f64, exponent: i32) -> f64
 touches nothing else. `qsort` and `strlen` take addresses as numbers, so they
 are raw and only a `by {trustme}` function calls them.
 
-The string has one letter per parameter, `f` for a float and anything else
-for a word. `places` pins each to the register the convention gives it, and
+The string has one letter per parameter: `f` for an `f64`, `s` for an `f32`
+and anything else for a word. The two floats go the same way where C takes
+floats in float registers; `machines/arm32/shared`, whose C takes a single as
+one word and a double as two, tells them apart. `places` pins each to the register the convention gives it, and
 one past the last register (the ninth word or float on aarch64, the seventh
 word on x86_64) to a spare register that `foreign` stores on the stack before
 the call. `foreign` aligns the stack on x86_64, tells a variadic function how
@@ -625,6 +656,29 @@ did (`Roots` learns where `platforms/` is and walks each target's chain of
 directories, `parents` files included), and an operation whose bytes are fixed may take more than 6
 values, since only bytes that depend on the registers are remembered under
 a key that packs six of them (2 lines in `backend.evg`).
+
+**Giving C a datum.** `export_data("name", fill)` gives the object a data
+symbol `name`: room for the `T` of `fill: fn(&mut T)`, which the loader
+gives zeroed and `fill` is run on once, as the object's `DT_INIT`, before
+`dlopen` returns. So a table a host looks up by name and reads (its version,
+the addresses of texts, `c_pointer`s) is written by ordinary code, and no
+address is known while compiling. `fill` is a C entry like any other, given
+to the loader by a `by {trustme}` function since it takes a reference and
+since all zero bytes must be a `T`. The platform's `loader`
+(`parts/linux/shared/platform.evg`) writes the `DT_INIT` function with
+`machine::foreign::filling`; the backend puts it last in the code.
+
+`--machine arm32/shared --platform android/arm32/shared` gives an
+`armeabi-v7a` object (ELF32, `e_flags` 0x5000200 as Android's own). A host's
+own object is a platform in its own root whose `parents` names
+`android/arm32/shared`, `android/arm32` and `android` and whose `host.evg`
+says the object's name, the libraries it needs and the names it imports
+(`tests/arm32/shared/root/platforms/aeli/`). A C entry for a 4-byte machine
+takes no integer wider than a register. `tests/arm32/shared/check.sh`: C
+compiled as Thumb for the soft-float ABI loads the object under `qemu-arm`,
+reads the datum, and calls and is called with words, singles, doubles in
+register pairs and on the stack, on the allocator's and on Evergreen's own
+stack.
 
 What ran where. `tests/shared/check.sh`, in `verify.sh`: C compiled by the
 system `cc` loads the x86_64 object with `dlopen`, calls its export, is

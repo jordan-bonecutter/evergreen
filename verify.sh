@@ -192,6 +192,37 @@ arm_tests() {
 		cached "aarch64/$name" -- ./build/stage2 "$day/evg/main.evg" --machine aarch64 --platform android/aarch64 --check -o "build/aarch64/$name"
 	done
 }
+arm32() {
+	./build/stage2 "tests/$1.evg" --machine arm32 --platform arm32-linux --check -o "build/arm32/$1" &&
+		{ [ -z "$2" ] || "$2" "build/arm32/$1" | cmp - "tests/$1.out"; }
+}
+arm32_day() {
+	local day=$1 name answers input
+	name=$(basename "$day")
+	./build/stage2 "$day/evg/main.evg" --machine arm32 --platform arm32-linux --check -o "build/arm32/$name" || return 1
+	[ -n "$2" ] || return 0
+	for answers in "$day"/*.answers; do
+		input=${answers%.answers}.txt
+		[ -f "$input" ] || continue
+		"$2" "build/arm32/$name" "$input" | cmp - "$answers" || return 1
+	done
+}
+arm32_tests() {
+	local source name day
+	for source in tests/*.evg; do
+		name=$(basename "$source" .evg)
+		cached "arm32/$name" "file tests/$name.out" "tool qemu-arm" "tool qemu-arm-static" -- arm32 "$name" "$1"
+	done
+	for day in aoc/2025/day[0-9][0-9]; do
+		cached "arm32/$(basename "$day")" "glob $day/*.answers" "glob $day/*.txt" "tool qemu-arm" "tool qemu-arm-static" -- arm32_day "$day" "$1"
+	done
+	./build/stage2 compiler/main.evg --machine arm32 --platform arm32-linux --check -o build/arm32/evergreen
+	if [ -n "$1" ]; then
+		echo "arm32 tests and days pass, and the compiler compiles for arm32"
+	else
+		echo "arm32 tests, days and the compiler compile; not run: no qemu-arm"
+	fi
+}
 compiler() {
 	./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 --check -o build/aarch64/evergreen &&
 		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --bundle build/library.bundle --stamp $2 -o build/aarch64/stage2 &&
@@ -215,20 +246,23 @@ scripted() {
 encodings() {
 	if command -v llvm-mc > /dev/null && command -v llvm-objcopy > /dev/null; then
 		EVG=build/stage2 cached_script tests/aarch64/encodings.sh bash tests/aarch64/encodings.sh
+		EVG=build/stage2 cached_script tests/arm32/encodings.sh bash tests/arm32/encodings.sh
 	else
-		echo "aarch64 encodings skipped: no llvm-mc"
+		echo "aarch64 and arm32 encodings skipped: no llvm-mc"
 	fi
 }
 lacking=
 for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
 done
-mkdir -p build/aarch64
+mkdir -p build/aarch64 build/arm32
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
+arm32=$(command -v qemu-arm || command -v qemu-arm-static || true)
 lane fixed "$commit"
 shards 3 suite tests/run.sh
 needed=${groups[-1]} shards 2 suite tests/proofs.sh
 lane arm_tests "$arm"
+lane arm32_tests "$arm32"
 lane wasm_tests
 if [ -z "$lacking" ]; then
 	lane wide_tests
@@ -240,7 +274,7 @@ lane suite tests/library.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	lane example "$example"
 done
-for check in shared net mapping main root zone process fork twice ios windows returnof_std module_where trait_identity trait_home ml_dsa teaching symbols; do
+for check in shared arm32/shared net mapping main root zone process fork twice ios windows returnof_std module_where trait_identity trait_home ml_dsa teaching symbols; do
 	lane cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lane lsp

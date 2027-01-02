@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inputs: tests/arm32/** tool:llvm-mc tool:llvm-objcopy
+# inputs: tests/arm32/encodings.* tool:llvm-mc tool:llvm-objcopy
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 compiler=${EVG:-build/stage2}
