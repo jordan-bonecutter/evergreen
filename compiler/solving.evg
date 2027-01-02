@@ -10,7 +10,7 @@ use marked::Marked;
 use walked::Walked;
 use solved::Solved;
 use std::{collections::map::HashMap, mem::replace};
-use trait_homes::out_of_sight;
+use trait_homes::{out_of_sight, reveal_uses};
 use type_id::{TypeId, type_named};
 
 /// The types of one function's expressions, worked out from the tree alone, before any of its
@@ -873,6 +873,14 @@ impl Solving {
 			return if ty == typing.known.decimal { Self::unsolved() } else { Self::solved(ty) };
 		}
 		if found.kind == NAME {
+			if self.through != "" && Named::of(&found).name == "self" {
+				self.solved.refuse(
+					node,
+					typing.evaluator.at(node),
+					"a fact that reads through `self.{self.through}` reads nothing else of the struct".into(),
+				);
+				return Self::unsolved();
+			}
 			return self.named(Named::of(&found).name);
 		}
 		if found.kind == FIELD {
@@ -985,6 +993,38 @@ impl Solving {
 		Self::solved(typing.known.boolean)
 	}
 
+	/// The method `name` of a `ty`, found also through a trait a `use` of this file names, 0 for a
+	/// `ty` that has none: the call being read is refused, with why.
+	mut method& method_of(typing: &mut Typing, ty: usize, name: str, at: usize) -> usize {
+		let method = typing.find(ty, name, self.scope, at);
+		if method == 0 && reveal_uses(typing.evaluator, self.scope) {
+			method = typing.find(ty, name, self.scope, at);
+		}
+		if method == 0 {
+			let since = self.since(typing, typing.pointed_at(ty));
+			self.solved.refuse(
+				typing.evaluator.spot,
+				at,
+				typing.no_method(ty, name, since.as_str()),
+			);
+		}
+		method
+	}
+
+	/// Which local became a `ty` by an `as`, and where, said after a refusal that turns on it; empty
+	/// when none did.
+	method& since(typing: &Typing, ty: usize) -> String {
+		for i in 0..self.names.len {
+			let now = Self::raw(Self::type_of(self.held.try_index(i).or_panic().typed));
+			let declared = Self::raw(*self.declared.try_index(i).or_panic());
+			let changed = *self.changes.try_index(i).or_panic();
+			if now == ty && now != declared && changed != 0 {
+				return "; `{*self.names.try_index(i).or_panic()}` became one at {typing.evaluator.modules.sources.place(changed)}".into();
+			}
+		}
+		""
+	}
+
 	/// The marker `name` in scope, the last one passed of that name.
 	method& marked(name: str) -> Option<Marked> {
 		let i = self.marks.len;
@@ -1056,11 +1096,17 @@ impl Solving {
 				Option::None()
 			};
 			if mark is Some {
-				return self.recalled(
+				let read = self.recalled(
 					typing,
 					typing.evaluator.binding(call.arguments, 1).value,
 					(mark as Some).locals,
-				);
+				)?;
+				let said = typing.not_recalled(read.ty.into_usize());
+				if said is Some {
+					self.solved.refuse(typing.evaluator.spot, at, said as Some);
+					return Self::unsolved();
+				}
+				return Option::Some(read);
 			}
 			if name == "@" {
 				return Self::unsolved();
@@ -1550,6 +1596,7 @@ impl Solving {
 			};
 		}
 		let spot = replace(usize)(&mut typing.evaluator.spot, node);
+		self.solved.reread(node);
 		self.last = Option::None();
 		self.twin = Option::None();
 		self.depth += 1;
@@ -2146,7 +2193,7 @@ impl Solving {
 			}
 			let signature = Self::signed(typing, function);
 			let given = Vec<usize>::new();
-			if !self.spread(typing, call.arguments, signature, 0, &mut given)
+			if !self.spread(typing, call.arguments, signature, 0, &mut given, at)
 				|| signature.result == 0
 			{
 				return Self::unsolved();
@@ -2168,7 +2215,7 @@ impl Solving {
 		}
 		if typing.calls_field(ty, access.name, self.scope, at) {
 			let pointer = self.member(typing, receiver, access, at)?;
-			return self.pointed(typing, pointer.ty.into_usize(), call.arguments);
+			return self.pointed(typing, pointer.ty.into_usize(), call.arguments, at);
 		}
 		if access.name == "clone" && count == 0 {
 			let copied = self.copied(typing, receiver, at);
@@ -2176,7 +2223,7 @@ impl Solving {
 				return copied;
 			}
 		}
-		let method = function_named(typing.find(ty, access.name, self.scope, at))?;
+		let method = function_named(self.method_of(typing, ty, access.name, at))?;
 		if typing.evaluator.templated(method.into_usize()) is Some {
 			return self.inferred(typing, method, Option::Some(receiver), call, expected, at);
 		}
@@ -2197,7 +2244,7 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, method);
-		let first = Self::aimed(typing, receiver, method, Self::raw(expected));
+		let first = self.received(typing, receiver, method, Self::raw(expected), at);
 		if tying {
 			let texts = Vec<str>::new();
 			texts.push(self.spelled(typing, access.base));
@@ -2222,6 +2269,7 @@ impl Solving {
 		signature: Signature,
 		first: usize,
 		given: &mut Vec<usize>,
+		at: usize,
 	) -> bool {
 		let whole = self.expr(typing, typing.evaluator.binding(arguments, 0).value, Self::any());
 		self.argued = arguments;
@@ -2231,10 +2279,9 @@ impl Solving {
 		let ty = (whole as Some).ty.into_usize();
 		let info = *typing.evaluator.types.all.try_index(ty).or_panic();
 		let count = signature.parameters.count - first;
-		if count == 0 {
-			return ty == typing.evaluator.types.unit;
-		}
-		if !info.is_tuple() || info.count != count {
+		let said = typing.untorn(ty, count);
+		if said is Some {
+			self.solved.refuse(typing.evaluator.spot, at, said as Some);
 			return false;
 		}
 		for i in 0..count {
@@ -2265,7 +2312,7 @@ impl Solving {
 		let given = Vec<usize>::new();
 		given.push(Self::raw(first));
 		if count == 1 && wanted != 2 {
-			if !self.spread(typing, arguments, signature, 1, &mut given) {
+			if !self.spread(typing, arguments, signature, 1, &mut given, at) {
 				return Self::unsolved();
 			}
 		} else if wanted == 2 {
@@ -2321,7 +2368,7 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, run);
-		let first = Self::aimed(typing, receiver, run, Self::raw(expected));
+		let first = self.received(typing, receiver, run, Self::raw(expected), at);
 		if tying {
 			let texts = Vec<str>::new();
 			texts.push(self.spelled(typing, base));
@@ -2409,11 +2456,12 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, method);
-		let first = Self::aimed(
+		let first = self.received(
 			typing,
 			Typed::owned(type_named(place)?),
 			method,
 			Self::raw(expected),
+			at,
 		);
 		let given = self.gathered(typing, method, signature, arguments, first, at);
 		if !out_of_sight(typing.evaluator, self.scope, id) && self.drafted is Some {
@@ -2512,15 +2560,19 @@ impl Solving {
 	}
 
 	/// The type the receiver `receiver` is passed as to `method` where the call is `wanted` as a type, 0 for any: none when it is not what the method takes.
-	fn aimed(
+	mut method& received(
 		typing: &mut Typing,
 		receiver: Typed,
 		method: FunctionId,
 		wanted: usize,
+		at: usize,
 	) -> Option<TypeId> {
 		let signature = Self::signed(typing, method);
 		let want = typing.evaluator.parameter(signature, 0);
 		let this = typing.taken_as(receiver, want);
+		if this.barred {
+			self.solved.refuse(typing.evaluator.spot, at, typing.unborrowable(this.typed));
+		}
 		if !this.found {
 			return Option::None();
 		}
@@ -2543,7 +2595,7 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, method);
-		let first = Self::aimed(typing, receiver, method, 0)?;
+		let first = self.received(typing, receiver, method, 0, at)?;
 		if signature.parameters.count != 1 || signature.result == 0 {
 			return Self::unsolved();
 		}
@@ -2792,7 +2844,7 @@ impl Solving {
 		if typing.item(ty) is Some {
 			return Self::unsolved();
 		}
-		let method = function_named(typing.find(ty, "index", self.scope, at))?;
+		let method = function_named(self.method_of(typing, ty, "index", at))?;
 		let id = method.into_usize();
 		if typing.is_ideal(id) || (typing.depends(id) && self.adrift) {
 			return Self::unsolved();
@@ -2804,7 +2856,7 @@ impl Solving {
 			texts.push(if typing.names(id, 1) { self.spelled(typing, index) } else { "" });
 			signature = typing.tied_to(id, signature, &texts, at);
 		}
-		let first = Self::aimed(typing, base, method, 0)?;
+		let first = self.received(typing, base, method, 0, at)?;
 		if signature.parameters.count != 2 || signature.result == 0 {
 			return Self::unsolved();
 		}
@@ -3043,7 +3095,12 @@ impl Solving {
 			&& inner.volatile
 			&& typing.sole(inner.ty.into_usize()) == typing.pointee(self.claiming)
 			&& typing.evaluator.types.all.try_index(self.claiming).or_panic().mutable;
-		if borrow.constant || typing.borrow_refused(borrow, inner, claimed).len() != 0 {
+		if borrow.constant {
+			return Self::unsolved();
+		}
+		let said = typing.borrow_refused(borrow, inner, claimed);
+		if said.len() != 0 {
+			self.solved.refuse(typing.evaluator.spot, at, said);
 			return Self::unsolved();
 		}
 		let ty = typing.evaluator.types.lent(
@@ -3161,11 +3218,16 @@ impl Solving {
 	) -> Option<Typed> {
 		let id = function.into_usize();
 		let tying = typing.evaluator.ideals != 0 && typing.depends(id);
-		if typing.is_prop(id)
-			|| typing.is_ideal(id)
-			|| (tying && self.adrift)
-			|| typing.evaluator.signature(id).parameters.count != typing.evaluator.tree.count(list)
-		{
+		if typing.is_prop(id) || typing.is_ideal(id) {
+			return Self::unsolved();
+		}
+		let wanted = typing.evaluator.signature(id).parameters.count;
+		let count = typing.evaluator.tree.count(list);
+		if wanted != count {
+			self.solved.refuse(typing.evaluator.spot, at, typing.miscounted(id, wanted, count, at));
+			return Self::unsolved();
+		}
+		if tying && self.adrift {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, function);
@@ -3203,11 +3265,23 @@ impl Solving {
 	/// type gives. A local that cannot be called leaves the name to the function of that name.
 	/// A call through the function pointer type `pointer` with `arguments`: each is read as the
 	/// parameter it is for, and the call gives what the pointer's type says.
-	mut method& pointed(typing: &mut Typing, pointer: usize, arguments: usize) -> Option<Typed> {
+	mut method& pointed(
+		typing: &mut Typing,
+		pointer: usize,
+		arguments: usize,
+		at: usize,
+	) -> Option<Typed> {
 		let count = typing.evaluator.tree.count(arguments);
-		if count + 1 != typing.evaluator.types.all.try_index(pointer).or_panic().count
-			|| (self.adrift && typing.evaluator.tied(pointer))
-		{
+		let wanted = typing.evaluator.types.all.try_index(pointer).or_panic().count;
+		if count + 1 != wanted {
+			self.solved.refuse(
+				typing.evaluator.spot,
+				at,
+				"a `{typing.show(pointer)}` takes {wanted - 1} arguments, found {count}".into(),
+			);
+			return Self::unsolved();
+		}
+		if self.adrift && typing.evaluator.tied(pointer) {
 			return Self::unsolved();
 		}
 		for i in 0..count {
@@ -3248,7 +3322,7 @@ impl Solving {
 		let holder = self.expr(typing, call.callee, Self::any())?;
 		let pointer = holder.ty.into_usize();
 		if typing.evaluator.types.all.try_index(pointer).or_panic().is_routine() {
-			return self.pointed(typing, pointer, call.arguments);
+			return self.pointed(typing, pointer, call.arguments, at);
 		}
 		let item = typing.item(pointer);
 		if item is None && typing.find(pointer, "call", self.scope, at) == 0 {
@@ -3264,7 +3338,7 @@ impl Solving {
 				return Self::unsolved();
 			}
 			let signature = Self::signed(typing, method);
-			let first = Self::aimed(typing, holder, method, Self::raw(expected));
+			let first = self.received(typing, holder, method, Self::raw(expected), at);
 			let given = self.gathered(typing, method, signature, call.arguments, first, at);
 			if !out_of_sight(typing.evaluator, self.scope, sent) {
 				self.last = self.drafted;
@@ -3331,6 +3405,10 @@ impl Solving {
 			let ty = Self::raw(Self::type_of(whole));
 			let info = *typing.evaluator.types.all.try_index(ty).or_panic();
 			all = whole is Some && info.is_tuple() && info.count == wanted;
+			let said = if whole is Some { typing.untorn(ty, wanted) } else { Option::None() };
+			if said is Some {
+				self.solved.refuse(typing.evaluator.spot, at, said as Some);
+			}
 			if all {
 				typing.evaluator.unify_parts(
 					inner.parameters,
@@ -3432,7 +3510,7 @@ impl Solving {
 		let passed = Vec<usize>::new();
 		if receiver is Some {
 			passed.push(
-				Self::aimed(typing, receiver as Some, made, Self::raw(expected))?.into_usize()
+				self.received(typing, receiver as Some, made, Self::raw(expected), at)?.into_usize()
 			);
 		}
 		self.solved.calls.insert(
@@ -3579,6 +3657,14 @@ impl Solving {
 		at: usize,
 	) -> Option<Calling> {
 		let found = typing.operator_found(operator, left, right, at);
+		if found.method == 0 {
+			let first = if found.swapped { right } else { left };
+			self.solved.refuse(
+				typing.evaluator.spot,
+				at,
+				typing.no_operator(first, found.operator),
+			);
+		}
 		let method = function_named(found.method)?;
 		if typing.depends(method.into_usize()) {
 			return Option::None();
@@ -3691,7 +3777,7 @@ impl Solving {
 			return;
 		}
 		let signature = Self::signed(typing, teller as Some);
-		let first = Self::aimed(typing, subject, teller as Some, 0);
+		let first = self.received(typing, subject, teller as Some, 0, at);
 		let given = typing.evaluator.refined(signature.result);
 		let same = self.operator(
 			typing,
@@ -3879,7 +3965,7 @@ impl Solving {
 					return self.granted(typing, method, signature);
 				}
 				let passed = Vec<usize>::new();
-				passed.push(Self::aimed(typing, value as Some, method, 0)?.into_usize());
+				passed.push(self.received(typing, value as Some, method, 0, at)?.into_usize());
 				if !tied {
 					self.last = Option::Some(Calling {
 						function: id,
@@ -4248,6 +4334,11 @@ impl Solving {
 	) -> Option<Typed> {
 		let aimed = replace(bool)(&mut self.aimed, false);
 		let found = typing.field_found(base.ty.into_usize(), access.name, at);
+		let said = typing.no_field(base, found, access.name);
+		if said is Some {
+			self.solved.refuse(typing.evaluator.spot, at, said as Some);
+			return Self::unsolved();
+		}
 		if found.of == 0 || found.index is None {
 			return Self::unsolved();
 		}

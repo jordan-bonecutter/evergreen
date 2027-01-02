@@ -1906,22 +1906,22 @@ impl Typing {
 					!= self.evaluator.types.all.try_index(current.ty.into_usize()).or_panic().root)
 		{
 			if target == 0 && current.ty.into_usize() == want {
-				return Received { found: true, derefs: derefs, typed: current };
+				return Received { found: true, barred: false, derefs: derefs, typed: current };
 			}
 			if self.pointee(current.ty.into_usize()) == 0
 				|| self.evaluator.unsealed(current.ty.into_usize()) != 0
 			{
-				return Received { found: false, derefs: derefs, typed: current };
+				return Received { found: false, barred: false, derefs: derefs, typed: current };
 			}
 			current = self.seen_as(self.behind(current), wanted);
 			derefs += 1;
 		}
 		if self.evaluator.types.all.try_index(want).or_panic().mutable && !current.mutable {
-			return Received { found: false, derefs: derefs, typed: current };
+			return Received { found: false, barred: true, derefs: derefs, typed: current };
 		}
 		let lent = Typed::owned(type_named(self.lending_type(current, want)).or_panic());
 		lent.lent = self.evaluator.types.all.try_index(want).or_panic().mutable;
-		Received { found: true, derefs: derefs, typed: lent }
+		Received { found: true, barred: false, derefs: derefs, typed: lent }
 	}
 
 	/// `value` read as the `wanted` its type seals, when it seals one.
@@ -2619,6 +2619,120 @@ impl Typing {
 			}
 		}
 		false
+	}
+
+	/// The names of `function`'s parameters as an arity refusal lists them, as in ``, `got` and
+	/// `wanted``; nothing when one is unnamed.
+	method& parameter_names(function: usize) -> String {
+		let parameters = self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic().parameters;
+		let count = self.evaluator.tree.count(parameters);
+		let text = String::new();
+		for i in 0..count {
+			let name = self.evaluator.binding(parameters, i).name;
+			if name.len == 0 {
+				return String::new();
+			}
+			text.push_str(if i == 0 { ", " } else if i + 1 == count { " and " } else { ", " });
+			text.push_str(String::from("`{name}`").as_str());
+		}
+		text
+	}
+
+	/// What to say of a call of `function`, which takes `wanted` arguments, with `count` of them.
+	method& miscounted(function: usize, wanted: usize, count: usize, at: usize) -> String {
+		"`{self.spoken(function, at)}` takes {wanted} arguments{self.parameter_names(function)}, found {count}".into()
+	}
+
+	/// What to say of one argument, a `whole`, given where `rest` are taken: nothing when it is a
+	/// tuple of that many, which is given item by item, or `()` where none is taken.
+	method& untorn(whole: usize, rest: usize) -> Option<String> {
+		let info = *self.evaluator.types.all.try_index(whole).or_panic();
+		if (rest == 0 && whole == self.evaluator.types.unit)
+			|| (info.is_tuple() && info.count == rest)
+		{
+			return Option::None();
+		}
+		Option::Some("this takes {rest} arguments, found a `{self.show(whole)}`".into())
+	}
+
+	/// What to say of the operator `operator` asked of a `ty`, which has no member for it.
+	mut method& no_operator(ty: usize, operator: usize) -> String {
+		"`{self.show(ty)}` has no `{member_name(operator)}`{self.evaluator.elsewhere(ty, member_name(operator))}".into()
+	}
+
+	/// What to say of a `ty` read at a marker, nothing when one can be: a reference read there would
+	/// still point at what is there now, a run aside, whose length is kept.
+	mut method& not_recalled(ty: usize) -> Option<String> {
+		if self.kind(ty) == TypeInfo::REF && self.is_run(ty) {
+			return Option::None();
+		}
+		if self.pointee(ty) != 0 {
+			return Option::Some(
+				"a `{self.show(ty)}` read at a marker would still point at what is there now; read what it points to at the marker".into()
+			);
+		}
+		if self.kind(ty) == TypeInfo::STRUCT {
+			let fields = self.evaluator.fields(ty, 0);
+			for i in 0..fields.count {
+				let said = self.not_recalled(self.evaluator.types.field(fields, i).ty);
+				if said is Some {
+					return said;
+				}
+			}
+			return Option::None();
+		}
+		if self.points(ty) {
+			return Option::Some(
+				"a `{self.show(ty)}` read at a marker may hold a reference, which would point at what is there now; read the part you need at the marker".into()
+			);
+		}
+		Option::None()
+	}
+
+	/// What to say of a read of the field `name` of a `base`, where `found` is what looking for it
+	/// gave: nothing when the field is there to read.
+	method& no_field(base: Typed, found: FieldFound, name: str) -> Option<String> {
+		let current = base;
+		for i in 0..found.derefs {
+			current = self.behind(current);
+		}
+		if found.of == 0 {
+			if self.pointee(current.ty.into_usize()) == 0 {
+				return Option::Some(
+					"`{self.show(base.ty.into_usize())}` has no field `{name}`".into()
+				);
+			}
+			current = self.behind(current);
+		}
+		if self.evaluator.unsealed(current.ty.into_usize()) != 0 {
+			return Option::Some(
+				"`{self.show(current.ty.into_usize())}` shows only what its traits declare; it has no field `{name}`".into()
+			);
+		}
+		if found.index is None {
+			return Option::Some(
+				"`{self.show(current.ty.into_usize())}` has no field `{name}`".into()
+			);
+		}
+		Option::None()
+	}
+
+	/// What `ty` points at through every reference it is, itself when it is none.
+	method& pointed_at(ty: usize) -> usize {
+		let inner = ty;
+		while self.pointee(inner) != 0 {
+			inner = self.pointee(inner);
+		}
+		inner
+	}
+
+	/// What to say of a call of the method `name` on a `ty`, which has none: where one of that name
+	/// is instead, and `since`, which local became a `ty` and where, empty for none.
+	mut method& no_method(ty: usize, name: str, since: str) -> String {
+		let inner = self.pointed_at(ty);
+		"`{self.show(ty)}` has no method `{name}`{self.evaluator.elsewhere(inner, name)}{since}".into()
 	}
 
 	/// Whether a proposition that calls `function` also reads its body: the body is one expression, a

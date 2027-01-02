@@ -3126,26 +3126,24 @@ impl Lowering {
 	}
 
 	mut method& freeze(value: Operand, at: usize) {
+		let said = self.typing.not_recalled(value.ty);
+		if said is Some {
+			self.fail(at, said as Some);
+		}
+		self.keep_lengths(value, at);
+	}
+
+	mut method& keep_lengths(value: Operand, at: usize) {
 		if self.typing.kind(value.ty) == TypeInfo::REF && self.typing.is_run(value.ty) {
 			let inst = Inst::about(Inst::LENGTH, value, Inst::FROZEN);
 			inst.to = value.place;
 			self.draft.emit(inst, value.ty, at);
-		} else if self.typing.pointee(value.ty) != 0 {
-			self.fail(
-				at,
-				"a `{self.typing.show(value.ty)}` read at a marker would still point at what is there now; read what it points to at the marker".into(),
-			);
 		} else if self.typing.kind(value.ty) == TypeInfo::STRUCT {
 			let fields = self.typing.evaluator.fields(value.ty, 0);
 			for i in 0..fields.count {
 				let field = self.typing.evaluator.types.field(fields, i);
-				self.freeze(value.part(field.ty, field.offset), at);
+				self.keep_lengths(value.part(field.ty, field.offset), at);
 			}
-		} else if self.typing.points(value.ty) {
-			self.fail(
-				at,
-				"a `{self.typing.show(value.ty)}` read at a marker may hold a reference, which would point at what is there now; read the part you need at the marker".into(),
-			);
 		}
 	}
 
@@ -5531,31 +5529,9 @@ impl Lowering {
 			self.signed(function, at)
 		};
 		if signature.parameters.count != count {
-			self.fail(
-				at,
-				"`{self.typing.spoken(function, at)}` takes {signature.parameters.count} arguments{self.parameter_names(function)}, found {count}".into(),
-			);
+			self.fail(at, self.typing.miscounted(function, signature.parameters.count, count, at));
 		}
 		signature
-	}
-
-	/// The names of `function`'s parameters as an arity refusal lists them, as in ``, `got` and
-	/// `wanted``; nothing when one is unnamed.
-	method& parameter_names(function: usize) -> String {
-		let parameters = self.typing.evaluator.tree.declarations
-			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
-			.or_panic().parameters;
-		let count = self.typing.evaluator.tree.count(parameters);
-		let text = String::new();
-		for i in 0..count {
-			let name = self.typing.evaluator.binding(parameters, i).name;
-			if name.len == 0 {
-				return String::new();
-			}
-			text.push_str(if i == 0 { ", " } else if i + 1 == count { " and " } else { ", " });
-			text.push_str(String::from("`{name}`").as_str());
-		}
-		text
 	}
 
 	mut method& call(function: usize, count: usize, at: usize) -> Operand {
@@ -5807,14 +5783,8 @@ impl Lowering {
 			);
 		}
 		if method == 0 {
-			let inner = ty;
-			while self.typing.pointee(inner) != 0 {
-				inner = self.typing.pointee(inner);
-			}
-			self.fail(
-				at,
-				"`{self.typing.show(ty)}` has no method `{name}`{self.typing.evaluator.elsewhere(inner, name)}{self.since(inner)}".into(),
-			);
+			let since = self.since(self.typing.pointed_at(ty));
+			self.fail(at, self.typing.no_method(ty, name, since.as_str()));
 		}
 		method
 	}
@@ -6054,6 +6024,23 @@ impl Lowering {
 			return Option::None();
 		}
 		self.typing.unfolded.solved.try_index(self.reading - 1).or_panic().answer(node, part)
+	}
+
+	/// Reports what the solver said of the expression at `node` of the body being lowered, when it
+	/// refused it: the program is wrong there, and the solver is the one that knows why.
+	method& complain(node: usize) {
+		let solved = if self.unfolding.len == 0 {
+			&self.solving.solved
+		} else if self.reading == 0 {
+			return;
+		} else {
+			self.typing.unfolded.solved.try_index(self.reading - 1).or_panic()
+		};
+		let held = solved.within(&self.typing.evaluator.tree, node);
+		if held is Some {
+			let said = solved.complaints.try_index(held as Some).or_panic();
+			self.fail(said.at, "{said.message}".into());
+		}
 	}
 
 	/// How many calls the solver answered for the node `node` of the body being lowered.
@@ -6570,15 +6557,9 @@ impl Lowering {
 	}
 
 	method& torn(whole: usize, rest: usize, at: usize) -> usize {
-		let info = *self.typing.evaluator.types.all.try_index(whole).or_panic();
-		if rest == 0 && whole == self.draft.nothing.ty {
-			return 0;
-		}
-		if !info.is_tuple() || info.count != rest {
-			self.fail(
-				at,
-				"this takes {rest} arguments, found a `{self.typing.show(whole)}`".into(),
-			);
+		let said = self.typing.untorn(whole, rest);
+		if said is Some {
+			self.fail(at, said as Some);
 		}
 		rest
 	}
@@ -7094,10 +7075,7 @@ impl Lowering {
 		let first = if found.swapped { right } else { left };
 		let other = if found.swapped { left } else { right };
 		if found.method == 0 {
-			self.fail(
-				at,
-				"`{self.typing.show(first.ty)}` has no `{member_name(found.operator)}`{self.typing.evaluator.elsewhere(first.ty, member_name(found.operator))}".into(),
-			);
+			self.fail(at, self.typing.no_operator(first.ty, found.operator));
 		}
 		let signature = self.aim(found.method, first, 2, 0, at);
 		let second = self.receive(other, self.typing.evaluator.parameter(signature, 1), at)
@@ -9128,6 +9106,7 @@ impl Lowering {
 		let noted = self.watch.called.len;
 		let ending = node == self.draft.last;
 		let spot = replace(usize)(&mut self.typing.evaluator.spot, node);
+		self.complain(node);
 		let value = self.lower(node, expected);
 		self.typing.evaluator.spot = spot;
 		self.typing.evaluator.placed = placed;

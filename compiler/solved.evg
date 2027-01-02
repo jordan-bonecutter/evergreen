@@ -1,4 +1,7 @@
-use {called::Called, calling::Calling, span::Span, std::collections::map::HashMap, typed::Typed};
+use {
+	called::Called, calling::Calling, complaint::Complaint, span::Span, tree::Tree,
+	std::collections::map::HashMap, typed::Typed,
+};
 
 /// What the solver found in one body, which is all the lowering reads of it: `found` is the type of each expression by its node; `answers` is the calls each node makes, a run of `callings`; `lent` is what the receiver and arguments of those calls are passed as; `texts` is the function that makes each type from text written in the program; `calls` and `passed` are the older record of a generic call.
 type Solved = struct {
@@ -9,6 +12,8 @@ type Solved = struct {
 	texts: HashMap<usize, usize>;
 	calls: HashMap<usize, Called>;
 	passed: Vec<usize>;
+	complaints: Vec<Complaint>;
+	refused: HashMap<usize, Option<usize>>;
 };
 
 impl Solved {
@@ -21,6 +26,8 @@ impl Solved {
 			texts: HashMap<usize, usize>::new(),
 			calls: HashMap<usize, Called>::new(),
 			passed: Vec<usize>::new(),
+			complaints: Vec<Complaint>::new(),
+			refused: HashMap<usize, Option<usize>>::new(),
 		}
 	}
 
@@ -36,6 +43,51 @@ impl Solved {
 		};
 		self.callings.push(calling);
 		self.answers.insert(node, span);
+	}
+
+	/// Records that the expression at `node` is refused, with what to say of it at `at`. The last
+	/// said of a node is the one kept.
+	mut method& refuse(node: usize, at: usize, message: String) {
+		self.refused.insert(node, Option::Some(self.complaints.len));
+		self.complaints.push(Complaint { at: at, message: message });
+	}
+
+	/// Where among `complaints` the one about the expression at `node` is, none when the solver
+	/// answered it or had nothing to say of it.
+	method& complaint(node: usize) -> Option<usize> {
+		if self.found.get(&node) is Some {
+			return Option::None();
+		}
+		*self.refused.get(&node)?
+	}
+
+	/// Forgets what was said of the expression at `node`, which is about to be read again: what is
+	/// said of it is what its last reading says.
+	mut method& reread(node: usize) {
+		if self.refused.get(&node) is Some {
+			self.refused.insert(node, Option::None());
+		}
+	}
+
+	/// The complaint to report where the expression at `node` is reached: its own, or, when the
+	/// solver left it unanswered and said nothing of it, the first it made of what the expression
+	/// is written from, which is why it has no answer. None when there is nothing to report.
+	method& within(tree: &Tree, node: usize) -> Option<usize> {
+		if self.found.get(&node) is Some {
+			return Option::None();
+		}
+		let first = Option<usize>::None();
+		let pending = Vec<usize>::new();
+		pending.push(node);
+		while pending.len != 0 {
+			let at = pending.try_pop().or_panic();
+			let held = self.complaint(at);
+			if held is Some && (first is None || (held as Some) < (first as Some)) {
+				first = held;
+			}
+			tree.parts(at, &mut pending);
+		}
+		first
 	}
 
 	/// How many calls the node `node` makes.
