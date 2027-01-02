@@ -6,12 +6,12 @@ use std::{
 		asked::Asked, compressed::compressed, response::Response, service::Service,
 		serving::Serving, threaded::workers::serve_async,
 	},
-	json::serde::{decode, encode},
+	json::serde::{encode, read},
 	net::socket_addr_v4::SocketAddrV4,
 	thread::available::available_threads,
 	time::{duration::Milliseconds, instant::Instant},
 };
-use {item::Item, listing::listing};
+use {item::Item, listing::Listing};
 
 /// The HttpArena entry: the routes of the plain HTTP/1.1 profiles, over the dataset each worker
 /// holds its own copy of.
@@ -55,7 +55,7 @@ fn listed(items: &Vec<Item>, request: &Asked, count: str) -> Response {
 	}
 	let response = Response::new(200);
 	response.headers.add("Content-Type", "application/json");
-	response.body = encode(&listing(items, count as Some, multiplier as Some).serialize());
+	response.body = encode(&Listing::of(items, count as Some, multiplier as Some));
 	compressed(request, response)
 }
 
@@ -83,8 +83,7 @@ impl Service for Arena {
 /// The items of the dataset at `path`.
 fn dataset(path: str) -> Result<Vec<Item>, String> {
 	let text = read_file(path).context("cannot read {path}")?;
-	let data = decode(text.as_str()).context("{path} is not JSON")?;
-	Vec<Item>::deserialize(&data).context("{path} is not a list of items")
+	read<Vec<Item>>(text.as_str()).context("{path} is not a list of items")
 }
 
 /// `http_arena [address [workers [dataset]]]`: serves `address`, 0.0.0.0:8080 unless said, on

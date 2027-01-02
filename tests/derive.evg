@@ -1,4 +1,4 @@
-use std::{json::serde::{decode, encode}, serde::data::Data};
+use std::{json::serde::{decode, encode, read}, serde::{data::Data, entry::Entry}};
 
 type Range = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
 	low: u8;
@@ -52,6 +52,15 @@ fn decoded(text: str) {
 		return;
 	}
 	print("decoded {encode(&(drawing as Ok).serialize())}\n");
+}
+
+fn streamed(text: str) {
+	let drawing = read<Drawing>(text);
+	if drawing is Err {
+		print("stream refused: {drawing as Err}\n");
+		return;
+	}
+	print("stream read {encode(&(drawing as Ok))}\n");
 }
 
 fn main() {
@@ -127,4 +136,40 @@ fn main() {
 		"ideal: {measured == measured.clone()} {measured.hash() == Measured { raw: 3, exact: 5 }.hash()} {encode(&measured.serialize())}\n"
 	);
 	print("data: {encode(&Data::Bytes(Vec<u8>::new().with(1).with(255)))}\n");
+	let entries = Vec<Entry>::new();
+	entries.push(Entry { key: Data::Text("k"), value: Data::Unit() });
+	entries.push(Entry { key: Data::Unsigned(2), value: Data::Float(0.5) });
+	print("map: {encode(&Data::Map(entries))}\n");
+	print(
+		"streamed whole: {encode(&drawing) == text} {read<Drawing>(text.as_str()).or_panic() == drawing}\n"
+	);
+	streamed(
+		" \{ \"offset\" : -1 , \"extra\" : [1, \{\"deep\": [null, \"\\\"]\"]}, 2.5e3] , \"scale\" : 1e2 ,\n\"second\":\{\"Empty\":null} , \"first\":\{\"Span\":\{\"label\":\"q\\n\",\"high\":9,\"low\":8,\"more\":true}}, \"ti\\u0074le\" : \"t\" } "
+	);
+	streamed(
+		"\{\"title\":\"t\",\"first\":\{\"Span\":\{\"low\":7,\"high\":3,\"label\":\"x\"}},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	streamed(
+		"\{\"title\":\"t\",\"first\":\{\"Hexagon\":6},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	streamed(
+		"\{\"title\":\"t\",\"first\":\{\"Circle\":-6},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	streamed(
+		"\{\"title\":\"t\",\"first\":\{\"Flag\":true},\"second\":\{\"Empty\":null},\"scale\":2}"
+	);
+	streamed("\{\"title\":7}");
+	streamed("\{\"title\":}");
+	streamed("\{\"title\":\"t\",\"first\":\{\"Flag\":true,\"Circle\":1}}");
+	streamed("[1, 2]");
+	streamed("");
+	streamed(
+		"\{\"title\":\"t\",\"first\":\{\"Flag\":false},\"second\":\{\"Empty\":null},\"scale\":2,\"offset\":1} x"
+	);
+	print(
+		"items: {encode(&read<Vec<Pair<i8>>>("[\{\"left\":-1,\"right\":2},\{\"right\":4,\"left\":3}]").or_panic())}\n"
+	);
+	print(
+		"numbers: {read<u8>("256") is Err} {read<u8>("1.0") is Err} {read<f32>("-2.5").or_panic()} {read<i64>("-9223372036854775808").or_panic()}\n"
+	);
 }

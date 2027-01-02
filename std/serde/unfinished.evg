@@ -1,0 +1,67 @@
+use std::serde::{data::Data, entry::Entry, field::Field};
+
+/// A value a `DataBuilder` has begun and not ended: what it holds so far. A struct also holds
+/// the name of the field that comes next, an entry the key and value it has been given, a
+/// variant its name and payload.
+type Unfinished = pattern {
+	Sequence(Vec<Data>),
+	Map(Vec<Entry>),
+	Entry(Vec<Data>),
+	Struct((Vec<Field>, String)),
+	Variant((String, Data)),
+};
+
+impl Unfinished {
+	/// This with `value` added: the next item, the next entry (a `value` that is a pair), the
+	/// value of the field named last, or the payload.
+	method holding(value: Data) -> Self {
+		match self {
+			Sequence(items) => {
+				items.push(value);
+				Self::Sequence(items)
+			}
+			Map(entries) => {
+				match value {
+					Sequence(pair) => {
+						if pair.len == 2 {
+							let held = pair.pop();
+							entries.push(Entry { key: pair.pop(), value: held });
+						}
+					}
+					_ => {}
+				}
+				Self::Map(entries)
+			}
+			Entry(pair) => {
+				pair.push(value);
+				Self::Entry(pair)
+			}
+			Struct(held) => {
+				let (fields, name) = held;
+				fields.push(Field { name: name, value: value });
+				Self::Struct((fields, String::new()))
+			}
+			Variant(held) => Self::Variant((held.0, value)),
+		}
+	}
+
+	/// This with `name` as the field whose value comes next; anything but a struct is itself.
+	method named(name: str) -> Self {
+		if self is Struct {
+			let held = self as Struct;
+			return Self::Struct((held.0, "{name}".into()));
+		}
+		self
+	}
+
+	/// The data this is once ended.
+	method finished() -> Data {
+		match self {
+			Sequence(items) => Data::Sequence(items),
+			Map(entries) => Data::Map(entries),
+			Entry(pair) => Data::Sequence(pair),
+			Struct(held) => Data::Struct(held.0),
+			Variant(held) => Data::tagged(held.0.as_str(), held.1),
+		}
+	}
+}

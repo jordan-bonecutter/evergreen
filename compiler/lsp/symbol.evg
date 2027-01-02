@@ -1,5 +1,5 @@
-use lsp::{location::Location, message::number};
-use std::serde::{data::Data, serialize::Serialize};
+use lsp::location::Location;
+use std::serde::{serialize::Serialize, serializer::Serializer};
 
 /// A named declaration as the outline and the workspace search list it: `kind` is the LSP
 /// `SymbolKind`, `container` the type it belongs to or empty.
@@ -14,11 +14,16 @@ impl Serialize for Symbol {
 	/// The LSP `SymbolInformation`.
 	/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
 	/// as they are (`containerName`).
-	method& serialize() -> Data {
-		Data::record()
-			.field("name", Data::Text("{self.name}".into()))
-			.field("kind", number(self.kind))
-			.field("location", self.location.serialize())
-			.field("containerName", Data::Text("{self.container}".into()))
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.begin_struct();
+		to.field("name");
+		to.text(self.name);
+		to.field("kind");
+		to.unsigned(self.kind.into_u64());
+		to.field("location");
+		self.location.serialize_into(to);
+		to.field("containerName");
+		to.text(self.container);
+		to.end_struct();
 	}
 }

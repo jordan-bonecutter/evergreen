@@ -1,40 +1,54 @@
-use item::{Item, Rating};
+use item::Item;
+use std::serde::{serialize::Serialize, serializer::Serializer};
 
-/// An item with what `quantity` of it cost at `price`, times the multiplier asked for.
-type Priced = derive(Serialize) struct {
-	id: u64;
-	name: String;
-	category: String;
-	price: u64;
-	quantity: u64;
-	active: bool;
-	tags: Vec<String>;
-	rating: Rating;
-	total: u64;
-};
-
-/// What `/json/{count}` answers with.
-type Listing = derive(Serialize) struct {
-	items: Vec<Priced>;
+/// What `/json/{count}` answers with: the first `count` of `items`, each with what its
+/// quantity costs at its price times `multiplier`. Nothing is copied to make it: it is walked
+/// straight into the response.
+type Listing = struct {
+	items: &const Vec<Item>;
 	count: usize;
+	multiplier: u64;
+} where {
+	fact within = self.count <= self.items.len;
 };
 
-/// The first `count` of `items`, each priced with `multiplier`.
-fn listing(items: &Vec<Item>, count: usize, multiplier: u64) -> Listing {
-	let priced = Vec<Priced>::new();
-	for at in 0..count.min(items.len) {
-		let item = items[at].clone();
-		priced.push(Priced {
-			id: item.id,
-			name: item.name,
-			category: item.category,
-			price: item.price,
-			quantity: item.quantity,
-			active: item.active,
-			tags: item.tags,
-			rating: item.rating,
-			total: item.price * item.quantity * multiplier,
-		});
+impl Listing {
+	fn of(items: &const Vec<Item>, count: usize, multiplier: u64) -> Self {
+		Self { items: items, count: count.min(items.len), multiplier: multiplier }
 	}
-	Listing { count: priced.len, items: priced }
+}
+
+impl Serialize for Listing {
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.begin_struct();
+		to.field("items");
+		to.begin_sequence();
+		for at in 0..self.count {
+			let item = &self.items[at];
+			to.begin_struct();
+			to.field("id");
+			to.unsigned(item.id);
+			to.field("name");
+			to.text(item.name.as_str());
+			to.field("category");
+			to.text(item.category.as_str());
+			to.field("price");
+			to.unsigned(item.price);
+			to.field("quantity");
+			to.unsigned(item.quantity);
+			to.field("active");
+			to.bool(item.active);
+			to.field("tags");
+			item.tags.serialize_into(to);
+			to.field("rating");
+			item.rating.serialize_into(to);
+			to.field("total");
+			to.unsigned(item.price * item.quantity * self.multiplier);
+			to.end_struct();
+		}
+		to.end_sequence();
+		to.field("count");
+		to.unsigned(self.count.into_u64());
+		to.end_struct();
+	}
 }

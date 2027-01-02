@@ -1,0 +1,165 @@
+use std::{
+	result::Result,
+	serde::{data::Data, data_error::DataError, deserializer::Deserializer, level::Level},
+};
+
+/// The deserializer that reads a `Data` tree: `Deserialize::deserialize` is a read from one.
+type DataReader = struct {
+	next: Option<&const Data>;
+	inside: Vec<Level>;
+	named: str;
+};
+
+const WHOLE: str = "a whole number that fits its type";
+
+fn wrong<T>(kind: str) -> Result<T, DataError> ensures result is Err {
+	Result::Err(DataError::Wrong(("", kind)))
+}
+
+impl DataReader {
+	fn over(data: &const Data) -> Self {
+		Self { next: Option::Some(data), inside: Vec<Level>::new(), named: "" }
+	}
+
+	/// The value that comes next, taken.
+	mut method& taken() -> Result<&const Data, DataError> {
+		let next = self.next;
+		self.next = Option::None();
+		if next is None {
+			return wrong<&const Data>("a value");
+		}
+		Result::Ok(next as Some)
+	}
+
+	/// Leaves the innermost level.
+	mut method& leave() {
+		if self.inside.len != 0 {
+			self.inside.pop();
+		}
+	}
+
+	/// The level the reader is inside with one more part passed, and that part's place.
+	mut method& step() -> Option<(&const Data, usize)> {
+		if self.inside.len == 0 {
+			return Option::None();
+		}
+		let level = self.inside.pop();
+		self.inside.push(Level { of: level.of, passed: level.passed + 1 });
+		Option::Some((level.of, level.passed))
+	}
+}
+
+impl Deserializer for DataReader {
+	mut method& unit() -> Result<(), DataError> {
+		match self.taken()? {
+			Unit => Result::Ok(()),
+			_ => wrong<()>("nothing"),
+		}
+	}
+
+	mut method& bool() -> Result<bool, DataError> {
+		self.taken()?.as_bool().ok_or(DataError::Wrong(("", "true or false")))
+	}
+
+	mut method& unsigned() -> Result<u64, DataError> {
+		self.taken()?.as_u64().ok_or(DataError::Wrong(("", WHOLE)))
+	}
+
+	mut method& signed() -> Result<i64, DataError> {
+		self.taken()?.as_i64().ok_or(DataError::Wrong(("", WHOLE)))
+	}
+
+	mut method& float() -> Result<f64, DataError> {
+		self.taken()?.as_f64().ok_or(DataError::Wrong(("", "a number")))
+	}
+
+	mut method& text() -> Result<String, DataError> {
+		let text = self.taken()?.as_str().ok_or(DataError::Wrong(("", "text")))?;
+		Result::Ok("{text}".into())
+	}
+
+	mut method& begin_sequence() -> Result<(), DataError> {
+		let data = self.taken()?;
+		if !(data is Sequence) {
+			return wrong<()>("a sequence");
+		}
+		self.inside.push(Level { of: data, passed: 0 });
+		Result::Ok(())
+	}
+
+	mut method& item() -> Result<bool, DataError> {
+		let (of, passed) = self.step().ok_or(DataError::Wrong(("", "a sequence")))?;
+		match of {
+			Sequence(items) => {
+				if passed < items.len {
+					self.next = Option::Some(&items[passed]);
+					return Result::Ok(true);
+				}
+				self.leave();
+				Result::Ok(false)
+			}
+			_ => wrong<bool>("a sequence"),
+		}
+	}
+
+	mut method& begin_struct() -> Result<(), DataError> {
+		let data = self.taken()?;
+		if !(data is Struct) {
+			return wrong<()>("a struct");
+		}
+		self.inside.push(Level { of: data, passed: 0 });
+		Result::Ok(())
+	}
+
+	mut method& key() -> Result<bool, DataError> {
+		let (of, passed) = self.step().ok_or(DataError::Wrong(("", "a struct")))?;
+		match of {
+			Struct(fields) => {
+				if passed < fields.len {
+					self.next = Option::Some(&fields[passed].value);
+					self.named = fields[passed].name.as_str();
+					return Result::Ok(true);
+				}
+				self.leave();
+				Result::Ok(false)
+			}
+			_ => wrong<bool>("a struct"),
+		}
+	}
+
+	mut method& variant() -> Result<(), DataError> {
+		match self.taken()? {
+			Variant(tagged) => {
+				self.next = Option::Some(tagged.value.get());
+				self.named = tagged.name.as_str();
+				Result::Ok(())
+			}
+			Struct(fields) => {
+				if fields.len != 1 {
+					return wrong<()>("a variant");
+				}
+				self.next = Option::Some(&fields[0].value);
+				self.named = fields[0].name.as_str();
+				Result::Ok(())
+			}
+			_ => wrong<()>("a variant"),
+		}
+	}
+
+	method& name() -> str {
+		self.named
+	}
+
+	mut method& end_variant() -> Result<(), DataError> {
+		Result::Ok(())
+	}
+
+	mut method& skip() -> Result<(), DataError> {
+		self.taken()?;
+		Result::Ok(())
+	}
+
+	mut method& any() -> Result<Data, DataError> {
+		Result::Ok(self.taken()?.clone())
+	}
+}

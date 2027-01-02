@@ -1,0 +1,117 @@
+use std::serde::{
+	data::Data, entry::Entry, field::Field, serializer::Serializer, unfinished::Unfinished,
+};
+
+/// The serializer that builds the `Data` of what is walked into it: `Serialize::serialize` is a
+/// walk into one.
+type DataBuilder = struct {
+	open: Vec<Unfinished>;
+	built: Data;
+};
+
+impl DataBuilder {
+	fn new() -> Self {
+		Self { open: Vec<Unfinished>::new(), built: Data::Unit() }
+	}
+
+	/// The value walked in, `Unit` when none was.
+	method finish() -> Data {
+		self.built
+	}
+
+	/// Puts a finished `value` where it belongs: in the innermost value still open, or as the
+	/// whole when none is.
+	mut method& place(value: Data) {
+		if self.open.len == 0 {
+			self.built = value;
+			return;
+		}
+		let inner = self.open.pop();
+		self.open.push(inner.holding(value));
+	}
+
+	/// Closes the innermost open value and places what it became.
+	mut method& close() {
+		if self.open.len != 0 {
+			let inner = self.open.pop();
+			self.place(inner.finished());
+		}
+	}
+}
+
+impl Serializer for DataBuilder {
+	mut method& unit() {
+		self.place(Data::Unit());
+	}
+
+	mut method& bool(value: bool) {
+		self.place(Data::Bool(value));
+	}
+
+	mut method& unsigned(value: u64) {
+		self.place(Data::Unsigned(value));
+	}
+
+	mut method& signed(value: i64) {
+		self.place(Data::Signed(value));
+	}
+
+	mut method& float(value: f64) {
+		self.place(Data::Float(value));
+	}
+
+	mut method& text(value: str) {
+		self.place(Data::Text("{value}".into()));
+	}
+
+	mut method& bytes(value: &Vec<u8>) {
+		self.place(Data::Bytes(value.clone()));
+	}
+
+	mut method& begin_sequence() {
+		self.open.push(Unfinished::Sequence(Vec<Data>::new()));
+	}
+
+	mut method& end_sequence() {
+		self.close();
+	}
+
+	mut method& begin_map() {
+		self.open.push(Unfinished::Map(Vec<Entry>::new()));
+	}
+
+	mut method& begin_entry() {
+		self.open.push(Unfinished::Entry(Vec<Data>::new()));
+	}
+
+	mut method& end_entry() {
+		self.close();
+	}
+
+	mut method& end_map() {
+		self.close();
+	}
+
+	mut method& begin_struct() {
+		self.open.push(Unfinished::Struct((Vec<Field>::new(), String::new())));
+	}
+
+	mut method& field(name: str) {
+		if self.open.len != 0 {
+			let inner = self.open.pop();
+			self.open.push(inner.named(name));
+		}
+	}
+
+	mut method& end_struct() {
+		self.close();
+	}
+
+	mut method& begin_variant(name: str) {
+		self.open.push(Unfinished::Variant(("{name}".into(), Data::Unit())));
+	}
+
+	mut method& end_variant() {
+		self.close();
+	}
+}

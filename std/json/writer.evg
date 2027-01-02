@@ -1,0 +1,128 @@
+use std::{json::value::quote, serde::serializer::Serializer};
+
+/// The serializer that writes JSON text to `to` as a value is walked into it: a struct is an
+/// object, a variant an object of its one name, a sequence or bytes an array, a map an array
+/// of `[key, value]` pairs, `unit` and a float that is not finite `null`. `follows` is
+/// whether a value was written last that the next one in the same array or object puts a comma
+/// after.
+type Writer<S: Sink> = struct {
+	to: &mut S;
+	follows: bool;
+};
+
+impl<S: Sink> Writer<S> {
+	fn new(to: &mut S) -> Self {
+		Self { to: to, follows: false }
+	}
+
+	/// The comma before a value that follows another, then that a value was written.
+	mut method& value() {
+		if self.follows {
+			self.to.push(',');
+		}
+		self.follows = true;
+	}
+
+	mut method& open(bracket: u8) {
+		self.value();
+		self.to.push(bracket);
+		self.follows = false;
+	}
+
+	mut method& close(bracket: u8) {
+		self.to.push(bracket);
+		self.follows = true;
+	}
+}
+
+impl<S: Sink> Serializer for Writer<S> {
+	mut method& unit() {
+		self.value();
+		self.to.push_str("null");
+	}
+
+	mut method& bool(value: bool) {
+		self.value();
+		self.to.push_str(if value { "true" } else { "false" });
+	}
+
+	mut method& unsigned(value: u64) {
+		self.value();
+		value.format(self.to);
+	}
+
+	mut method& signed(value: i64) {
+		self.value();
+		value.format(self.to);
+	}
+
+	mut method& float(value: f64) {
+		self.value();
+		if value - value != 0.0 {
+			self.to.push_str("null");
+		} else {
+			value.format(self.to);
+		}
+	}
+
+	mut method& text(value: str) {
+		self.value();
+		quote(value, self.to);
+	}
+
+	mut method& bytes(value: &Vec<u8>) {
+		self.open('[');
+		for at in 0..value.len {
+			self.unsigned(value[at].into_u64());
+		}
+		self.close(']');
+	}
+
+	mut method& begin_sequence() {
+		self.open('[');
+	}
+
+	mut method& end_sequence() {
+		self.close(']');
+	}
+
+	mut method& begin_map() {
+		self.open('[');
+	}
+
+	mut method& begin_entry() {
+		self.open('[');
+	}
+
+	mut method& end_entry() {
+		self.close(']');
+	}
+
+	mut method& end_map() {
+		self.close(']');
+	}
+
+	mut method& begin_struct() {
+		self.open('{');
+	}
+
+	mut method& field(name: str) {
+		self.value();
+		quote(name, self.to);
+		self.to.push(':');
+		self.follows = false;
+	}
+
+	mut method& end_struct() {
+		self.close('}');
+	}
+
+	mut method& begin_variant(name: str) {
+		self.open('{');
+		self.field(name);
+	}
+
+	mut method& end_variant() {
+		self.close('}');
+	}
+}
