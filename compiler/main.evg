@@ -1,3 +1,4 @@
+use diagnostic::Diagnostic;
 use {
 	backend, bundle::attach, check::Check, repeats::reuse, sinks::sink, starter::start_module,
 	verb::Verb,
@@ -27,11 +28,8 @@ fn main() -> Result<(), String> {
 	}
 }
 
-/// Compiles the program `options` names. The flaws found in its functions by the checks
-/// that follow lowering are the error, the first of each function, and then nothing is
-/// written.
+/// Compiles the program `options` names; what is wrong with it is told as a reader sees it.
 fn compile(options: &Options) -> Result<(), String> {
-	let carried = options.carried();
 	let evaluator = Evaluator::new(
 		Roots::new(
 			options.homes.clone(),
@@ -48,9 +46,18 @@ fn compile(options: &Options) -> Result<(), String> {
 	if refused is Some {
 		stop((refused as Some));
 	}
-	let machine = sized(&mut evaluator);
+	let built = built(options, &mut evaluator);
+	evaluator.modules.sources.telling<()>(built)
+}
+
+/// Writes the program `options` names, read by `evaluator`. The flaws found in its functions
+/// by the checks that follow lowering are the error, the first of each function, and then
+/// nothing is written.
+fn built(options: &Options, evaluator: &mut Evaluator) -> Result<(), Diagnostic> {
+	let carried = options.carried();
+	let machine = sized(evaluator);
 	let registers = evaluator.member(machine, "registers", 0) is Some;
-	let lowering = Lowering::new(&mut evaluator);
+	let lowering = Lowering::new(evaluator);
 	if options.library {
 		for index in 0..options.inputs.len {
 			lowering.typing.evaluator.load(options.inputs[index], 0);
@@ -74,7 +81,7 @@ fn compile(options: &Options) -> Result<(), String> {
 			}
 			told.push_str(evaluator.modules.sources.told(&lowering.flaws[i]).as_str());
 		}
-		return Result::Err(told);
+		return Result::Err(Diagnostic::new(0, told));
 	}
 	if options.library {
 		return Result::Ok(());
@@ -107,12 +114,12 @@ fn compile(options: &Options) -> Result<(), String> {
 		choose(lowering.typing.evaluator, &mut lowering.program);
 	}
 	if options.check {
-		sound(&evaluator, &lowering.program);
+		sound(evaluator, &lowering.program);
 	}
-	let emitted = emit(&mut evaluator, &lowering.program, machine, options.check);
+	let emitted = emit(evaluator, &lowering.program, machine, options.check);
 	let bytes = emitted.bytes.take();
 	if options.symbols {
-		let names = routine_names(&mut evaluator, &lowering.queue, &origins);
+		let names = routine_names(evaluator, &lowering.queue, &origins);
 		if symbolize(
 			&mut bytes,
 			emitted.start,
@@ -132,8 +139,13 @@ fn compile(options: &Options) -> Result<(), String> {
 		stamp(&mut bytes, options.stamp_id);
 	}
 	let image = String { bytes: bytes };
-	let written = write_executable(options.output, image.as_str());
-	written.context("cannot write {options.output}")
+	let written = write_executable(options.output, image.as_str()).context(
+		"cannot write {options.output}"
+	);
+	if written is Err {
+		return Result::Err(Diagnostic::new(0, written as Err));
+	}
+	Result::Ok(())
 }
 
 fn sound(evaluator: &Evaluator, program: &Program) {

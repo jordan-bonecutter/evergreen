@@ -1,0 +1,38 @@
+use std::{
+	epoll::pipe::Pipe,
+	io::io_error::IoError,
+	process::{exit::Exit, spawned::Spawned},
+	result::Result,
+};
+
+/// A program a task runs, on the epoll reactor: what it writes comes through `stdout` and
+/// `stderr`, a task's to read or to take. A `std::process::child::Child` must be closed, which a
+/// future dropped where it waits cannot do; this one ends with its task: dropping it kills the
+/// program if it still runs, and reaps it.
+type Child = struct {
+	stdout: Option<Pipe>;
+	stderr: Option<Pipe>;
+	process: Spawned;
+};
+
+impl Child {
+	/// Takes over a child a `Command` spawned; ends it when the system refuses to make its pipes
+	/// never block.
+	fn new(child: std::process::child::Child) -> Result<Child, IoError> {
+		let released = child.released();
+		let process = Spawned { id: released.id, ended: released.ended };
+		let output = Pipe::new(std::process::pipe::Pipe { descriptor: released.stdout });
+		let errors = Pipe::new(std::process::pipe::Pipe { descriptor: released.stderr });
+		Result::Ok(Self {
+			stdout: Option::Some(output?),
+			stderr: Option::Some(errors?),
+			process: process,
+		})
+	}
+
+	/// How the program ended, waiting for it: for once both pipes gave their end, when the wait
+	/// is short, since a program that lives on without them holds the thread here.
+	mut method& wait() -> Result<Exit, IoError> {
+		self.process.wait()
+	}
+}

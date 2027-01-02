@@ -2136,9 +2136,10 @@ impl Lowering {
 			}
 		}
 		let named = writer.or_panic();
+		let spoken = self.typing.spoken(called, site);
 		self.fail(
 			site,
-			"`{self.typing.spoken(called, site)}` moves values of `{named.name}` in a way a `&mut` cannot be, and here `{named.name}` is `{self.typing.show(named.value.id())}`: at {self.typing.evaluator.modules.sources.place(at)} {message}".into(),
+			"`{spoken}` moves values of `{named.name}` in a way a `&mut` cannot be, and here `{named.name}` is `{self.typing.show(named.value.id())}`: at {self.typing.evaluator.modules.sources.place(at)} {message}".into(),
 		)
 	}
 
@@ -2943,9 +2944,10 @@ impl Lowering {
 	mut method& rule(function: usize, op: usize, at: usize) {
 		if self.typing.evaluator.ops.try_index(op).or_panic().raw {
 			if !self.draft.trusted {
+				let spoken = self.typing.spoken(function, at);
 				self.fail(
 					at,
-					"`{self.typing.spoken(function, at)}` is a raw operation of the platform, so calling it needs a `by \{trustme\}` function".into(),
+					"`{spoken}` is a raw operation of the platform, so calling it needs a `by \{trustme\}` function".into(),
 				);
 			}
 			return;
@@ -5493,10 +5495,8 @@ impl Lowering {
 
 	mut method& signature(function: usize, count: usize, at: usize) -> Signature {
 		if self.typing.is_prop(function) {
-			self.fail(
-				at,
-				"`{self.typing.spoken(function, at)}` is a `prop`, so it belongs in a proposition".into(),
-			);
+			let spoken = self.typing.spoken(function, at);
+			self.fail(at, "`{spoken}` is a `prop`, so it belongs in a proposition".into());
 		}
 		let signature = if self.draft.ghost
 			&& (self.typing.is_prop(function)
@@ -5652,12 +5652,14 @@ impl Lowering {
 			let atom = self.ideal_atom(function, base, count, returned, at);
 			self.store(result, atom, at);
 		} else if self.typing.is_ideal(function) {
+			let spoken = self.typing.spoken(function, at);
 			self.fail(
 				at,
-				"`{self.typing.spoken(function, at)}` is ideal, so its arguments must be known at compile time".into(),
+				"`{spoken}` is ideal, so its arguments must be known at compile time".into(),
 			);
 		} else if self.draft.ghost && !self.typing.lemma(function) {
-			self.fail(at, "a proposition cannot call `{self.typing.spoken(function, at)}`".into());
+			let spoken = self.typing.spoken(function, at);
+			self.fail(at, "a proposition cannot call `{spoken}`".into());
 		} else {
 			self.descends(function, base, at);
 			let inst = Inst::invoke(
@@ -7875,10 +7877,8 @@ impl Lowering {
 			return;
 		}
 		let ending = if whole && from != self.typing.known.boolean { "_trunc" } else { "" };
-		self.fail(
-			at,
-			"`as` does not convert numbers: write `.into_{cast_named(&self.typing.evaluator.modules.sources, at, self.typing.show(to))}{ending}()`".into(),
-		);
+		let named = cast_named(&self.typing.evaluator.modules.sources, at, self.typing.show(to));
+		self.fail(at, "`as` does not convert numbers: write `.into_{named}{ending}()`".into());
 	}
 
 	/// The types a literal gives its `ideal T: type` fields, each a type that implements the

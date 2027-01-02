@@ -1,0 +1,35 @@
+use platform::system::kill;
+use std::{io::io_error::IoError, process::{child::{KILL, waited}, exit::Exit}, result::Result};
+
+/// A process that ends with the value that holds it: dropping it kills the process if it still
+/// runs, and reaps it. `std::epoll::child::Child` holds one beside the pipes of its program.
+type Spawned = struct {
+	id: isize;
+	ended: Option<Exit>;
+};
+
+impl Spawned {
+	/// How it ended, waiting until it has.
+	mut method& wait() -> Result<Exit, IoError> {
+		if self.ended is Some {
+			return Result::Ok(self.ended as Some);
+		}
+		let status: i32 = 0;
+		let reaped = waited(self.id, &mut status, 0);
+		if reaped < 0 {
+			return Result::Err(IoError::of(reaped));
+		}
+		let exit = Exit::of(status);
+		self.ended = Option<Exit>::Some(exit);
+		Result::Ok(exit)
+	}
+}
+
+impl Drop for Spawned {
+	method drop() {
+		if self.ended is None {
+			kill(self.id, KILL);
+			self.wait();
+		}
+	}
+}

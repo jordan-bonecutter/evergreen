@@ -1,0 +1,81 @@
+use std::{
+	async::{context::Context, future::Future, task::Task},
+	epoll::{child::Child, driven::Driven, pipe::Pipe},
+	process::{command::Command, exit::Exit},
+};
+
+const ROOM = 4096;
+
+type Ran = struct {
+	child: Child;
+	heard: String;
+};
+
+/// Whether the pipe gave its end, which drops it; what came before goes to `into`.
+fn ended(pipe: &mut Option<Pipe>, context: &mut Context, into: &mut String) -> bool {
+	let buffer: array(u8, 4096) = [0; 4096];
+	while pipe is Some {
+		let read = (pipe as Some).receive(context, &mut buffer[0..ROOM], ROOM);
+		if read is None {
+			return false;
+		}
+		let count = (read as Some).or(0).min(ROOM);
+		into.push_str(str { data: &buffer[0..count], len: count });
+		if count == 0 {
+			*pipe = Option<Pipe>::None();
+		}
+	}
+	true
+}
+
+impl Future for Ran {
+	type Out = (String, Option<Exit>);
+
+	mut method& poll(context: &mut Context) -> Option<(String, Option<Exit>)> {
+		let out = ended(&mut self.child.stdout, context, &mut self.heard);
+		let err = ended(&mut self.child.stderr, context, &mut self.heard);
+		if !out || !err {
+			return Option::None();
+		}
+		Option::Some((self.heard.clone(), self.child.wait().to_option()))
+	}
+}
+
+fn ran(line: str) -> Ran {
+	let spawned = Command::new("/bin/sh").arg("-c").arg(line).spawn().expect("the shell runs");
+	Ran { child: Child::new(spawned).expect("its pipes do not wait"), heard: String::new() }
+}
+
+fn said(done: Option<(String, Option<Exit>)>) -> String {
+	match done {
+		Some(ended) => {
+			let (heard, exit) = ended;
+			if exit is None { "{heard}no exit".into() } else { "{heard}{exit as Some}".into() }
+		}
+		None => "nothing yet".into(),
+	}
+}
+
+fn stopped(tasks: &mut Driven<Ran>, task: Task) {
+	let dropped = tasks.executor.cancel(task);
+}
+
+/// Whether a process of that id is there.
+fn lives(id: isize) -> bool {
+	let found = Command::new("/bin/sh").arg("-c").arg("kill -0 {id} 2>/dev/null").output();
+	found.expect("the shell runs").exit.succeeded()
+}
+
+fn main() {
+	let tasks = Driven<Ran>::new().expect("an executor on epoll");
+	tasks.spawn(ran("echo one; sleep 0.1; echo two >&2; exit 3"));
+	print("while it runs: {said(tasks.ready())}\n");
+	print("{said(tasks.executor.next())}\n");
+	let waiting = ran("exec sleep 60");
+	let id = waiting.child.process.id;
+	let task = tasks.spawn(waiting);
+	print("one that waits: {said(tasks.ready())}, lives {lives(id)}\n");
+	stopped(&mut tasks, task);
+	print("its task dropped, lives {lives(id)}\n");
+	tasks.close().expect("the executor closes");
+}
