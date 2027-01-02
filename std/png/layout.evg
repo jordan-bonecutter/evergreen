@@ -1,5 +1,6 @@
 use std::{
-	image::{format::Format, Image, fits},
+	image::{any::AnyImage, fits, layout::interleaved},
+	mem::zeroed::try_zeroed,
 	png::{
 		filter::unfilter,
 		header::Header,
@@ -47,8 +48,8 @@ impl Layout {
 		Option::Some(Layout { header: header, palette: Option<Palette>::None(), key: key })
 	}
 
-	method& pixel_format() -> Format {
-		self.header.pixel_format(
+	method& channels() -> usize ensures 1 <= result && result <= 4 {
+		self.header.channels(
 			self.key is Some || (self.palette is Some && (self.palette as Some).is_keyed())
 		)
 	}
@@ -109,15 +110,15 @@ impl Layout {
 		true
 	}
 
-	method& whole(data: str) -> Option<Image> {
+	method& whole(data: str) -> Option<AnyImage> {
 		let bytes = Vec<u8>::new();
 		if !self.pixels(data, self.header.width, &mut bytes) {
 			return Option::None();
 		}
-		Image::from_bytes(self.header.width, self.header.height, self.pixel_format(), bytes)
+		AnyImage::from_bytes(self.channels(), self.header.width, self.header.height, bytes)
 	}
 
-	method& woven(data: str) -> Option<Image> {
+	method& woven(data: str) -> Option<AnyImage> {
 		let lanes = String::new();
 		let rest = data;
 		for index in 0..PASSES {
@@ -134,23 +135,26 @@ impl Layout {
 			}
 			rest = rest.after(size);
 		}
-		let made = Image::try_new(
-			self.header.width,
-			self.header.height,
-			self.pixel_format(),
-		).to_option();
-		if rest.len != 0 || made is None {
+		let size = self.channels();
+		let length = interleaved(self.header.width, self.header.height, size)?;
+		if rest.len != 0 {
 			return Option::None();
 		}
-		let image = made as Some;
+		let bytes = try_zeroed(length).to_option()?;
 		let spread = lanes.as_str();
 		for index in 0..PASSES {
-			spread = Pass::adam7(index).spread(spread, &mut image);
+			spread = Pass::adam7(index).spread(
+				spread,
+				&mut bytes,
+				self.header.width,
+				self.header.height,
+				size,
+			);
 		}
-		Option::Some(image)
+		AnyImage::from_bytes(size, self.header.width, self.header.height, bytes)
 	}
 
-	method& image(data: str) -> Option<Image> {
+	method& image(data: str) -> Option<AnyImage> {
 		if self.header.interlaced { self.woven(data) } else { self.whole(data) }
 	}
 }

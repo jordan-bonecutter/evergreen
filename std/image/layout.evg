@@ -1,0 +1,48 @@
+use std::image::{any::AnyImage, colour::Colour, Image};
+
+/// `length` bytes hold `height` rows of `width` pixels of `size` bytes each, with nothing
+/// between them.
+prop rows(length, width, height, size) = length == height * (width * size);
+
+/// How the bytes of an image lay out its pixels. `sized` says how many bytes an image of a
+/// width and height has, and `length` works that number out when it fits a `usize`.
+trait Layout {
+	prop sized(length, width, height);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height);
+}
+
+/// A layout whose pixels are `channels()` bytes each, one pixel after another along a row and
+/// one row after another.
+trait Interleaved: Layout {
+	fn channels() -> usize ensures 1 <= result && result <= 4;
+}
+
+/// An interleaved layout of 8 bit channels that any colour can be stored in and read from:
+/// what a decoder needs of the layout it is asked to fill.
+trait Pixel: Interleaved {
+	/// Whether a pixel keeps the alpha of the colour stored in it.
+	fn has_alpha() -> bool;
+
+	/// Stores `colour` in the pixel whose bytes begin at `at`, and nothing when they are not
+	/// all inside `bytes`.
+	fn put(bytes: &mut Vec<u8>, at: usize, colour: Colour) ensures bytes.len == old(bytes.len);
+
+	/// The colour of the pixel whose bytes begin at `at`, and clear black when they are not
+	/// all inside `bytes`.
+	fn get(bytes: str, at: usize) -> Colour;
+
+	/// `image` as an image of this layout when that is the one it has, else `image` back.
+	fn own(image: AnyImage) -> Result<Image<Self>, AnyImage>;
+
+	fn any(image: Image<Self>) -> AnyImage;
+}
+
+/// The bytes of `height` rows of `width` pixels of `size` bytes, when they fit a `usize`.
+fn interleaved(width: usize, height: usize, size: usize) -> Option<usize>
+	ensures result is Some => rows(result as Some, width, height, size)
+{
+	let row = width.checked_mul(size)?;
+	height.checked_mul(row)
+}

@@ -7,7 +7,10 @@ use std::{
 		planes::Signal,
 		view::View,
 	},
-	image::{format::Format, Image},
+	image::{
+		any::AnyImage, grey::Grey, grey_alpha::GreyAlpha, layout::Pixel, rgb::Rgb, rgba::Rgba,
+		Image,
+	},
 	result::Result,
 	video::mp4::reader::Reader,
 };
@@ -27,9 +30,14 @@ fn claims(file: str) -> bool {
 	brands(file) == 1
 }
 
-/// The primary image of the HEIC file `file`.
-fn decode(file: str) -> Result<Image, Error> {
-	Heic::open(file)?.decode()
+/// The primary image of the HEIC file `file` in layout `F`.
+fn decode<F: Pixel>(file: str) -> Result<Image<F>, Error> {
+	Heic::open(file)?.decode<F>()
+}
+
+/// The primary image of the HEIC file `file` in the layout the file holds it in.
+fn decode_any(file: str) -> Result<AnyImage, Error> {
+	Heic::open(file)?.decode_any()
 }
 
 impl Heic {
@@ -118,9 +126,27 @@ impl Heic {
 		self.describing(MIME, "application/rdf+xml")
 	}
 
-	/// The primary image: grey or red, green and blue in 8 bits, with its alpha when the file
-	/// holds an alpha plane for it, cropped, turned and mirrored as the file says.
-	method& decode() -> Result<Image, Error> {
+	/// The primary image in the layout the file holds it in: grey or red, green and blue, with
+	/// an alpha when the file holds an alpha plane for it.
+	method& decode_any() -> Result<AnyImage, Error> {
+		let coded = self.container.canvas(self.container.primary, 0)?;
+		if coded.is_grey() {
+			if self.alpha is Some {
+				Result::Ok(AnyImage::GreyAlpha(self.decode<GreyAlpha>()?))
+			} else {
+				Result::Ok(AnyImage::Grey(self.decode<Grey>()?))
+			}
+		} else if self.alpha is Some {
+			Result::Ok(AnyImage::Rgba(self.decode<Rgba>()?))
+		} else {
+			Result::Ok(AnyImage::Rgb(self.decode<Rgb>()?))
+		}
+	}
+
+	/// The primary image in layout `F`, 8 bits a channel, cropped, turned and mirrored as the
+	/// file says: its colours are worked out once and stored as `F` stores them, and its
+	/// alpha plane is read only when `F` keeps an alpha.
+	method& decode<F: Pixel>() -> Result<Image<F>, Error> {
 		let primary = self.container.primary;
 		let made = self.container.canvas(primary, 0)?;
 		let size = self.container.extent(primary)?;
@@ -142,16 +168,9 @@ impl Heic {
 				full: range >= 128,
 			});
 		}
-		let format = if made.is_grey() {
-			if self.alpha is Some { Format::GREY_ALPHA } else { Format::GREY }
-		} else if self.alpha is Some {
-			Format::RGBA
-		} else {
-			Format::RGB
-		};
-		let image = Image::try_new(self.width, self.height, format).map_error(too_large)?;
+		let image = Image<F>::try_new(self.width, self.height).map_error(too_large)?;
 		made.paint(given, &self.view, &mut image)?;
-		if self.alpha is Some {
+		if F::has_alpha() && self.alpha is Some {
 			let item = self.alpha as Some;
 			let veiled = self.container.canvas(item, 0)?;
 			let view = self.container.view(item)?;

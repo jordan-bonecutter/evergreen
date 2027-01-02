@@ -1,5 +1,5 @@
 use std::{
-	image::{Image, decoded::decoded, error::Error},
+	image::{any::AnyImage, error::Error, layout::{Interleaved, Pixel}, Image},
 	png::{
 		chunk::Chunk, chunks::Chunks, filter::scanlines, header::Header, indexed::Indexed,
 		layout::Layout,
@@ -22,7 +22,7 @@ fn is_signed(file: str) -> bool ensures result => file.len >= 8 {
 	true
 }
 
-fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Result<Image, Error> {
+fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Result<AnyImage, Error> {
 	let layout = Layout::of(header, colours, alphas);
 	if layout is None {
 		return Result::Err(Error::PALETTE);
@@ -31,10 +31,17 @@ fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Result<Im
 	if data is None {
 		return Result::Err(Error::DATA);
 	}
-	decoded((layout as Some).image((data as Some).as_str()), Error::DATA)
+	(layout as Some).image((data as Some).as_str()).ok_or(Error::DATA)
 }
 
-fn decode(file: str) -> Result<Image, Error> {
+/// The picture of the PNG file `file` in layout `F`: grey becomes colour and colour grey as
+/// `F` stores a colour, and an alpha the layout has no room for is dropped.
+fn decode<F: Pixel>(file: str) -> Result<Image<F>, Error> {
+	decode_any(file)?.into<F>().ok_or(Error::TOO_LARGE)
+}
+
+/// The picture of the PNG file `file` in the layout the file holds it in.
+fn decode_any(file: str) -> Result<AnyImage, Error> {
 	if !is_signed(file) {
 		return Result::Err(Error::NOT_PNG);
 	}
@@ -89,7 +96,17 @@ fn decode(file: str) -> Result<Image, Error> {
 	Result::Err(Error::TRUNCATED)
 }
 
-fn encode(image: &Image) -> Option<String> {
+/// `image` as a PNG file, in whichever layout it has.
+fn encode_any(image: &AnyImage) -> Option<String> {
+	match image {
+		Grey(held) => encode(held),
+		GreyAlpha(held) => encode(held),
+		Rgb(held) => encode(held),
+		Rgba(held) => encode(held),
+	}
+}
+
+fn encode<F: Interleaved>(image: &Image<F>) -> Option<String> {
 	let indexed = Indexed::of(image);
 	let header = Header::of(image, indexed is Some);
 	if !header.is_sized() {
@@ -110,7 +127,7 @@ fn encode(image: &Image) -> Option<String> {
 		}
 		scanlines(mapped.indices.as_str(), image.width, 1, false)
 	} else {
-		scanlines(image.pixels(), image.stride(), image.format.channels, true)
+		scanlines(image.pixels(), image.stride(), F::channels(), true)
 	};
 	whole = Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str()) && whole;
 	whole = Chunk::write(&mut file, Chunk::IEND, "") && whole;

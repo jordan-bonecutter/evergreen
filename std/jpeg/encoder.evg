@@ -1,5 +1,5 @@
 use std::{
-	image::{error::Error, Image},
+	image::{error::Error, layout::Interleaved, Image},
 	jpeg::{
 		band::Band,
 		blocks::Blocks,
@@ -444,7 +444,12 @@ impl Encoder {
 	}
 }
 
-fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result<String, Error> {
+fn encode<F: Interleaved>(
+	image: &Image<F>,
+	quality: usize,
+	halved: bool,
+	coding: Coding,
+) -> Result<String, Error> {
 	let width = image.width;
 	let height = image.height;
 	if quality < 1 || quality > 100 {
@@ -456,10 +461,10 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 	if width > 65535 || height > 65535 {
 		return Result::Err(Error::OVERSIZED);
 	}
-	if image.pixels().len / image.format.channels < width * height {
+	if image.pixels().len / F::channels() < width * height {
 		return Result::Err(Error::DATA);
 	}
-	let grey = image.format.channels < 3;
+	let grey = F::channels() < 3;
 	let halving = halved && !grey;
 	let side: usize = if halving { 16 } else { 8 };
 	let rows = side * ((height + side - 1) / side);

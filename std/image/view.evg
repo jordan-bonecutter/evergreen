@@ -1,0 +1,63 @@
+use std::image::{colour::Colour, layout::Pixel, rgba::Rgba, sampled::Sampled};
+
+/// Part of an image, read and not owned: `width` by `height` pixels of layout `F`, each row
+/// `stride` bytes after the one above, the first at the start of `bytes`.
+type View<F: Pixel = Rgba> = struct {
+	bytes: str;
+	width: usize;
+	height: usize;
+	stride: usize;
+};
+
+impl<F: Pixel> View<F> {
+	/// The `width` by `height` pixels at `left`, `top` of this view, `None` when they are not
+	/// all inside it.
+	method& crop(left: usize, top: usize, width: usize, height: usize) -> Option<View<F>> {
+		if left > self.width
+			|| width > self.width - left
+			|| top > self.height
+			|| height > self.height - top
+		{
+			return Option::None();
+		}
+		let below = self.bytes.try_after(top.checked_mul(self.stride)?)?;
+		Option::Some(View<F> {
+			bytes: below.try_after(left.checked_mul(F::channels())?)?,
+			width: width,
+			height: height,
+			stride: self.stride,
+		})
+	}
+
+	/// The bytes of the pixels of row `y`, and none outside the view.
+	method& row(y: usize) -> str {
+		let from = y.checked_mul(self.stride);
+		let count = self.width * F::channels();
+		if y >= self.height || from is None {
+			return "";
+		}
+		let rest = self.bytes.try_after(from as Some);
+		if rest is None || (rest as Some).len < count {
+			return "";
+		}
+		(rest as Some).slice(0, count)
+	}
+}
+
+impl<F: Pixel> Sampled for View<F> {
+	method& width() -> usize {
+		self.width
+	}
+
+	method& height() -> usize {
+		self.height
+	}
+
+	method& colour(x: usize, y: usize) -> Colour {
+		let row = self.row(y);
+		if x >= self.width {
+			return Colour { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		F::get(row, x * F::channels())
+	}
+}

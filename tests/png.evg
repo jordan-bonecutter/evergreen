@@ -1,19 +1,22 @@
 use png_files::fixtures::{GREY_1_WOVEN, GREY_ALPHA_WOVEN, PALETTE_2_KEYED, RGBA_16, RGB_KEYED};
 use std::{
 	hash::crc32::crc32,
-	image::{format::Format, Image, error::Error},
-	png::{chunk::Chunk, decode, encode},
+	image::{
+		error::Error, grey::Grey, grey_alpha::GreyAlpha, layout::Interleaved, rgb::Rgb, rgba::Rgba,
+		Image,
+	},
+	png::{chunk::Chunk, decode_any, encode},
 };
 
 fn show(name: str, file: str) {
-	let decoded = decode(file);
+	let decoded = decode_any(file);
 	if decoded is Err {
 		print("{name}: {decoded as Err}\n");
 		return;
 	}
 	let image = decoded as Ok;
-	print("{name}: {image.width}x{image.height}, channels {image.format.channels}\n");
-	for y in 0..image.height {
+	print("{name}: {image.width()}x{image.height()}, channels {image.channels()}\n");
+	for y in 0..image.height() {
 		let row = image.row(y);
 		let line = String::new();
 		for x in 0..row.len {
@@ -23,13 +26,15 @@ fn show(name: str, file: str) {
 	}
 }
 
-fn pattern(width: usize, height: usize, format: Format, shades: usize) -> Image where shades > 0 {
-	let image = Image::new(width, height, format).or_panic();
+fn pattern<F: Interleaved>(width: usize, height: usize, shades: usize) -> Image<F>
+	where shades > 0
+{
+	let image = Image<F>::new(width, height).or_panic();
 	let pixel = String::new();
 	for y in 0..height {
 		for x in 0..width {
 			pixel.clear();
-			for channel in 0..format.channels {
+			for channel in 0..F::channels() {
 				pixel.push(
 					((x * (channel + 3) + y * y * (channel + 1) + channel * 50)
 						% shades
@@ -42,17 +47,17 @@ fn pattern(width: usize, height: usize, format: Format, shades: usize) -> Image 
 	image
 }
 
-fn round_trip(name: str, image: &Image) {
+fn round_trip<F: Interleaved>(name: str, image: &Image<F>) {
 	let file = encode(image).or_panic();
-	let decoded = decode(file.as_str());
+	let decoded = decode_any(file.as_str());
 	if decoded is Err {
 		print("{name}: {decoded as Err}\n");
 		return;
 	}
 	let back = decoded as Ok;
-	let same = back.width == image.width
-		&& back.height == image.height
-		&& back.format.channels == image.format.channels
+	let same = back.width() == image.width
+		&& back.height() == image.height
+		&& back.channels() == F::channels()
 		&& back.pixels() == image.pixels();
 	print("{name}: colour type {file.as_str()[25]}, same {yes(same)}\n");
 }
@@ -62,7 +67,7 @@ fn yes(holds: bool) -> str {
 }
 
 fn refusal(file: str) -> Error {
-	let decoded = decode(file);
+	let decoded = decode_any(file);
 	if decoded is Ok { Error { code: 255 } } else { decoded as Err }
 }
 
@@ -85,7 +90,7 @@ fn with_header(file: str, header: str) -> String {
 fn damaged(file: str) {
 	let refused: usize = 0;
 	for length in 0..file.len {
-		refused += (decode(file.slice(0, length)) is Err).into_usize();
+		refused += (decode_any(file.slice(0, length)) is Err).into_usize();
 	}
 	print("every one of {file.len} shortened files is refused: {yes(refused == file.len)}\n");
 	let changes: usize = 0;
@@ -138,20 +143,16 @@ fn main() {
 	show("rgb with a colour key", str { data: &rgb_keyed[0..163], len: 163 });
 	let grey_alpha_woven: array(u8, 261) = GREY_ALPHA_WOVEN;
 	show("grey and alpha interlaced", str { data: &grey_alpha_woven[0..261], len: 261 });
-	let formats: array(Format, 4) = [Format::GREY, Format::GREY_ALPHA, Format::RGB, Format::RGBA];
-	for which in 0..4 {
-		let format = formats[which];
-		round_trip(
-			String::from("channels {format.channels}, many shades").as_str(),
-			&pattern(37, 23, format, 256),
-		);
-		round_trip(
-			String::from("channels {format.channels}, few shades").as_str(),
-			&pattern(37, 23, format, 4),
-		);
-	}
-	round_trip("one pixel", &pattern(1, 1, Format::RGB, 256));
-	print("an empty image is encoded: {yes(encode(&pattern(0, 3, Format::RGB, 256)) is Some)}\n");
-	let file = encode(&pattern(5, 4, Format::RGB, 256)).or_panic();
+	round_trip("channels 1, many shades", &pattern<Grey>(37, 23, 256));
+	round_trip("channels 1, few shades", &pattern<Grey>(37, 23, 4));
+	round_trip("channels 2, many shades", &pattern<GreyAlpha>(37, 23, 256));
+	round_trip("channels 2, few shades", &pattern<GreyAlpha>(37, 23, 4));
+	round_trip("channels 3, many shades", &pattern<Rgb>(37, 23, 256));
+	round_trip("channels 3, few shades", &pattern<Rgb>(37, 23, 4));
+	round_trip("channels 4, many shades", &pattern<Rgba>(37, 23, 256));
+	round_trip("channels 4, few shades", &pattern<Rgba>(37, 23, 4));
+	round_trip("one pixel", &pattern<Rgb>(1, 1, 256));
+	print("an empty image is encoded: {yes(encode(&pattern<Rgb>(0, 3, 256)) is Some)}\n");
+	let file = encode(&pattern<Rgb>(5, 4, 256)).or_panic();
 	damaged(file.as_str());
 }

@@ -1,5 +1,5 @@
 use std::{
-	image::{decoded::decoded, error::Error, Image},
+	image::{any::AnyImage, error::Error, layout::Pixel, Image},
 	jpeg::{cursor::{Cursor, big16}, frame::Frame, picture::Picture, scan::Scan, tables::Tables},
 	result::Result,
 };
@@ -34,15 +34,24 @@ fn transform(adobe: str, otherwise: Option<u8>) -> Option<u8> {
 	}
 }
 
-fn decode(file: str) -> Result<Image, Error> {
+/// The picture of the JPEG file `file` in layout `F`, its chroma upsampled smoothly: grey
+/// becomes colour and colour grey as `F` stores a colour.
+fn decode<F: Pixel>(file: str) -> Result<Image<F>, Error> {
+	decoded_as(file, true)?.into<F>().ok_or(Error::TOO_LARGE)
+}
+
+/// As `decode`, with each chroma sample repeated.
+fn decode_replicated<F: Pixel>(file: str) -> Result<Image<F>, Error> {
+	decoded_as(file, false)?.into<F>().ok_or(Error::TOO_LARGE)
+}
+
+/// The picture of the JPEG file `file` in the layout the file holds it in: grey, or red,
+/// green and blue.
+fn decode_any(file: str) -> Result<AnyImage, Error> {
 	decoded_as(file, true)
 }
 
-fn decode_replicated(file: str) -> Result<Image, Error> {
-	decoded_as(file, false)
-}
-
-fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
+fn decoded_as(file: str, smooth: bool) -> Result<AnyImage, Error> {
 	if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
 		return Result::Err(Error::NOT_JPEG);
 	}
@@ -62,7 +71,13 @@ fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 				return Result::Err(Error::ORDER);
 			}
 			let picture = found as Some;
-			return decoded(picture.image(adobe.or(1)), Error::DATA);
+			let pixels = picture.image(adobe.or(1)).ok_or(Error::DATA)?;
+			return AnyImage::from_bytes(
+				pixels.channels,
+				pixels.width,
+				pixels.height,
+				pixels.bytes,
+			).ok_or(Error::DATA);
 		}
 		if !is_standalone(kind) {
 			let segment = cursor.segment();

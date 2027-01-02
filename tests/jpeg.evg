@@ -3,8 +3,8 @@ use jpeg_files::fixtures::{
 	QUARTER_CHROMA_RESTARTS, RGB, SEPARATE_SCANS, WIDE_FULL, WIDE_HALVED,
 };
 use std::{
-	image::{error::Error, Image, format::Format},
-	jpeg::{coding::Coding, encoder::encode, decode, decode_replicated},
+	image::{any::AnyImage, error::Error, grey::Grey, rgb::Rgb, Image},
+	jpeg::{coding::Coding, encoder::encode, decode_any, decode_replicated},
 	result::Result,
 };
 
@@ -12,10 +12,10 @@ fn source(x: usize, y: usize, channel: usize, steep: bool) -> usize {
 	if steep { 40 + x * 8 + y * 6 + channel * 30 } else { 20 + x * 3 + y * 2 + channel * 30 }
 }
 
-fn largest_difference(image: &Image, steep: bool) -> usize {
+fn largest_difference(image: &AnyImage, steep: bool) -> usize {
 	let largest: usize = 0;
-	for y in 0..image.height {
-		for x in 0..image.width {
+	for y in 0..image.height() {
+		for x in 0..image.width() {
 			let pixel = image.pixel(x, y);
 			for channel in 0..pixel.len {
 				let wanted = source(x, y, channel, steep);
@@ -28,18 +28,18 @@ fn largest_difference(image: &Image, steep: bool) -> usize {
 }
 
 fn show(name: str, file: str, steep: bool) {
-	let decoded = decode(file);
+	let decoded = decode_any(file);
 	if decoded is Err {
 		print("{name}: {decoded as Err}\n");
 		return;
 	}
 	let image = decoded as Ok;
 	print(
-		"{name}: {image.width}x{image.height}, channels {image.format.channels}, at most {largest_difference(&image, steep)} from the source\n"
+		"{name}: {image.width()}x{image.height()}, channels {image.channels()}, at most {largest_difference(&image, steep)} from the source\n"
 	);
 }
 
-fn checksum(image: &Image) -> u64 {
+fn checksum(image: &AnyImage) -> u64 {
 	let pixels = image.pixels();
 	let total: u64 = 0;
 	for at in 0..pixels.len {
@@ -53,7 +53,7 @@ fn yes(holds: bool) -> str {
 }
 
 fn refusal(file: str) -> Error {
-	let decoded = decode(file);
+	let decoded = decode_any(file);
 	if decoded is Ok { Error { code: 255 } } else { decoded as Err }
 }
 
@@ -80,13 +80,13 @@ fn find(file: str, marker: u8) -> usize {
 fn damaged(file: str, markers: bool) {
 	let refused: usize = 0;
 	for length in 0..file.len {
-		refused += (decode(file.slice(0, length)) is Err).into_usize();
+		refused += (decode_any(file.slice(0, length)) is Err).into_usize();
 	}
 	print("every one of {file.len} shortened files is refused: {yes(refused == file.len)}\n");
 	let survived: usize = 0;
 	for at in 0..file.len {
 		let byte = file[at];
-		survived += (decode(changed(file, at, byte ^ 0x55).as_str()) is Ok).into_usize();
+		survived += (decode_any(changed(file, at, byte ^ 0x55).as_str()) is Ok).into_usize();
 	}
 	print("changing any one byte never stops the decoder; {survived} changed files still decode\n");
 	if !markers {
@@ -117,18 +117,18 @@ fn main() {
 	let wide_full: array(u8, 427) = WIDE_FULL;
 	show("40 wide, quarter chroma", str { data: &wide_halved[0..430], len: 430 }, false);
 	show("40 wide, full chroma", str { data: &wide_full[0..427], len: 427 }, false);
-	let replicated = decode_replicated(str { data: &wide_halved[0..430], len: 430 });
+	let replicated = decode_replicated<Rgb>(str { data: &wide_halved[0..430], len: 430 });
 	if replicated is Ok {
 		print(
-			"40 wide, quarter chroma replicated: at most {largest_difference(&(replicated as Ok), false)} from the source\n"
+			"40 wide, quarter chroma replicated: at most {largest_difference(&AnyImage::Rgb(replicated as Ok), false)} from the source\n"
 		);
 	}
 	let cmyk: array(u8, 563) = CMYK;
-	let printed = decode(str { data: &cmyk[0..563], len: 563 });
+	let printed = decode_any(str { data: &cmyk[0..563], len: 563 });
 	if printed is Ok {
 		let image = printed as Ok;
 		print(
-			"cmyk: {image.width}x{image.height}, first pixel {image.pixel(0, 0)[0]} {image.pixel(0, 0)[1]} {image.pixel(0, 0)[2]}, last {image.pixel(19, 9)[0]} {image.pixel(19, 9)[1]} {image.pixel(19, 9)[2]}\n"
+			"cmyk: {image.width()}x{image.height()}, first pixel {image.pixel(0, 0)[0]} {image.pixel(0, 0)[1]} {image.pixel(0, 0)[2]}, last {image.pixel(19, 9)[0]} {image.pixel(19, 9)[1]} {image.pixel(19, 9)[2]}\n"
 		);
 	}
 	let ramp = Vec<u8>::new();
@@ -139,7 +139,7 @@ fn main() {
 			}
 		}
 	}
-	let picture = Image::from_bytes(40, 18, Format::RGB, ramp).or_panic();
+	let picture = Image<Rgb>::from_bytes(40, 18, ramp).or_panic();
 	let halved_file = encode(&picture, 100, true, Coding::OPTIMISED).expect("encodes");
 	let full_file = encode(&picture, 100, false, Coding::OPTIMISED).expect("encodes");
 	print(
@@ -149,7 +149,7 @@ fn main() {
 		"encoded 4:4:4 as cjpeg does: {yes(full_file.as_str() == str { data: &wide_full[0..427], len: 427 })}\n"
 	);
 	let plain = encode(&picture, 75, true, Coding::STANDARD).expect("encodes");
-	let back = decode(plain.as_str());
+	let back = decode_any(plain.as_str());
 	if back is Ok {
 		print(
 			"quality 75 standard tables: {plain.len()} bytes, at most {largest_difference(&(back as Ok), false)} from the source\n"
@@ -163,10 +163,10 @@ fn main() {
 	print("quality 0: {failure(encode(&picture, 0, true, Coding::STANDARD))}\n");
 	print("quality 101: {failure(encode(&picture, 101, true, Coding::STANDARD))}\n");
 	print(
-		"no rows: {failure(encode(&Image::new(40, 0, Format::RGB).or_panic(), 75, true, Coding::STANDARD))}\n"
+		"no rows: {failure(encode(&Image<Rgb>::new(40, 0).or_panic(), 75, true, Coding::STANDARD))}\n"
 	);
 	print(
-		"70000 wide: {failure(encode(&Image::new(70000, 1, Format::GREY).or_panic(), 75, false, Coding::STANDARD))}\n"
+		"70000 wide: {failure(encode(&Image<Grey>::new(70000, 1).or_panic(), 75, false, Coding::STANDARD))}\n"
 	);
 	let deep_sequential: array(u8, 468) = DEEP_SEQUENTIAL;
 	let deep: array(u8, 703) = DEEP;
@@ -174,7 +174,7 @@ fn main() {
 	show("12 bits, progressive", str { data: &deep[0..703], len: 703 }, false);
 	damaged(str { data: &deep[0..703], len: 703 }, false);
 	let partial: array(u8, 363) = PARTIAL;
-	let smoothed = decode(str { data: &partial[0..363], len: 363 });
+	let smoothed = decode_any(str { data: &partial[0..363], len: 363 });
 	if smoothed is Ok {
 		print(
 			"three of ten scans, blocks smoothed as djpeg does: {yes(checksum(&(smoothed as Ok)) == 34427415)}\n"

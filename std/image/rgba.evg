@@ -1,0 +1,59 @@
+use std::image::{
+	any::AnyImage,
+	colour::Colour,
+	layout::{interleaved, rows, Interleaved, Layout, Pixel},
+	Image,
+};
+
+/// Four bytes a pixel: red, green, blue, alpha.
+type Rgba = struct {};
+
+impl Layout for Rgba {
+	prop sized(length, width, height) = rows(length, width, height, 4);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		interleaved(width, height, 4)
+	}
+}
+
+impl Interleaved for Rgba {
+	fn channels() -> usize ensures 1 <= result && result <= 4 {
+		4
+	}
+}
+
+impl Pixel for Rgba {
+	fn has_alpha() -> bool {
+		true
+	}
+
+	fn put(bytes: &mut Vec<u8>, at: usize, colour: Colour) ensures bytes.len == old(bytes.len) {
+		if at > bytes.len || bytes.len - at < 4 {
+			return;
+		}
+		bytes[at] = colour.red;
+		bytes[at + 1] = colour.green;
+		bytes[at + 2] = colour.blue;
+		bytes[at + 3] = colour.alpha;
+	}
+
+	fn get(bytes: str, at: usize) -> Colour {
+		if at > bytes.len || bytes.len - at < 4 {
+			return Colour { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		Colour { red: bytes[at], green: bytes[at + 1], blue: bytes[at + 2], alpha: bytes[at + 3] }
+	}
+
+	fn own(image: AnyImage) -> Result<Image<Rgba>, AnyImage> {
+		if image is Rgba {
+			return Result::Ok(image as Rgba);
+		}
+		Result::Err(image)
+	}
+
+	fn any(image: Image<Rgba>) -> AnyImage {
+		AnyImage::Rgba(image)
+	}
+}

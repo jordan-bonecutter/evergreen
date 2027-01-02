@@ -1,63 +1,91 @@
 use std::{
-	image::format::Format,
-	alloc::{out_of_memory, exhausted::OutOfMemory},
-	result::Result,
+	alloc::{exhausted::OutOfMemory, out_of_memory},
+	image::{
+		colour::Colour,
+		layout::{Interleaved, Layout, Pixel},
+		rgba::Rgba,
+		sampled::Sampled,
+		view::View,
+	},
 	mem::zeroed::try_zeroed,
+	result::Result,
 };
 
-type Image = struct {
+/// A picture of `width` by `height` pixels that owns its bytes, laid out as `F` says: red,
+/// green, blue and alpha bytes when no layout is named.
+type Image<F: Layout = Rgba> = struct {
 	width: usize;
 	height: usize;
-	format: Format;
 	bytes: Vec<u8>;
+} where {
+	fact sized = F::sized(self.bytes.len, self.width, self.height);
 };
 
 fn fits(count: usize, size: usize) -> bool {
 	size == 0 || count <= usize::MAX / size
 }
 
-impl Image {
-	fn from_bytes(width: usize, height: usize, format: Format, bytes: Vec<u8>) -> Option<Image> {
-		if !fits(width, format.channels)
-			|| !fits(height, width * format.channels)
-			|| bytes.len != height * (width * format.channels)
-		{
+impl<F: Layout> Image<F> {
+	/// The image whose bytes are `bytes`, `None` unless they are as many as its layout has
+	/// for the width and height.
+	fn from_bytes(width: usize, height: usize, bytes: Vec<u8>) -> Option<Image<F>> {
+		let length = F::length(width, height)?;
+		if bytes.len != length {
 			return Option::None();
 		}
-		Option::Some(Image { width: width, height: height, format: format, bytes: bytes })
+		Option::Some(Image<F> { width: width, height: height, bytes: bytes })
 	}
 
-	/// A black image, `None` when its bytes outnumber a `usize`; out of memory is a panic.
-	fn new(width: usize, height: usize, format: Format) -> Option<Image> {
-		if !fits(width, format.channels) || !fits(height, width * format.channels) {
-			return Option::None();
-		}
-		let made = Self::try_new(width, height, format);
-		if made is Err {
+	/// An image of zero bytes, `None` when its bytes outnumber a `usize`; out of memory is a
+	/// panic.
+	fn new(width: usize, height: usize) -> Option<Image<F>> {
+		let length = F::length(width, height)?;
+		let bytes = try_zeroed(length);
+		if bytes is Err {
 			out_of_memory();
 		}
-		Option::Some(made as Ok)
+		Option::Some(Image<F> { width: width, height: height, bytes: bytes as Ok })
 	}
 
-	/// A black image, or `OutOfMemory`, also when its bytes outnumber a `usize`: what a decoder
-	/// sizing a picture from a header calls.
-	fn try_new(width: usize, height: usize, format: Format) -> Result<Image, OutOfMemory> {
-		if !fits(width, format.channels) || !fits(height, width * format.channels) {
+	/// An image of zero bytes, or `OutOfMemory`, also when its bytes outnumber a `usize`: what
+	/// a decoder sizing a picture from a header calls.
+	fn try_new(width: usize, height: usize) -> Result<Image<F>, OutOfMemory> {
+		let length = F::length(width, height);
+		if length is None {
 			return Result::Err(OutOfMemory {});
 		}
-		let bytes = try_zeroed(height * (width * format.channels))?;
-		Result::Ok(Image { width: width, height: height, format: format, bytes: bytes })
+		let bytes = try_zeroed(length as Some)?;
+		Result::Ok(Image<F> { width: width, height: height, bytes: bytes })
 	}
 
-	method& stride() -> usize {
-		self.width * self.format.channels
-	}
-
+	/// Every byte of the image.
 	method& pixels() -> str {
 		if self.bytes.len == 0 {
 			return "";
 		}
 		str { data: &self.bytes.data[0..self.bytes.len], len: self.bytes.len }
+	}
+
+	/// Makes every byte of the image `byte`.
+	mut method& fill(byte: u8) {
+		for at in 0..self.bytes.len {
+			self.bytes[at] = byte;
+		}
+	}
+
+	method& span(at: usize, count: usize) -> str {
+		let pixels = self.pixels();
+		if at > pixels.len || pixels.len - at < count {
+			panic("bytes {at}..{at + count} are outside an image of {pixels.len} bytes");
+		}
+		pixels.slice(at, at + count)
+	}
+}
+
+impl<F: Interleaved> Image<F> {
+	/// The bytes of one row.
+	method& stride() -> usize {
+		self.width * F::channels()
 	}
 
 	method& row(y: usize) -> str {
@@ -71,30 +99,61 @@ impl Image {
 		if x >= self.width || y >= self.height {
 			panic("pixel {x},{y} is outside a {self.width} by {self.height} image");
 		}
-		self.span(y * self.stride() + x * self.format.channels, self.format.channels)
-	}
-
-	method& span(at: usize, count: usize) -> str {
-		let pixels = self.pixels();
-		if at > pixels.len || pixels.len - at < count {
-			panic("bytes {at}..{at + count} are outside an image of {pixels.len} bytes");
-		}
-		pixels.slice(at, at + count)
+		self.span(y * self.stride() + x * F::channels(), F::channels())
 	}
 
 	mut method& set(x: usize, y: usize, pixel: str) {
-		let at = y * self.stride() + x * self.format.channels;
+		let at = y * self.stride() + x * F::channels();
 		if x >= self.width
-			|| pixel.len != self.format.channels
+			|| pixel.len != F::channels()
 			|| at > self.bytes.len
 			|| self.bytes.len - at < pixel.len
 		{
 			panic(
-				"a pixel of {pixel.len} bytes does not fit at {x},{y} of a {self.width} by {self.height} image of {self.format.channels} channels"
+				"a pixel of {pixel.len} bytes does not fit at {x},{y} of a {self.width} by {self.height} image of {F::channels()} channels"
 			);
 		}
 		for channel in 0..pixel.len {
 			self.bytes[at + channel] = pixel.data[channel];
 		}
+	}
+}
+
+impl<F: Pixel> Image<F> {
+	/// Stores `colour` at `x`, `y` as the layout keeps it; nothing outside the image.
+	mut method& paint(x: usize, y: usize, colour: Colour) {
+		let at = y * self.stride() + x * F::channels();
+		if x >= self.width {
+			return;
+		}
+		F::put(&mut self.bytes, at, colour);
+	}
+
+	/// The whole image as a view.
+	method& view() -> View<F> {
+		View<F> {
+			bytes: self.pixels(),
+			width: self.width,
+			height: self.height,
+			stride: self.stride(),
+		}
+	}
+}
+
+impl<F: Pixel> Sampled for Image<F> {
+	method& width() -> usize {
+		self.width
+	}
+
+	method& height() -> usize {
+		self.height
+	}
+
+	method& colour(x: usize, y: usize) -> Colour {
+		let at = y * self.stride() + x * F::channels();
+		if x >= self.width {
+			return Colour { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		F::get(self.pixels(), at)
 	}
 }

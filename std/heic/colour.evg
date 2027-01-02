@@ -2,7 +2,7 @@ use std::{
 	alloc::exhausted::OutOfMemory,
 	result::Result,
 	heic::{planes::Planes, view::View},
-	image::Image,
+	image::{colour::Colour, layout::Pixel, Image},
 	video::{depth::Depth, h265::intra::sample, plane::Plane},
 };
 
@@ -94,18 +94,17 @@ fn blend<D: Depth>(plane: &Plane<D>, near: usize, far: usize, row: &mut Vec<i64>
 	}
 }
 
-/// Writes the pixels `view` shows of `planes` to `image` as grey or as red, green and blue,
-/// and 255 as the alpha of an image that has one. Chroma samples lie on the even luma
+/// Writes the pixels `view` shows of `planes` to `image`, each as its layout stores a colour
+/// that nothing is seen through: the luma alone where the layout or the picture is grey. Chroma samples lie on the even luma
 /// columns, and a luma column between two takes half of each.
-fn paint<D: Depth>(
+fn paint<D: Depth, F: Pixel>(
 	planes: &Planes<D>,
 	weights: &Weights,
 	view: &View,
-	image: &mut Image,
+	image: &mut Image<F>,
 ) -> Result<(), OutOfMemory> {
-	let channels = image.format.channels;
-	let colours = channels - (if image.format.has_alpha() { 1 } else { 0 });
-	let coloured = colours == 3 && !planes.grey;
+	let channels = F::channels();
+	let coloured = channels >= 3 && !planes.grey;
 	let half: i64 = 2097152;
 	let blues = Vec<i64>::try_filled(0, planes.cb.width)?;
 	let reds = Vec<i64>::try_filled(0, planes.cb.width)?;
@@ -148,32 +147,23 @@ fn paint<D: Depth>(
 				};
 				let base = luma * (D::value(planes.luma.samples[from + column]).into_i64() - floor)
 					+ half;
-				if at <= image.bytes.len && image.bytes.len - at >= channels {
-					if colours < channels {
-						image.bytes[at + channels - 1] = 255;
-					}
-					if coloured && channels >= 3 {
-						let left = (x / 2).min(last);
-						let right = (left + x % 2).min(last);
-						let cb = blues[left] + blues[right] - middle;
-						let cr = reds[left] + reds[right] - middle;
-						image.bytes[at] = ((base + red_cr * cr) >> 22)
-							.max(0)
-							.min(255)
-							.into_u8_trunc();
-						image.bytes[at + 1] = ((base - green_cb * cb - green_cr * cr) >> 22)
-							.max(0)
-							.min(255)
-							.into_u8_trunc();
-						image.bytes[at + 2] = ((base + blue_cb * cb) >> 22)
-							.max(0)
-							.min(255)
-							.into_u8_trunc();
-					} else {
-						for channel in 0..colours {
-							image.bytes[at + channel] = clamped(base);
-						}
-					}
+				if coloured {
+					let left = (x / 2).min(last);
+					let right = (left + x % 2).min(last);
+					let cb = blues[left] + blues[right] - middle;
+					let cr = reds[left] + reds[right] - middle;
+					F::put(
+						&mut image.bytes,
+						at,
+						Colour {
+							red: clamped(base + red_cr * cr),
+							green: clamped(base - green_cb * cb - green_cr * cr),
+							blue: clamped(base + blue_cb * cb),
+							alpha: 255,
+						},
+					);
+				} else {
+					F::put(&mut image.bytes, at, Colour::grey(clamped(base), 255));
 				}
 			}
 		}
@@ -191,16 +181,16 @@ fn opacity(value: i64, most: i64) -> u8 {
 
 /// Writes the luma `view` shows of `planes` to the alpha of `image`: 0 is clear and the most
 /// a sample can be is opaque.
-fn veil<D: Depth>(planes: &Planes<D>, view: &View, image: &mut Image) {
-	let channels = image.format.channels;
+fn veil<D: Depth, F: Pixel>(planes: &Planes<D>, view: &View, image: &mut Image<F>) {
+	let channels = F::channels();
 	let most = planes.luma.most().into_i64();
 	for row in 0..view.height {
 		for column in 0..view.width {
-			let at = view.place(column, row) * channels + channels - 1;
+			let at = view.place(column, row) * channels;
 			let value = sample(&planes.luma, view.left + column, view.top + row).into_i64();
-			if at < image.bytes.len {
-				image.bytes[at] = opacity(value, most);
-			}
+			let colour = F::get(image.pixels(), at);
+			colour.alpha = opacity(value, most);
+			F::put(&mut image.bytes, at, colour);
 		}
 	}
 }

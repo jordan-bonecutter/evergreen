@@ -1,0 +1,60 @@
+/// How the stored pixels of a picture are shown: its columns reversed when `across`, its rows
+/// reversed when `down`, and then its columns and rows exchanged when `swapped`.
+type Orientation = struct {
+	across: bool;
+	down: bool;
+	swapped: bool;
+};
+
+impl Orientation {
+	/// Shown as stored.
+	const UPRIGHT: Orientation = Orientation { across: false, down: false, swapped: false };
+
+	/// What the Exif orientation `value` says, which is 1 to 8.
+	fn exif(value: u16) -> Option<Orientation> {
+		if value < 1 || value > 8 {
+			return Option::None();
+		}
+		Option::Some(Orientation {
+			across: value == 2 || value == 3 || value == 7 || value == 8,
+			down: value == 3 || value == 4 || value == 6 || value == 7,
+			swapped: value >= 5,
+		})
+	}
+
+	method& is_upright() -> bool {
+		!self.across && !self.down && !self.swapped
+	}
+
+	/// Exchanges the left and right of the picture as it is shown when `sideways`, else its
+	/// top and bottom.
+	mut method& mirror(sideways: bool) {
+		if sideways != self.swapped {
+			self.across = !self.across;
+		} else {
+			self.down = !self.down;
+		}
+	}
+
+	/// Turns the picture as it is shown a quarter circle anticlockwise.
+	mut method& turn() {
+		self.mirror(true);
+		self.swapped = !self.swapped;
+	}
+
+	/// The column and row stored for what is shown at column `x` of row `y`, of a picture
+	/// stored `width` by `height`; `None` outside what is shown.
+	method& stored(x: usize, y: usize, width: usize, height: usize) -> Option<(usize, usize)> {
+		let column = if self.swapped { y } else { x };
+		let row = if self.swapped { x } else { y };
+		if column >= width || row >= height {
+			return Option::None();
+		}
+		Option::Some(
+			(
+				if self.across { width - 1 - column } else { column },
+				if self.down { height - 1 - row } else { row },
+			)
+		)
+	}
+}

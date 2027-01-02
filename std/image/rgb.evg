@@ -1,0 +1,58 @@
+use std::image::{
+	any::AnyImage,
+	colour::Colour,
+	layout::{interleaved, rows, Interleaved, Layout, Pixel},
+	Image,
+};
+
+/// Three bytes a pixel: red, green, blue.
+type Rgb = struct {};
+
+impl Layout for Rgb {
+	prop sized(length, width, height) = rows(length, width, height, 3);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		interleaved(width, height, 3)
+	}
+}
+
+impl Interleaved for Rgb {
+	fn channels() -> usize ensures 1 <= result && result <= 4 {
+		3
+	}
+}
+
+impl Pixel for Rgb {
+	fn has_alpha() -> bool {
+		false
+	}
+
+	fn put(bytes: &mut Vec<u8>, at: usize, colour: Colour) ensures bytes.len == old(bytes.len) {
+		if at > bytes.len || bytes.len - at < 3 {
+			return;
+		}
+		bytes[at] = colour.red;
+		bytes[at + 1] = colour.green;
+		bytes[at + 2] = colour.blue;
+	}
+
+	fn get(bytes: str, at: usize) -> Colour {
+		if at > bytes.len || bytes.len - at < 3 {
+			return Colour { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		Colour { red: bytes[at], green: bytes[at + 1], blue: bytes[at + 2], alpha: 255 }
+	}
+
+	fn own(image: AnyImage) -> Result<Image<Rgb>, AnyImage> {
+		if image is Rgb {
+			return Result::Ok(image as Rgb);
+		}
+		Result::Err(image)
+	}
+
+	fn any(image: Image<Rgb>) -> AnyImage {
+		AnyImage::Rgb(image)
+	}
+}

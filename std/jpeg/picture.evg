@@ -1,5 +1,4 @@
 use std::{
-	image::{format::Format, Image},
 	jpeg::{
 		bits::Bits,
 		block::block,
@@ -7,17 +6,18 @@ use std::{
 		deep::{Deep, grey_pixels, rgb_pixels, ycc_pixels},
 		frame::Frame,
 		idct::idct,
+		pixels::Pixels,
 		plane::Plane,
 		scan::Scan,
 		smoothing::Smoothing,
 		spectrum::{Spectrum, dequantize, dequantize_wide},
-	},
+	}
 };
 
 type Picture = struct {
 	frame: Frame;
 	planes: Vec<Plane>;
-	streamed: Option<Image>;
+	streamed: Option<Pixels>;
 	spectrum: Spectrum;
 	smooth: bool;
 	layered: bool;
@@ -34,7 +34,7 @@ impl Picture {
 		Picture {
 			frame: frame,
 			planes: planes,
-			streamed: Option<Image>::None(),
+			streamed: Option<Pixels>::None(),
 			spectrum: spectrum,
 			smooth: smooth,
 			layered: progressive,
@@ -60,12 +60,8 @@ impl Picture {
 		(self.streamed is None)
 	}
 
-	method& blank(transform: u8) -> Option<Image> {
-		Image::try_new(
-			self.frame.width,
-			self.frame.height,
-			if self.planes.len == 1 { Format::GREY } else { Format::RGB },
-		).to_option()
+	method& blank(transform: u8) -> Option<Pixels> {
+		Pixels::blank(self.frame.width, self.frame.height, if self.planes.len == 1 { 1 } else { 3 })
 	}
 
 	mut method& scan(scan: &Scan, data: str, restart: usize, transform: u8) -> bool {
@@ -85,7 +81,7 @@ impl Picture {
 		let streaming = scan.parts.len == self.planes.len
 			&& self.is_untouched()
 			&& !(self.smooth && self.is_subsampled());
-		let made = if streaming { self.blank(transform) } else { Option<Image>::None() };
+		let made = if streaming { self.blank(transform) } else { Option<Pixels>::None() };
 		if streaming && made is None {
 			return false;
 		}
@@ -136,7 +132,7 @@ impl Picture {
 					row,
 					transform,
 				);
-				made = Option<Image>::Some(image);
+				made = Option<Pixels>::Some(image);
 			}
 		}
 		if made is Some {
@@ -352,7 +348,7 @@ impl Picture {
 		into.as_str()
 	}
 
-	method& rows(image: &mut Image, from: usize, to: usize, origin: usize, transform: u8) {
+	method& rows(image: &mut Pixels, from: usize, to: usize, origin: usize, transform: u8) {
 		let rgb = transform == 0;
 		let width = self.frame.width;
 		let second = String::new();
@@ -503,7 +499,7 @@ impl Picture {
 		settings.estimate(&window, into);
 	}
 
-	mut method& deep_image(transform: u8) -> Option<Image> {
+	mut method& deep_image(transform: u8) -> Option<Pixels> {
 		let planes = Vec<Deep>::new();
 		let coefficients: array(i32, 64) = [0; 64];
 		let block: array(i16, 64) = [0; 64];
@@ -563,7 +559,7 @@ impl Picture {
 		Option::Some(image)
 	}
 
-	mut method& image(transform: u8) -> Option<Image> {
+	mut method& image(transform: u8) -> Option<Pixels> {
 		if self.deep {
 			return self.deep_image(transform);
 		}

@@ -1,7 +1,12 @@
 use std::{
 	alloc::exhausted::OutOfMemory,
-	heic::{colour::{paint, veil, Weights}, error::Error, planes::{Planes, Signal}, view::View},
-	image::Image,
+	heic::{
+		colour::{paint as paint_planes, veil as veil_planes, Weights},
+		error::Error,
+		planes::{Planes, Signal},
+		view::View,
+	},
+	image::{layout::Pixel, Image},
 	result::Result,
 	video::{
 		deep::Deep,
@@ -196,7 +201,11 @@ impl Canvas {
 
 	/// The colours `view` shows, into `image`, by what `given` says of them and else what the
 	/// picture itself does.
-	method& paint(given: Option<Signal>, view: &View, image: &mut Image) -> Result<(), Error> {
+	method& paint<F: Pixel>(
+		given: Option<Signal>,
+		view: &View,
+		image: &mut Image<F>,
+	) -> Result<(), Error> {
 		match self {
 			Eight(planes) => {
 				let signal = given.or(planes.signal());
@@ -206,7 +215,7 @@ impl Canvas {
 					planes.luma.depth,
 					planes.cb.depth,
 				).ok_or(Error::MATRIX)?;
-				paint(planes, &weights, view, image).map_error(too_large)
+				paint_planes(planes, &weights, view, image).map_error(too_large)
 			}
 			Deep(planes) => {
 				let signal = given.or(planes.signal());
@@ -216,15 +225,15 @@ impl Canvas {
 					planes.luma.depth,
 					planes.cb.depth,
 				).ok_or(Error::MATRIX)?;
-				paint(planes, &weights, view, image).map_error(too_large)
+				paint_planes(planes, &weights, view, image).map_error(too_large)
 			}
 		}
 	}
 
-	method& veil(view: &View, image: &mut Image) {
+	method& veil<F: Pixel>(view: &View, image: &mut Image<F>) {
 		match self {
-			Eight(planes) => veil(planes, view, image),
-			Deep(planes) => veil(planes, view, image),
+			Eight(planes) => veil_planes(planes, view, image),
+			Deep(planes) => veil_planes(planes, view, image),
 		}
 	}
 }
