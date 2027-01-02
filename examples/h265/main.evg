@@ -1,0 +1,33 @@
+use std::{
+	env::try_argument,
+	fs::{read_file, write_file},
+	video::{h264::units::Units, h265::decoder::Decoder},
+};
+
+/// Decodes the first picture of the HEVC byte stream named first, which must be an intra
+/// picture, and writes its samples to the file named second, plane after plane.
+fn main() -> Result<(), String> {
+	let usage = "usage: h265 picture.hevc out.yuv";
+	let from = try_argument(1).ok_or(String::from(usage))?;
+	let to = try_argument(2).ok_or(String::from(usage))?;
+	let read = read_file(from);
+	if read is Err {
+		return Result::Err("cannot read {from}".into());
+	}
+	let file = read as Ok;
+	let decoder = Decoder::new();
+	for nal in Units::over(file.as_str()) {
+		let taken = decoder.unit(nal);
+		if taken is Err {
+			return Result::Err("{from}: {taken as Err}".into());
+		}
+	}
+	let shown = decoder.finish();
+	if shown is Err {
+		return Result::Err("{from}: {shown as Err}".into());
+	}
+	if write_file(to, (shown as Ok).to_yuv().as_str()) is Err {
+		return Result::Err("cannot write {to}".into());
+	}
+	Result::Ok(())
+}
