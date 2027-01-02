@@ -14,7 +14,9 @@ exact "ideal" integer: `1 << 400` and `100!` are Integers, and only taking a
 machine type asks a value to fit (a result past 2^24 bits is a compile
 error, a guard on the compiler's memory, not a limit of the language).
 Other ideal types include `Boolean`, `Byte`, `list(T)`, structs, patterns,
-types and functions. A string literal is a `list(Byte)`. Ideal values are
+types and functions. A string literal is a `list(Byte)`. A list has `list.len`,
+`list[i]`, `a ++ b` and `list[from..to]`, the items from `from` up to `to`,
+which shares them with the list it is a part of. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a

@@ -8368,9 +8368,13 @@ impl Evaluator {
 		if !(base is List) {
 			return self.error(at, "only a list can be indexed here");
 		}
-		let found = self.eval(index.index, scope);
 		let list = base as List;
 		let count = self.store.len(list);
+		let ends = *self.tree.nodes.try_index(index.index).or_panic();
+		if ends.kind == BINARY && Binary::of(&ends).operator == operator::RANGE {
+			return self.stretch(list, Binary::of(&ends), scope, at);
+		}
+		let found = self.eval(index.index, scope);
 		if found is Integer {
 			let number = found as Integer;
 			if number.high == 0 && number.low < count.into_u64() {
@@ -8385,6 +8389,40 @@ impl Evaluator {
 		}
 		let shown = if found.is_integer() { self.shown(found) } else { "0".into() };
 		self.error(at, "index {shown} is outside a list of {count}".into())
+	}
+
+	/// `list[from..to]`: the items of `list` from `from` up to `to`, a list that shares them.
+	mut method& stretch(list: usize, ends: Binary, scope: usize, at: usize) -> Value {
+		let from = self.eval(ends.left, scope);
+		let to = self.eval(ends.right, scope);
+		let count = self.store.len(list);
+		if from is Integer && to is Integer {
+			let first = from as Integer;
+			let last = to as Integer;
+			if first.high == 0
+				&& last.high == 0
+				&& first.low <= last.low
+				&& last.low <= count.into_u64()
+			{
+				return Value::List(
+					self.store.sub(
+						list,
+						first.low.into_usize(),
+						last.low.into_usize() - first.low.into_usize(),
+					)
+				);
+			}
+		}
+		if !from.is_integer() {
+			return self.error(self.at(ends.left), self.not_counted(from));
+		}
+		if !to.is_integer() {
+			return self.error(self.at(ends.right), self.not_counted(to));
+		}
+		self.error(
+			at,
+			"`{self.shown(from)}..{self.shown(to)}` is not a part of a list of {count}: a part runs from a first item up to a later one, both inside the list".into(),
+		)
 	}
 
 	mut method& unary(unary: Unary, scope: usize, at: usize) -> Value {
