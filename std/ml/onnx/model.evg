@@ -2,7 +2,7 @@ use std::ideal::{fn_builder::FnBuilder, step::Step, struct_builder::StructBuilde
 use std::ml::{
 	moves::{blank, copied},
 	onnx::{
-		graph::{graph_of, nodes_of, opened},
+		graph::{Side, graph_of, nodes_of, opened},
 		lower::lowered,
 		plan::Plan,
 		shapes::{count_of, field_name},
@@ -11,10 +11,10 @@ use std::ml::{
 };
 
 /// The plan of the whole model `file` holds: every node lowered in order, then each output of
-/// the graph copied to a field named after it.
-ideal fn planned(file: list(Byte)) -> Plan {
+/// the graph copied to a field named after it. `sides` sizes the sides the model leaves open.
+ideal fn planned(file: list(Byte), sides: list(Side)) -> Plan {
 	let graph = graph_of(file);
-	let plan = opened(graph);
+	let plan = opened(graph, sides);
 	for node in nodes_of(graph) {
 		plan = lowered(plan, node);
 	}
@@ -42,7 +42,14 @@ ideal fn planned(file: list(Byte)) -> Plan {
 /// `file` is what `read_file("model.onnx")` gave. A model `std::ml` cannot run is a compile
 /// error that names the operator or the form it is not built for.
 ideal fn Model(file: list(Byte)) -> type {
-	let plan = planned(file).sharing();
+	SizedModel(file, [])
+}
+
+/// `Model` for a file that leaves sides of its inputs open under names, as one exported for
+/// sound of any length does: `sides` gives each such name the size this program runs it at,
+/// `[Side { name: "num_samples", size: 160000 }]`, and the model is compiled for that shape.
+ideal fn SizedModel(file: list(Byte), sides: list(Side)) -> type {
+	let plan = planned(file, sides).sharing();
 	let fields = StructBuilder::new();
 	let zeros: list(Value) = [];
 	for at in 0..plan.fields.len {

@@ -118,6 +118,29 @@ ideal fn summed(before: Integer, width: Integer, after: Integer) -> fn(
 	}
 }
 
+/// A kernel that gives the mean of a tensor of `before` by `width` by `after` numbers along its
+/// middle axis: `summed`, over how many were added.
+ideal fn averaged(before: Integer, width: Integer, after: Integer) -> fn(
+	&const Tensor(before * width * after),
+	&mut Tensor(before * after),
+)
+	where 1 <= width && width <= 16777216
+{
+	fn(x: &const Tensor(before * width * after), y: &mut Tensor(before * after)) {
+		let wide: u32 = width;
+		let count = wide.into_f32();
+		for i in 0..before {
+			for k in 0..after {
+				let sum: f32 = 0.0;
+				for j in 0..width {
+					sum += x.values[(i * width + j) * after + k];
+				}
+				y.values[i * after + k] = sum / count;
+			}
+		}
+	}
+}
+
 /// A kernel that writes the `count` numbers of `weights` into a tensor, as a model's constant
 /// is made ready once for the kernels that read tensors.
 ideal fn filled(count: Integer) -> fn(Weights, &mut Tensor(count)) {

@@ -48,8 +48,8 @@ ideal fn rows(layouts: list(list(Integer))) -> list(Integer) {
 	rows
 }
 
-/// A playback stream the server has made: the `channel` its audio packets carry, and the
-/// channels and rate of the 16-bit samples it takes.
+/// A playback or record stream the server has made: the `channel` its audio packets carry, and
+/// the channels and rate of the 16-bit samples it takes or gives.
 type Stream = struct {
 	channel: u32;
 	channels: Channels;
@@ -107,6 +107,49 @@ impl Stream {
 			return Result::Err(PulseError::Unreadable(Command::CreatePlaybackStream()));
 		}
 		session.granted = missing.min(Packet::MOST);
+		Result::Ok(Stream { channel: channel, channels: channels, rate: rate })
+	}
+
+	/// Queues a request for a stream named `name` that records `source`, the default source
+	/// when that is empty, in fragments of `fragment` bytes.
+	fn ask_record(
+		session: &mut Session,
+		name: str,
+		source: str,
+		channels: Channels,
+		rate: Rate,
+		fragment: u32,
+	) {
+		let count = channels.count.into_u8();
+		let request = session.request(Command::CreateRecordStream());
+		request.sample_spec(S16LE, count, rate.hertz);
+		request.channel_map(positions(channels).as_str());
+		request.u32(DEFAULT);
+		if source.len == 0 {
+			request.null();
+		} else {
+			request.text(source);
+		}
+		request.u32(DEFAULT);
+		request.boolean(false);
+		request.u32(fragment);
+		for flag in 0..9 {
+			request.boolean(false);
+		}
+		request.properties("media.name", name);
+		request.u32(DEFAULT);
+		session.queue(request);
+	}
+
+	/// The stream the server's `reply` to `ask_record` made.
+	fn recording(reply: &Reply, channels: Channels, rate: Rate) -> Result<Stream, PulseError> {
+		let reader = Reader::over(reply.body.as_str());
+		reader.u32();
+		reader.u32();
+		let channel = reader.u32();
+		if reader.failed {
+			return Result::Err(PulseError::Unreadable(Command::CreateRecordStream()));
+		}
 		Result::Ok(Stream { channel: channel, channels: channels, rate: rate })
 	}
 

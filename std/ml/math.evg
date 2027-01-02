@@ -1,4 +1,5 @@
 use std::ml::numbers::nearest;
+use std::trig::trig;
 
 /// The polynomial `a + b`, each a list of whole coefficients, lowest power first.
 ideal fn added(a: list(Integer), b: list(Integer)) -> list(Integer) {
@@ -342,6 +343,157 @@ fn ln(x: f32) -> f32 {
 	let e = twos.into_f32();
 	let s = (m - 1.0) / (m + 1.0);
 	e * LN2_HIGH + (e * LN2_LOW + s * series(odd_reciprocals(LN_TERMS))(s * s))
+}
+
+/// How many terms of `1 + r + r^2 / 2 + r^3 / 6 + ..` are within one part in `parts` of `e^r`
+/// for every `r` within 0.347 of zero, which is half of `ln(2)` and a little: what is left after
+/// the term in `r^n` is under `2 * 0.347^(n + 1) / (n + 1)!`.
+ideal fn exp_terms(parts: Integer) -> Integer {
+	let terms = 1;
+	let reach = 347;
+	let unit = 1000;
+	let factorial = 1;
+	while 2 * reach * parts > unit * factorial {
+		terms = terms + 1;
+		reach = reach * 347;
+		unit = unit * 1000;
+		factorial = factorial * terms;
+	}
+	terms
+}
+
+/// The bits of the `f32`s nearest `1`, `1`, `1 / 2`, `1 / 6` and so on, `count` of them.
+ideal fn factorial_reciprocals(count: Integer) -> list(Integer) {
+	let made: list(Integer) = [];
+	let factorial = 1;
+	for at in 0..count {
+		made = made ++ [nearest(0, 1, factorial, "a coefficient")];
+		factorial = factorial * (at + 1);
+	}
+	made
+}
+
+const PER_LN2: f32 = 1.0 / (LN2_HIGH + LN2_LOW);
+
+/// `e^x` in single precision, within one part in a million and its rounding: zero below -87
+/// and held at `e^88` above 88, past which single precision has no number.
+///
+/// `x` is `k * ln(2) + r` with `k` whole and `r` within half of `ln(2)` of zero, so `e^x` is
+/// `2^k * e^r`: `e^r` is its series, as many terms as `exp_terms` finds are enough, and `2^k` is
+/// written straight into a float's exponent.
+fn exp(x: f32) -> f32 {
+	if x != x {
+		return x;
+	}
+	if x < -87.0 {
+		return 0.0;
+	}
+	let held = x.min(88.0);
+	let turns = held * PER_LN2;
+	let whole = (if turns < 0.0 { turns - 0.5 } else { turns + 0.5 }).into_i32_trunc();
+	let k = whole.max(-126).min(127);
+	let e = k.into_f32();
+	let r = held - e * LN2_HIGH - e * LN2_LOW;
+	series(factorial_reciprocals(exp_terms(PARTS)))(r)
+		* ((k + 127).into_u32_bits() << 23).into_f32_bits()
+}
+
+/// The least number of eighths from zero past which the error function is within one part in
+/// `parts` of one, so that holding `x` there costs no more than that.
+///
+/// What is left of one at `x` is under `1 / (x * e^(x * x))`, and `e^z` is more than the first
+/// twenty-one terms of its series, `1 + z + z^2 / 2 + ..`: the eighths are the first at which
+/// `x` times those terms reaches `parts`, in whole-number arithmetic with nothing rounded.
+ideal fn erf_limit_eighths(parts: Integer) -> Integer {
+	let eighths = 8;
+	while eighths < 80 {
+		let top = 0;
+		let bottom = 1;
+		let power = 1;
+		for term in 0..21 {
+			if term > 0 {
+				top = top * 64 * term;
+				bottom = bottom * 64 * term;
+				power = power * eighths * eighths;
+			}
+			top = top + power;
+		}
+		if eighths * top >= 8 * parts * bottom {
+			return eighths;
+		}
+		eighths = eighths + 1;
+	}
+	fail("no error function is asked for to one part in ", parts, ": it is one within 10")
+}
+
+/// How many terms of `1 + w / 3 + w^2 / 15 + w^3 / 105 + ..`, each the one before times `w` over
+/// the next odd number, are within one part in `parts` of the whole sum at `w = 2 * x * x` for
+/// `x` of `eighths` eighths. Once the odd number is twice `w` each term is under half the one
+/// before, so what is left is under twice the first term left out. Every term is above zero
+/// and those left out matter less the nearer `x` is to zero, so the count serves from there to
+/// `x`.
+ideal fn erf_terms(parts: Integer, eighths: Integer) -> Integer {
+	let terms = 1;
+	let term = 1;
+	let sum = 1;
+	while true {
+		let odd = 2 * terms + 1;
+		term = term * eighths * eighths;
+		if 16 * odd >= eighths * eighths && 2 * parts * term <= sum * 32 * odd {
+			return terms;
+		}
+		sum = sum * 32 * odd + term;
+		terms = terms + 1;
+	}
+	terms
+}
+
+/// The bits of the `f32`s nearest the first `count` terms `erf_terms` counts at `x` of `eighths`
+/// eighths: the coefficients of the sum as a polynomial in how far `x * x` is on the way to
+/// there, which keeps every one a number single precision has.
+ideal fn erf_coefficients(count: Integer, eighths: Integer) -> list(Integer) {
+	let made: list(Integer) = [];
+	let top = 1;
+	let bottom = 1;
+	for at in 0..count {
+		made = made ++ [nearest(0, top, bottom, "a coefficient")];
+		top = top * eighths * eighths;
+		bottom = bottom * 32 * (2 * at + 3);
+	}
+	made
+}
+
+const ERF_EIGHTHS = erf_limit_eighths(PARTS);
+const TWO_OVER_ROOT_PI: f32 = 1.1283791670955126;
+
+/// The error function in single precision, within a few parts in a million of one: the
+/// `Erf` of ONNX, which a `Gelu` is written with.
+///
+/// `erf(x)` is `2 / sqrt(pi) * x * e^(-x * x) * (1 + w / 3 + w^2 / 15 + ..)` with `w = 2 * x * x`,
+/// a sum of terms all above zero, so nothing is lost taking one from another. `x` is held
+/// where `erf_limit_eighths` finds the function is one, and the sum has as many terms as
+/// `erf_terms` finds are enough there.
+fn erf(x: f32) -> f32 {
+	if x != x {
+		return x;
+	}
+	let limit = (nearest(0, ERF_EIGHTHS, 8, "a limit") as u32).into_f32_bits();
+	let held = x.max(0.0 - limit).min(limit);
+	let z = held * held;
+	let sum = series(erf_coefficients(erf_terms(PARTS, ERF_EIGHTHS), ERF_EIGHTHS))(
+		z / (limit * limit)
+	);
+	held * TWO_OVER_ROOT_PI * exp(0.0 - z) * sum
+}
+
+/// The cosine of `x` radians, worked out in double precision and rounded.
+fn cos(x: f32) -> f32 {
+	trig::cos(x.into_f64()).into_f32()
+}
+
+/// The sine of `x` radians, worked out in double precision and rounded.
+fn sin(x: f32) -> f32 {
+	trig::sin(x.into_f64()).into_f32()
 }
 
 /// The four numbers from `from` of `values`, zeros standing for those past the end.

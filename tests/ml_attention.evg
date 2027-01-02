@@ -1,0 +1,110 @@
+use std::ml::{
+	attention::{attend, embed, likeliest, multiply, softmax, turn},
+	math::{cos, erf, exp, sin},
+	weights::Weights,
+};
+
+/// How far `got` is from `wanted`, as a part of `wanted` or of one, whichever is larger.
+fn off(got: f32, wanted: f32) -> f32 {
+	(got - wanted).abs() / wanted.abs().max(1.0)
+}
+
+/// The kernels attention is made of, against the same sums worked out in Python with
+/// `math.exp`: the numbers wanted are written to nine digits.
+fn main() {
+	let worst = off(exp(1.0), 2.71828183)
+		.max(off(exp(-10.5), 0.0000275364493))
+		.max(off(exp(20.25), 622964442.0))
+		.max(off(exp(0.0), 1.0))
+		.max(off(exp(-0.3), 0.740818221));
+	print("exp within 0.000002: {worst < 0.000002}, below -87 {exp(-100.0)}\n");
+	let y: array(f32, 5) = [1.0, 2.0, 3.0, -1.0, 0.5];
+	softmax(&mut y[0..5], 5);
+	let wanted: array(f32, 5) = [
+		0.0843938556, 0.229406284, 0.623590933, 0.0114214663, 0.0511874609,
+	];
+	worst = 0.0;
+	for i in 0..5 {
+		worst = worst.max(off(y[i], wanted[i]));
+	}
+	print("softmax within 0.000002: {worst < 0.000002}\n");
+	let m: array(f32, 6) = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+	let n: array(f32, 6) = [0.5, -1.0, 2.0, 1.5, 0.25, -0.75];
+	let p: array(f32, 4) = [0.0; 4];
+	multiply(&m[0..6], 6, 3, &n[0..6], 6, 2, &mut p[0..4], 4);
+	print("multiplied {p[0]} {p[1]} {p[2]} {p[3]}\n");
+	let query: array(f32, 2) = [1.0, 2.0];
+	let weights: array(f32, 3) = [0.0; 3];
+	let out: array(f32, 2) = [0.0; 2];
+	attend(
+		&query[0..2],
+		2,
+		&m[0..6],
+		6,
+		&n[0..6],
+		6,
+		2,
+		3,
+		0.5,
+		&mut weights[0..3],
+		&mut out[0..2],
+	);
+	worst = off(out[0], 0.33338868)
+		.max(off(out[1], -0.644132059))
+		.max(off(weights[0], 0.00235563308))
+		.max(off(weights[2], 0.950330212));
+	print("attended within 0.000002: {worst < 0.000002}\n");
+	attend(
+		&query[0..2],
+		2,
+		&m[0..6],
+		6,
+		&n[0..6],
+		6,
+		2,
+		1,
+		0.5,
+		&mut weights[0..1],
+		&mut out[0..2],
+	);
+	print("one row seen {out[0]} {out[1]}\n");
+	let table: Weights = [0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 128, 64];
+	let found = embed(table, 1, &mut out[0..2], 2);
+	let missing = embed(table, 2, &mut out[0..2], 2);
+	print("embedded {found} {out[0]} {out[1]}, past the end {missing}\n");
+	let at: array(f32, 10) = [0.0, 0.05, 0.3, 0.9, -1.7, 2.4, 3.2, -3.9, 6.0, -40.0];
+	let erfs: array(f32, 10) = [
+		0.000000000, 0.056371978, 0.328626759, 0.796908212, -0.983790459, 0.999311486, 0.999993974,
+		-0.999999965, 1.000000000, -1.000000000,
+	];
+	worst = 0.0;
+	for i in 0..10 {
+		worst = worst.max(off(erf(at[i]), erfs[i]));
+	}
+	print("erf within 0.000003: {worst < 0.000003}\n");
+	let angles: array(f32, 6) = [0.0, 0.5, -2.0, 7.0, 100.25, -412.0];
+	let cosines: array(f32, 6) = [
+		1.000000000, 0.877582562, -0.416146837, 0.753902254, 0.960788331, -0.899853679,
+	];
+	let sines: array(f32, 6) = [
+		0.000000000, 0.479425539, -0.909297427, 0.656986599, -0.277282856, 0.436191881,
+	];
+	worst = 0.0;
+	for i in 0..6 {
+		worst = worst.max(off(cos(angles[i]), cosines[i])).max(off(sin(angles[i]), sines[i]));
+	}
+	print("cos and sin within 0.00002: {worst < 0.00002}\n");
+	let pairs: array(f32, 4) = [1.0, 0.0, 0.0, 2.0];
+	let quarter_cos: array(f32, 2) = [0.0, 0.0];
+	let quarter_sin: array(f32, 2) = [1.0, -1.0];
+	turn(&mut pairs[0..4], &quarter_cos[0..2], &quarter_sin[0..2], 2);
+	print("turned {pairs[0]} {pairs[1]} {pairs[2]} {pairs[3]}\n");
+	let rows: Weights = [
+		0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 128, 191, 0, 0, 128, 191,
+	];
+	let state: array(f32, 2) = [0.25, 0.5];
+	let other: array(f32, 2) = [-1.0, -3.0];
+	print(
+		"likeliest {likeliest(rows, &state[0..2], 2)} {likeliest(rows, &other[0..2], 2)}, of none {likeliest(rows.slice(0, 4), &state[0..2], 2)}\n"
+	);
+}

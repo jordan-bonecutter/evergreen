@@ -1,0 +1,130 @@
+/// What a stretch of sound did to what is being said.
+type Heard = pattern { Nothing, More, Ended };
+
+/// How much quiet ends what is being said, how much more sound it takes before the transcript
+/// so far is worth showing again, and the most that is said at once, in samples at 16 kHz: a
+/// second and a half, two seconds and ten. A shorter pause cuts a sentence at its commas, and
+/// the model reads a few words alone worse than it reads them in their sentence.
+const PAUSE = 24000;
+const AGAIN = 32000;
+const MOST = 160000;
+
+/// How many stretches of sound from before speech started are kept to start it with, so the
+/// first sound of a word is not lost to the time it takes to notice it.
+const KEPT = 3;
+
+/// Finds speech in what a microphone hears, a tenth of a second at a time.
+///
+/// The level of a stretch is the root of the mean square of its samples after a filter that
+/// takes away what changes slowly, so a microphone that rests away from zero, or drifts back
+/// to it as one does for a second after it wakes, does not count as sound. `floor` follows the
+/// level of the room: it drops to any quieter stretch at once and rises by a fiftieth a
+/// stretch while nothing is being said. Speech starts at two stretches in a row above `1.6 *
+/// floor + 0.003`, and ends at `PAUSE` of stretches below it or at `MOST`. A laptop microphone
+/// in a quiet room measured 0.017 to 0.024 from stretch to stretch with nothing said, so a
+/// rule of 1.6 times the quietest is above all of that and well below a voice. A stretch whose
+/// mean is a quarter of full scale is the microphone waking, and is not heard at all.
+type Listener = struct {
+	said: Vec<f32>;
+	ended: Vec<f32>;
+	before: Vec<f32>;
+	speaking: bool;
+	loud: usize;
+	quiet: usize;
+	shown: usize;
+	floor: f32;
+	last: f32;
+	passed: f32;
+};
+
+fn copied(sound: &Vec<f32>) -> Vec<f32> {
+	let made = Vec<f32>::new();
+	for at in 0..sound.len {
+		made.push(sound[at]);
+	}
+	made
+}
+
+impl Listener {
+	fn new() -> Self {
+		Self {
+			said: Vec<f32>::new(),
+			ended: Vec<f32>::new(),
+			before: Vec<f32>::new(),
+			speaking: false,
+			loud: 0,
+			quiet: 0,
+			shown: 0,
+			floor: 1.0,
+			last: 0.0,
+			passed: 0.0,
+		}
+	}
+
+	/// The level of `sound` with what changes slowly taken away, or nothing for a stretch that
+	/// is the microphone waking.
+	mut method& level(sound: &Vec<f32>) -> Option<f32> {
+		let sum: f32 = 0.0;
+		let squares: f32 = 0.0;
+		for at in 0..sound.len {
+			let passed = sound[at] - self.last + 0.95 * self.passed;
+			self.last = sound[at];
+			self.passed = passed;
+			sum += sound[at];
+			squares += passed * passed;
+		}
+		let count = sound.len.max(1).into_u32_trunc().into_f32();
+		if (sum / count).abs() > 0.25 {
+			return Option::None();
+		}
+		Option::Some((squares / count).sqrt())
+	}
+
+	/// Takes the next stretch of sound. `More` says `said` has grown enough to show again;
+	/// `Ended` says what was being said is over and is in `ended`.
+	mut method& take(sound: &Vec<f32>) -> Heard {
+		let measured = self.level(sound);
+		if measured is None {
+			return Heard::Nothing();
+		}
+		let level = measured as Some;
+		let above = level > 1.6 * self.floor + 0.003;
+		if !self.speaking {
+			self.floor = level.min(self.floor * 1.02 + 0.00001);
+			self.loud = if above { self.loud + 1 } else { 0 };
+			for at in 0..sound.len {
+				self.before.push(sound[at]);
+			}
+			if self.loud >= 2 {
+				self.speaking = true;
+				self.quiet = 0;
+				self.shown = 0;
+				self.said = copied(&self.before);
+				self.before = Vec<f32>::new();
+			} else if self.before.len > KEPT * sound.len {
+				let kept = Vec<f32>::new();
+				for at in sound.len..self.before.len {
+					kept.push(self.before[at]);
+				}
+				self.before = kept;
+			}
+			return Heard::Nothing();
+		}
+		for at in 0..sound.len {
+			self.said.push(sound[at]);
+		}
+		self.quiet = if above { 0 } else { self.quiet + sound.len };
+		if self.quiet >= PAUSE || self.said.len >= MOST {
+			self.ended = copied(&self.said);
+			self.said = Vec<f32>::new();
+			self.speaking = false;
+			self.loud = 0;
+			return Heard::Ended();
+		}
+		if self.said.len - self.shown >= AGAIN {
+			self.shown = self.said.len;
+			return Heard::More();
+		}
+		Heard::Nothing()
+	}
+}

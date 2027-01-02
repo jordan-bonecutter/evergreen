@@ -1,4 +1,5 @@
 use std::ml::{
+	attention::{multiply, softmax},
 	blocked::Blocks,
 	dense::{WIDEST, add_runs_32, add_runs_8},
 	gru::{Gru, gated},
@@ -277,6 +278,139 @@ fn normalize(
 	}
 	for i in whole..width {
 		y[i] = (x[i] - mean) * inverse * scale.at(i) + shift.at(i);
+	}
+}
+
+/// A kernel for ONNX's `InstanceNormalization` over one item of `channels` planes of `plane`
+/// numbers: each plane with its mean taken away, divided by its spread, times its channel's
+/// `scale` and plus its `shift`. The sums are kept in double precision, so a plane of a million
+/// numbers loses nothing in the adding.
+ideal fn instanced(channels: Integer, plane: Integer) -> fn(
+	&const Tensor(channels * plane),
+	Weights,
+	Weights,
+	Weights,
+	&mut Tensor(channels * plane),
+)
+	where 1 <= plane && plane <= 1073741824
+{
+	fn(
+		x: &const Tensor(channels * plane),
+		scale: Weights,
+		shift: Weights,
+		epsilon: Weights,
+		y: &mut Tensor(channels * plane),
+	)
+		where scale.len == 4 * channels && shift.len == 4 * channels && epsilon.len == 4
+	{
+		let size: u32 = plane;
+		let count = size.into_f64();
+		for channel in 0..channels {
+			let sum: f64 = 0.0;
+			for i in 0..plane {
+				sum += x.values[channel * plane + i].into_f64();
+			}
+			let mean = sum / count;
+			let square: f64 = 0.0;
+			for i in 0..plane {
+				let away = x.values[channel * plane + i].into_f64() - mean;
+				square += away * away;
+			}
+			let middle = mean.into_f32();
+			let spread = (square / count).into_f32() + epsilon.at(0);
+			let by = scale.at(channel) / spread.sqrt();
+			let lift = shift.at(channel);
+			for i in 0..plane {
+				y.values[channel * plane + i] = (x.values[channel * plane + i] - middle) * by
+					+ lift;
+			}
+		}
+	}
+}
+
+/// A kernel for ONNX's `Softmax` along the last axis: each of `rows` rows of `width` numbers
+/// becomes its softmax.
+ideal fn softmaxed(rows: Integer, width: Integer) -> fn(
+	&const Tensor(rows * width),
+	&mut Tensor(rows * width),
+)
+	where width <= 1073741824
+{
+	fn(x: &const Tensor(rows * width), y: &mut Tensor(rows * width)) {
+		for row in 0..rows {
+			copy(
+				x.part(row * width, row * width + width),
+				y.part(row * width, row * width + width),
+				width,
+			);
+			softmax(y.part(row * width, row * width + width), width);
+		}
+	}
+}
+
+/// A kernel for ONNX's `MatMul` of two tensors the model computes: `stack` pairs of matrices,
+/// `rows` rows of `inner` numbers times `inner` rows of `columns`.
+ideal fn multiplied_pairs(stack: Integer, rows: Integer, inner: Integer, columns: Integer) -> fn(
+	&const Tensor(stack * rows * inner),
+	&const Tensor(stack * inner * columns),
+	&mut Tensor(stack * rows * columns),
+)
+	where 1 <= inner && 1 <= columns
+	where rows * inner <= 1073741824 && inner * columns <= 1073741824
+	where rows * columns <= 1073741824
+{
+	fn(
+		a: &const Tensor(stack * rows * inner),
+		b: &const Tensor(stack * inner * columns),
+		y: &mut Tensor(stack * rows * columns),
+	) {
+		for pair in 0..stack {
+			multiply(
+				a.part(pair * (rows * inner), pair * (rows * inner) + rows * inner),
+				rows * inner,
+				inner,
+				b.part(pair * (inner * columns), pair * (inner * columns) + inner * columns),
+				inner * columns,
+				columns,
+				y.part(pair * (rows * columns), pair * (rows * columns) + rows * columns),
+				rows * columns,
+			);
+		}
+	}
+}
+
+/// A kernel for a convolution along one axis with nothing padded: `positions` windows of `taps`
+/// places of `channels` numbers, each `step` places after the one before, out of a signal laid
+/// out place by place, and each window through a matrix of `maps` rows laid out by `blocked`,
+/// `bias` added. A window is one run of the signal, so a map's sum is one row of a dense layer.
+ideal fn windowed(
+	width: Integer,
+	positions: Integer,
+	step: Integer,
+	channels: Integer,
+	taps: Integer,
+	maps: Integer,
+) -> fn(&const Tensor(width * channels), Weights, Weights, &mut Tensor(positions * maps))
+	where taps * channels <= WIDEST && maps <= WIDEST && 1 <= step && 1 <= taps
+	where 1 <= positions && (positions - 1) * step + taps <= width
+{
+	fn(
+		x: &const Tensor(width * channels),
+		weights: Weights,
+		bias: Weights,
+		y: &mut Tensor(positions * maps),
+	)
+		where weights.len == 4 * (taps * channels) * maps && bias.len == 4 * maps
+	{
+		let matrix = Blocks { weights: weights, inputs: taps * channels, outputs: maps };
+		for position in 0..positions {
+			let from = position * step * channels;
+			matrix.product(
+				x.part(from, from + taps * channels),
+				bias,
+				y.part(position * maps, position * maps + maps),
+			);
+		}
 	}
 }
 

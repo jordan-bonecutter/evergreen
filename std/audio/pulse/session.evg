@@ -16,13 +16,14 @@ const HEADER = 20;
 /// The native protocol without its socket. Requests wait in `unsent` for a client to write, the
 /// server's bytes come in through `received`, and `answer` and `room` give what was waited for or
 /// the `Want` that must be met first. `Client` drives one over a blocking socket, `AsyncClient`
-/// from futures.
+/// from futures. The audio a record stream captured waits in `heard` for `take`.
 type Session = struct {
 	tag: u32;
 	asked: Command;
 	inbox: String;
 	outbox: String;
 	granted: usize;
+	heard: String;
 };
 
 fn rest(bytes: str, count: usize) -> String {
@@ -40,6 +41,7 @@ impl Session {
 			inbox: String::new(),
 			outbox: String::new(),
 			granted: 0,
+			heard: String::new(),
 		};
 		let auth = session.request(Command::Auth());
 		auth.u32(VERSION);
@@ -114,6 +116,30 @@ impl Session {
 		Result::Ok(Step<Want, ()>::Done(()))
 	}
 
+	/// Done once everything queued is sent and audio a record stream captured has come.
+	mut method& audio() -> Result<Step<Want, ()>, PulseError> {
+		if self.outbox.len() > 0 {
+			return Result::Ok(Step<Want, ()>::Again(Want::Send()));
+		}
+		while self.heard.len() == 0 {
+			let next = self.packet()?;
+			if next is None && self.heard.len() == 0 {
+				return Result::Ok(Step<Want, ()>::Again(Want::Receive()));
+			}
+		}
+		Result::Ok(Step<Want, ()>::Done(()))
+	}
+
+	/// The captured audio that has come, as many whole frames of `frame` bytes as there are;
+	/// what is left of a frame waits for its rest.
+	mut method& take(frame: usize) -> String {
+		let whole = self.heard.len() / frame.max(1) * frame;
+		let taken = String::new();
+		taken.push_str(self.heard.as_str().slice(0, whole.min(self.heard.len())));
+		self.heard = rest(self.heard.as_str(), whole);
+		taken
+	}
+
 	/// Queues as much of `audio` for stream `channel` as the server asked for, in whole frames of
 	/// `frame` bytes, and gives how many bytes it took: at least one frame's worth when it asked
 	/// for less.
@@ -144,6 +170,9 @@ impl Session {
 			body.push_str(found.payload);
 			let control = found.channel == Packet::CONTROL;
 			self.inbox = rest(self.inbox.as_str(), HEADER + found.payload.len);
+			if !control {
+				self.heard.push_str(body.as_str());
+			}
 			if control {
 				let reader = Reader::over(body.as_str());
 				let command = reader.u32();

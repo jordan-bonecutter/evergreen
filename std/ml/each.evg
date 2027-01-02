@@ -127,6 +127,78 @@ ideal fn zipped(count: Integer, join: fn(f32x4, f32x4) -> f32x4) -> fn(
 	}
 }
 
+/// A kernel that joins a tensor of `outer` runs of `period` numbers with one run of `period`,
+/// each run place by place: a tensor with a row that every one of its rows meets.
+ideal fn joined_each(outer: Integer, period: Integer, join: fn(f32x4, f32x4) -> f32x4) -> fn(
+	&const Tensor(outer * period),
+	&const Tensor(period),
+	&mut Tensor(outer * period),
+) {
+	fn(a: &const Tensor(outer * period), b: &const Tensor(period), y: &mut Tensor(outer * period)) {
+		for block in 0..outer {
+			zipped(period, join)(
+				a.part(block * period, block * period + period),
+				b.part(0, period),
+				y.part(block * period, block * period + period),
+			);
+		}
+	}
+}
+
+/// A kernel that joins a tensor of `outer` by `period` runs of `inner` numbers with a tensor of
+/// `period` numbers, every number of a run with the one of its run's place: a tensor with one
+/// number, or with one for each row or each plane.
+ideal fn joined_runs(
+	outer: Integer,
+	period: Integer,
+	inner: Integer,
+	join: fn(f32x4, f32x4) -> f32x4,
+) -> fn(
+	&const Tensor(outer * period * inner),
+	&const Tensor(period),
+	&mut Tensor(outer * period * inner),
+) {
+	fn(
+		a: &const Tensor(outer * period * inner),
+		b: &const Tensor(period),
+		y: &mut Tensor(outer * period * inner),
+	) {
+		for block in 0..outer {
+			for place in 0..period {
+				let from = (block * period + place) * inner;
+				met(inner, join)(
+					a.part(from, from + inner),
+					b.values[place],
+					y.part(from, from + inner),
+				);
+			}
+		}
+	}
+}
+
+/// `y` becomes each of `count` numbers of `a` joined with `b`, four at a time.
+ideal fn met(count: Integer, join: fn(f32x4, f32x4) -> f32x4) -> fn(
+	&const array_head(f32, n: ideal count),
+	f32,
+	&mut array_head(f32, n: ideal count),
+) {
+	fn(a: &const array_head(f32, n: ideal count), b: f32, y: &mut array_head(f32, n: ideal count)) {
+		let with = f32x4::splat(b);
+		let at: usize = 0;
+		fact inside = at <= count;
+		while at + 4 <= count {
+			f32x4::write_lanes(f32)(
+				join(f32x4::read_lanes(f32)(&a[at..at + 4]), with),
+				&mut y[at..at + 4],
+			);
+			at += 4;
+		}
+		if at < count {
+			four_into(join(four_from(&a[0..count], count, at), with), &mut y[0..count], count, at);
+		}
+	}
+}
+
 /// A kernel that raises each number of a tensor of `count` to the whole power `power`.
 ideal fn raised(count: Integer, power: Integer) -> fn(&const Tensor(count), &mut Tensor(count))
 	where power >= 1
@@ -148,6 +220,21 @@ fn sum(a: f32x4, b: f32x4) -> f32x4 {
 
 fn difference(a: f32x4, b: f32x4) -> f32x4 {
 	a - b
+}
+
+/// `b - a`: a difference whose first number is the one spread over the other's.
+fn taken_from(a: f32x4, b: f32x4) -> f32x4 {
+	b - a
+}
+
+/// `b / a`: a quotient whose first number is the one spread over the other's.
+fn divided_into(a: f32x4, b: f32x4) -> f32x4 {
+	b / a
+}
+
+/// `x` with its sign turned.
+fn negated(x: f32x4) -> f32x4 {
+	f32x4::splat(0.0) - x
 }
 
 fn product(a: f32x4, b: f32x4) -> f32x4 {

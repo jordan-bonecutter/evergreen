@@ -1,0 +1,143 @@
+use listener::{Heard, Listener};
+use speech::{SAMPLES, Speech};
+use std::{
+	audio::{
+		Channels,
+		Error,
+		Frames,
+		Rate,
+		pulse::{client::Client, pulse_error::PulseError, record::Record},
+		wav::decode_wav,
+	},
+	env::try_argument,
+	fs::read_file,
+	io::io_error::IoError,
+	ops::close::abandon,
+	result::Result,
+};
+
+/// The sound of the WAVE file at `path` as the model hears sound: one channel at 16 kHz.
+fn decoded(path: str) -> Result<Frames<f32>, String> {
+	let bytes = read_file(path).map_error(fn(error: IoError) -> String {
+		"{path}: {error}".into()
+	})?;
+	let audio = decode_wav(bytes.as_str()).map_error(fn(error: Error) -> String {
+		"{path}: {error}".into()
+	})?;
+	let rate = Rate::new(16000).expect("16 kHz is a rate");
+	Result::Ok(audio.to_f32().mixed(Channels::MONO).resampled(rate))
+}
+
+/// The transcript of the WAVE file at `path`, ten seconds to a line.
+fn file(path: str) -> Result<(), String> {
+	let sound = decoded(path)?;
+	let speech = Speech::new();
+	let from: usize = 0;
+	while from < sound.samples.len {
+		let heard = Vec<f32>::new();
+		let to = (from + SAMPLES).min(sound.samples.len);
+		for at in from..to {
+			heard.push(sound.samples[at]);
+		}
+		print("{speech.transcribe(&heard)}\n");
+		from = to;
+	}
+	Result::Ok(())
+}
+
+/// Writes what the microphone hears as it is said: a line for each stretch of speech, shown
+/// again every two seconds while it lasts and settled when a pause ends it.
+fn listen() -> Result<(), PulseError> {
+	let client = Client::builder("Evergreen speech").open()?;
+	let rate = Rate::new(16000).expect("16 kHz is a rate");
+	let record = Record::open(client, "microphone", Channels::MONO, rate)?;
+	let heard = hear(&mut record);
+	if heard is Err {
+		abandon(record);
+		return heard;
+	}
+	record.close().map_error(fn(error: IoError) -> PulseError { PulseError::Closing(error) })
+}
+
+/// Shows what `listener` made of a stretch of sound: the transcript so far over the line it
+/// was last shown on, and a line of its own once it has ended.
+fn show(speech: &mut Speech, listener: &Listener, heard: Heard) {
+	let back = String::new();
+	back.push(13);
+	back.push(27);
+	back.push_str("[K");
+	match heard {
+		Nothing => {}
+		More => {
+			print("{back}{speech.transcribe(&listener.said)}");
+		}
+		Ended => {
+			let text = speech.transcribe(&listener.ended);
+			if text.len() > 0 {
+				print("{back}{text}\n");
+			} else {
+				print("{back}");
+			}
+		}
+	}
+}
+
+fn hear(record: &mut Record) -> Result<(), PulseError> {
+	let speech = Speech::new();
+	let listener = Listener::new();
+	print("listening; speak, and end with Ctrl-C\n");
+	while true {
+		let frames = record.read()?;
+		let sound = Vec<f32>::new();
+		for at in 0..frames.samples.len {
+			sound.push(frames.samples[at].into_f32() / 32768.0);
+		}
+		let heard = listener.take(&sound);
+		show(&mut speech, &listener, heard);
+	}
+}
+
+/// What `listen` would show for the WAVE file at `path` heard a tenth of a second at a time
+/// as a laptop's microphone was measured to give sound: most of a second at full scale below
+/// zero while it wakes, a hiss of 0.02 under everything, and the file, which is a quiet
+/// recording, four times as loud. The same finding of speech, with no microphone.
+fn rehearse(path: str) -> Result<(), String> {
+	let sound = decoded(path)?;
+	let speech = Speech::new();
+	let listener = Listener::new();
+	let seed: u32 = 12345;
+	let total = sound.samples.len + 48000;
+	let from: usize = 0;
+	while from < total {
+		let stretch = Vec<f32>::new();
+		for at in from..from + 1600 {
+			seed = seed * 1664525 + 1013904223;
+			let hiss = ((seed >> 8).into_f32() / 8388608.0 - 1.0) * 0.035;
+			let waking: f32 = if at < 11200 { -1.0 } else { 0.0 };
+			let said = if at >= 24000 && at - 24000 < sound.samples.len {
+				4.0 * sound.samples[at - 24000]
+			} else {
+				0.0
+			};
+			stretch.push(said + hiss + waking);
+		}
+		let heard = listener.take(&stretch);
+		show(&mut speech, &listener, heard);
+		from += 1600;
+	}
+	Result::Ok(())
+}
+
+/// `speech` listens to the microphone; `speech FILE.wav` writes what is said in a file, and
+/// `speech rehearse FILE.wav` what listening would show if the file were spoken.
+fn main() -> Result<(), String> {
+	let path = try_argument(1);
+	let second = try_argument(2);
+	if path is Some && second is Some && (path as Some) == "rehearse" {
+		return rehearse(second as Some);
+	}
+	if path is Some {
+		return file(path as Some);
+	}
+	listen().map_error(fn(error: PulseError) -> String { "{error}".into() })
+}
