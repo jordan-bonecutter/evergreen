@@ -1,5 +1,5 @@
 type WordSet = struct {
-	chunks: array(usize, 8);
+	chunks: array(u64, 8);
 	rest: bool;
 };
 
@@ -12,7 +12,7 @@ impl WordSet {
 	}
 
 	fn every() -> Self {
-		Self { chunks: [usize::MAX; 8], rest: true }
+		Self { chunks: [u64::MAX; 8], rest: true }
 	}
 
 	fn single(word: usize) -> Self {
@@ -29,7 +29,8 @@ impl WordSet {
 			if first <= high && low <= last {
 				let from = first.max(low) - low;
 				let to = last.min(high) - low;
-				words.chunks[i] = (usize::MAX << from) & (usize::MAX >> (63 - to));
+				words.chunks[i] = (u64::MAX << from.into_u64())
+					& (u64::MAX >> (63 - to).into_u64());
 			}
 		}
 		words.rest = last >= COUNT;
@@ -40,7 +41,7 @@ impl WordSet {
 		if word >= COUNT {
 			return self.rest;
 		}
-		(self.chunks[word / 64] >> (word % 64)) & 1 != 0
+		(self.chunks[word / 64] >> (word % 64).into_u64()) & 1 != 0
 	}
 
 	method& is_empty() -> bool {
@@ -60,7 +61,7 @@ impl WordSet {
 			return false;
 		}
 		for i in 0..CHUNKS {
-			if self.chunks[i] != usize::MAX {
+			if self.chunks[i] != u64::MAX {
 				return false;
 			}
 		}
@@ -71,7 +72,7 @@ impl WordSet {
 		if word >= COUNT {
 			self.rest = true;
 		} else {
-			self.chunks[word / 64] = self.chunks[word / 64] | (1 << (word % 64));
+			self.chunks[word / 64] = self.chunks[word / 64] | (1 << (word % 64).into_u64());
 		}
 	}
 
@@ -107,11 +108,11 @@ impl WordSet {
 			let chunk = self.chunks[i];
 			let to = i + whole;
 			if chunk != 0 && to < CHUNKS {
-				moved.chunks[to] = moved.chunks[to] | (chunk << part);
+				moved.chunks[to] = moved.chunks[to] | (chunk << part.into_u64());
 			} else if chunk != 0 {
 				moved.rest = true;
 			}
-			let high: usize = if part == 0 { 0 } else { chunk >> (64 - part) };
+			let high: u64 = if part == 0 { 0 } else { chunk >> (64 - part).into_u64() };
 			if high != 0 && to + 1 < CHUNKS {
 				moved.chunks[to + 1] = moved.chunks[to + 1] | high;
 			} else if high != 0 {

@@ -937,7 +937,9 @@ What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 it the shared object's symbol `name`. `f` captures nothing, and takes and
 gives numbers, `bool`s or references; taking anything C could forge, or
 having a `where`, needs a `by {trustme}` function. It needs a platform C can
-call into (a shared object, iOS). See `doc/ARCHITECTURE.md`, "A shared
+call into (a shared object, iOS). `export_data("name", fill)` makes the symbol
+`name` a datum instead: the `T` that `fill: fn(&mut T)` takes, zeroed and then
+filled by `fill` when the object is loaded. See `doc/ARCHITECTURE.md`, "A shared
 object". For Evergreen's own calls, `f as fn(A, B) -> R` is a function
 pointer, called as `p(a, b)`; see `doc/LAMBDAS.md`, "Function pointers".
 
@@ -1495,10 +1497,10 @@ any size lives in one of the machine's `float_registers`, here an `xmm`. A
 vector has a register while it is a local of its own; a field of a struct
 stays in memory, and so does a vector that is alive across a call.
 
-wasm32 defines the same names without vector instructions: there a vector is
-a struct of two `u64`s and each operation is integer arithmetic
-(`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
-on both, and `tests/vectors.evg` prints the same on both.
+wasm32 and arm32 define the same names without vector instructions: there a
+vector is a struct of two `u64`s and each operation is integer arithmetic
+(`machines/parts/word_lanes/vector.evg`, `lanes.evg`). A program that uses
+vectors runs on all of them, and `tests/vectors.evg` prints the same on each.
 
 `--machine x86_64/v3` is the x86_64 with AVX2 (the psABI's x86-64-v3). The
 same programs run on it with every float and vector instruction VEX-encoded,
@@ -1540,6 +1542,31 @@ fn block_at(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len -
     *(&bytes.data[at..at + 16] as &const u8x16)
 }
 ```
+
+## Operations a machine computes in software
+
+A machine has no instruction for some operations its types must still have:
+a 64-bit sum on a machine whose registers hold 32 bits, say. Such an
+operation names the function that computes it:
+
+```evg
+method add(other: Self) -> Self
+    ensures (MIN <= self + other && self + other <= MAX) => result == self + other
+    by {trustme}
+    = soft_op(fn(self: Self, other: Self) -> Self {
+        let a = self.halves();
+        let b = other.halves();
+        made(a.low + b.low, sum_high(a.low, b.low, a.high, b.high))
+    }, fold: fold::sum);
+```
+
+`soft_op` takes the function, then `fold:` and `corners:` as `register_op`
+does. To the program it is an operation like any other: a proposition may
+use it, its `fold:` computes it at compile time, and the verifier reads its
+`ensures` and never its body. Once the program is checked, each use
+becomes a call of the function, which is inlined or not as any call is. The
+function takes and gives the operation's own types. `machines/arm32/` builds
+`u64` and `i64` this way, from operations on their two `u32` halves.
 
 ## Stack machines
 

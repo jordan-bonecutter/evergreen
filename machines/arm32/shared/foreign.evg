@@ -1,0 +1,410 @@
+use machine::{asm::*, float_ops::single_out, machine::{call, jump}, register::*, types::*};
+
+const ARGUMENTS: list(Register) = [R0, R1, R2, R3];
+const SPARES: list(Register) = [R4, R5, R6, R7, R8, R9];
+const FLOATS: list(Register) = [Q0, Q1, Q2, Q3, Q4, Q5, Q6];
+const IN_REGISTERS: Integer = 4;
+const CLOBBERED: list(Register) = [R0, R1, R2, R3, Q0, Q1, Q2, Q3];
+const WORD: Register = R0;
+const FLOAT: Register = Q0;
+
+const RUNTIME_AT: Integer = 0;
+const NOTHING_AT: Integer = 4;
+const STORAGE_AT: Integer = 8;
+const HOST_AT: Integer = 12;
+const CONTEXT: Integer = 16;
+const SAVES: Integer = 4 * IN_REGISTERS;
+const KEPT: Integer = 88;
+const STACK_TOP_AT: Integer = 256;
+const STACK_RESUME_AT: Integer = 260;
+const RUNNING: Integer = 1;
+
+const CALL_IP: list(Byte) = [0x3C, 0xFF, 0x2F, 0xE1];
+const RETURN: list(Byte) = [0x1E, 0xFF, 0x2F, 0xE1];
+const PUSH_R4_LR: list(Byte) = [0x10, 0x40, 0x2D, 0xE9];
+const POP_R4_PC: list(Byte) = [0x10, 0x80, 0xBD, 0xE8];
+const DOUBLE_FROM_RESULT: list(Byte) = [0x10, 0x0B, 0x41, 0xEC];
+
+/// A `w` is a word, an `s` a single and an `f` a double. This is the soft-float convention
+/// (`armeabi-v7a`, "softfp"): C takes and gives every float in core registers and on the stack,
+/// a single as one word and a double as two.
+ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
+	kinds[index] == "f"[0] || kinds[index] == "s"[0]
+}
+
+ideal fn doubled(kinds: list(Byte), index: Integer) -> Boolean {
+	kinds[index] == "f"[0]
+}
+
+ideal fn even(value: Integer) -> Integer {
+	(value + 1) / 2 * 2
+}
+
+/// Where C's convention puts each argument: 0 to 3 for a core register, which for a double is
+/// the first of an even pair, and 4 + n for word n of the stack. A double on the stack starts
+/// on an even word, and once one argument is on the stack every later one is.
+ideal fn located(kinds: list(Byte)) -> list(Integer) {
+	let all: list(Integer) = [];
+	let next = 0;
+	let stacked = 0;
+	for i in 0..kinds.len() {
+		if doubled(kinds, i) && even(next) < IN_REGISTERS {
+			all = all ++ [even(next)];
+			next = even(next) + 2;
+		} else if doubled(kinds, i) {
+			all = all ++ [IN_REGISTERS + even(stacked)];
+			next = IN_REGISTERS;
+			stacked = even(stacked) + 2;
+		} else if next < IN_REGISTERS {
+			all = all ++ [next];
+			next = next + 1;
+		} else {
+			all = all ++ [IN_REGISTERS + stacked];
+			stacked = stacked + 1;
+		}
+	}
+	all
+}
+
+ideal fn stack_words(kinds: list(Byte)) -> Integer {
+	let at = located(kinds);
+	let words = 0;
+	for i in 0..kinds.len() {
+		let end = at[i] - IN_REGISTERS + (if doubled(kinds, i) { 2 } else { 1 });
+		if end > words {
+			words = end;
+		}
+	}
+	words
+}
+
+ideal fn earlier(kinds: list(Byte), index: Integer) -> Integer {
+	let count = 0;
+	for i in 0..index {
+		if floating(kinds, i) {
+			count = count + 1;
+		}
+	}
+	count
+}
+
+/// How many words before `index` go on the stack.
+ideal fn spared(kinds: list(Byte), index: Integer) -> Integer {
+	let at = located(kinds);
+	let count = 0;
+	for i in 0..index {
+		if !floating(kinds, i) && at[i] >= IN_REGISTERS {
+			count = count + 1;
+		}
+	}
+	count
+}
+
+/// The register each argument is in when the call starts: a word in its own argument register,
+/// or in a spare one that `convention` stores on the stack, and a float in a float register,
+/// which `convention` moves to the core registers or the stack C reads it from.
+ideal fn places(kinds: list(Byte)) -> list(Register) {
+	let at = located(kinds);
+	let all: list(Register) = [];
+	for i in 0..kinds.len() {
+		if floating(kinds, i) && earlier(kinds, i) >= FLOATS.len() {
+			fail("a foreign function takes at most ", FLOATS.len(), " floats");
+		}
+		if !floating(kinds, i) && at[i] >= IN_REGISTERS && spared(kinds, i) >= SPARES.len() {
+			fail("a foreign function takes at most ", SPARES.len(), " words on the stack");
+		}
+		all = all
+			++ [
+				if floating(kinds, i) {
+					FLOATS[earlier(kinds, i)]
+				} else if at[i] < IN_REGISTERS {
+					ARGUMENTS[at[i]]
+				} else {
+					SPARES[spared(kinds, i)]
+				}
+			];
+	}
+	all
+}
+
+/// `vmov low, high, d`: a double's two words to two core registers.
+ideal fn double_out(low: Register, high: Register, from: Register) -> list(Byte) {
+	word(0xEC500B10 | (high.code << 16) | (low.code << 12) | scalar(from))
+}
+
+ideal fn convention(target: list(Byte), kinds: list(Byte)) -> list(Byte) {
+	let from = places(kinds);
+	let at = located(kinds);
+	let room = even(stack_words(kinds)) * 4;
+	let given: list(Byte) = [];
+	for i in 0..kinds.len() {
+		if at[i] >= IN_REGISTERS {
+			given = given
+				++ access(
+					false,
+					from[i],
+					SP,
+					4 * (at[i] - IN_REGISTERS),
+					if doubled(kinds, i) { 8 } else { 4 },
+				);
+		} else if doubled(kinds, i) {
+			given = given ++ double_out(ARGUMENTS[at[i]], ARGUMENTS[at[i] + 1], from[i]);
+		} else if floating(kinds, i) {
+			given = given ++ single_out(ARGUMENTS[at[i]], from[i]);
+		}
+	}
+	if room == 0 {
+		return crossed(given ++ target ++ CALL_IP ++ DOUBLE_FROM_RESULT);
+	}
+	crossed(
+		add_ri(SP, SP, -room)
+			++ given
+			++ target
+			++ CALL_IP
+			++ add_ri(SP, SP, room)
+			++ DOUBLE_FROM_RESULT
+	)
+}
+
+/// A call into C, run on the stack of the thread C entered on when the crossing it is made in
+/// moved onto Evergreen's own stack. The crossing's context names the thread's stack pointer at
+/// the crossing; the stack it leaves is kept as where a crossing C makes during this call goes
+/// on Evergreen's own stack, and is running again after. C gives a float back in `R0` and
+/// `R1`, which `body` ends by copying to the float result register.
+ideal fn crossed(body: list(Byte)) -> list(Byte) {
+	let stay = three(MOVE, IP, R0, SP);
+	let away = three(MOVE, IP, R0, SP)
+		++ three(MOVE, SP, R0, LR)
+		++ access(true, LR, R10, STORAGE_AT, 4)
+		++ access(false, IP, LR, STACK_RESUME_AT, 4)
+		++ jump(stay.len());
+	let back = access(true, LR, R10, STORAGE_AT, 4)
+		++ mov_ri(IP, RUNNING)
+		++ access(false, IP, LR, STACK_RESUME_AT, 4);
+	access(true, LR, R10, HOST_AT, 4)
+		++ compare_constant(LR, 0)
+		++ jump_on(EQUAL, away.len())
+		++ away
+		++ stay
+		++ add_ri(SP, SP, -8)
+		++ access(false, IP, SP, 0, 4)
+		++ body
+		++ access(true, IP, SP, 0, 4)
+		++ three(MOVE, SP, R0, IP)
+		++ access(true, LR, R10, HOST_AT, 4)
+		++ compare_constant(LR, 0)
+		++ jump_on(EQUAL, back.len())
+		++ back
+}
+
+ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
+	convention(access(true, IP, R10, RUNTIME_AT, 4) ++ access(true, IP, IP, function, 4), kinds)
+}
+
+ideal fn pointed(kinds: list(Byte)) -> list(Register) {
+	let all = places(kinds ++ "w");
+	[all[kinds.len()]] ++ places(kinds)
+}
+
+ideal fn indirect(kinds: list(Byte)) -> list(Byte) {
+	convention(three(MOVE, IP, R0, pointed(kinds)[0]), kinds)
+}
+
+/// What C keeps and Evergreen does not: the return address, the platform register, the two
+/// carriers C expects back, the register an entry on its own stack finds its frame by, and
+/// `D8` to `D15`.
+ideal fn kept(loading: Boolean, at: Integer) -> list(Byte) {
+	let words: list(Register) = [LR, R10, R8, R9, R4];
+	let bytes: list(Byte) = [];
+	for i in 0..words.len() {
+		bytes = bytes ++ access(loading, words[i], SP, at + 4 * i, 4);
+	}
+	for i in 0..4 {
+		bytes = bytes
+			++ access(loading, Register { code: 4 + i, float: true }, SP, at + 24 + 16 * i, 16);
+	}
+	bytes
+}
+
+ideal fn rounded_to(value: Integer, to: Integer) -> Integer {
+	(value + to - 1) / to * to
+}
+
+ideal fn outgoing_room(
+	offsets: list(Integer),
+	sizes: list(Integer),
+	float_result: list(Integer),
+) -> Integer {
+	let room = if float_result.len() == 0 { 0 } else { float_result[0] };
+	for i in 0..offsets.len() {
+		if offsets[i] + rounded_to(sizes[i], 4) > room {
+			room = offsets[i] + rounded_to(sizes[i], 4);
+		}
+	}
+	rounded_to(room, 8)
+}
+
+/// The kinds `located` reads, from the compiler's: it says `f` of every float, and the size
+/// tells a single from a double.
+ideal fn told(kinds: list(Byte), sizes: list(Integer)) -> list(Byte) {
+	let all: list(Byte) = [];
+	for i in 0..kinds.len() {
+		all = all ++ (if kinds[i] != "f"[0] {
+			"w"
+		} else if sizes[i] == 8 {
+			"f"
+		} else {
+			"s"
+		});
+	}
+	all
+}
+
+/// Moves each argument from where C left it, the saved argument registers at `saves` or C's
+/// stack at `stacked`, both counted from `base`, to where Evergreen's convention takes it: one
+/// that fits a word in the next carrier, bits and all if it is a single, and a double, like
+/// whatever is past the carriers, on the stack.
+ideal fn arguments_moved(
+	kinds: list(Byte),
+	sizes: list(Integer),
+	offsets: list(Integer),
+	carriers: list(Register),
+	base: Register,
+	saves: Integer,
+	stacked: Integer,
+) -> list(Byte) {
+	let at = located(kinds);
+	let bytes: list(Byte) = [];
+	let rank = 0;
+	for i in 0..kinds.len() {
+		let from = if at[i] < IN_REGISTERS {
+			saves + 4 * at[i]
+		} else {
+			stacked + 4 * (at[i] - IN_REGISTERS)
+		};
+		if !doubled(kinds, i) && rank < carriers.len() {
+			bytes = bytes ++ access(true, carriers[rank], base, from, sizes[i]);
+		} else {
+			bytes = bytes
+				++ access(true, IP, base, from, 4)
+				++ access(false, IP, SP, offsets[i], 4);
+		}
+		if doubled(kinds, i) {
+			bytes = bytes
+				++ access(true, IP, base, from + 4, 4)
+				++ access(false, IP, SP, offsets[i] + 4, 4);
+		} else {
+			rank = rank + 1;
+		}
+	}
+	bytes
+}
+
+/// Moves onto Evergreen's own stack unless this thread already runs on it: `R0` is the
+/// thread's context, `R4` keeps the stack C entered on, and what the context said of the
+/// stack is kept at `entered` to be put back.
+ideal fn switched(entered: Integer, room: Integer) -> list(Byte) {
+	let top = access(true, LR, R0, STACK_TOP_AT, 4);
+	let away = compare_constant(LR, 0)
+		++ jump_on(UNEQUAL, top.len())
+		++ top
+		++ three(MOVE, SP, R0, LR)
+		++ access(false, R4, R10, HOST_AT, 4);
+	three(MOVE, R4, R0, SP)
+		++ access(true, LR, R0, STACK_RESUME_AT, 4)
+		++ access(false, LR, R4, entered, 4)
+		++ mov_ri(IP, RUNNING)
+		++ access(false, IP, R0, STACK_RESUME_AT, 4)
+		++ compare_constant(LR, RUNNING)
+		++ jump_on(EQUAL, away.len())
+		++ away
+		++ add_ri(SP, SP, -room)
+}
+
+ideal fn returned(entered: Integer) -> list(Byte) {
+	access(true, IP, R10, STORAGE_AT, 4)
+		++ access(true, LR, R4, entered, 4)
+		++ access(false, LR, IP, STACK_RESUME_AT, 4)
+		++ three(MOVE, SP, R0, R4)
+}
+
+/// The function C calls for an Evergreen function. An integer or a single comes back in `R0`
+/// as Evergreen left it; a double Evergreen leaves on the stack, and C reads it from `R0` and
+/// `R1`.
+ideal fn entry(
+	kinds: list(Byte),
+	sizes: list(Integer),
+	offsets: list(Integer),
+	carriers: list(Register),
+	float_result: list(Integer),
+	runtime: Integer,
+	runtime_word: Boolean,
+	context: list(Integer),
+	owned: Boolean,
+	callee: Integer,
+) -> list(Byte) {
+	if runtime_word {
+		fail("an arm32 platform's runtime storage is at a distance known while compiling");
+	}
+	let passed = told(kinds, sizes);
+	let room = outgoing_room(offsets, sizes, float_result);
+	let saves = room + CONTEXT;
+	let at_kept = saves + SAVES;
+	let entered = at_kept + KEPT;
+	let frame = rounded_to(entered + 4, 8);
+	let head = add_ri(SP, SP, -frame) ++ kept(false, at_kept);
+	for i in 0..IN_REGISTERS {
+		head = head ++ access(false, ARGUMENTS[i], SP, saves + 4 * i, 4);
+	}
+	head = head ++ add_ri(R10, SP, room);
+	let known = head
+		++ address_ahead(LR, runtime - head.len() - address_ahead(LR, 0).len())
+		++ access(false, LR, R10, RUNTIME_AT, 4)
+		++ mov_ri(IP, 0)
+		++ access(false, IP, R10, NOTHING_AT, 4)
+		++ access(false, IP, R10, STORAGE_AT, 4)
+		++ access(false, IP, R10, HOST_AT, 4);
+	let ready = if context.len() == 0 {
+		known
+	} else {
+		known ++ call(context[0] - known.len() - 4) ++ access(false, R0, R10, STORAGE_AT, 4)
+	};
+	let moved = if owned {
+		ready
+			++ switched(entered, room)
+			++ arguments_moved(passed, sizes, offsets, carriers, R4, saves, frame)
+	} else {
+		ready ++ arguments_moved(passed, sizes, offsets, carriers, SP, saves, frame)
+	};
+	let called = moved ++ call(callee - moved.len() - 4);
+	let answered: list(Byte) = if float_result.len() != 0 && float_result[0] == 8 {
+		access(true, R0, SP, 0, 4) ++ access(true, R1, SP, 4, 4)
+	} else {
+		[]
+	};
+	let back: list(Byte) = if owned { returned(entered) } else { [] };
+	called ++ answered ++ back ++ kept(true, at_kept) ++ add_ri(SP, SP, frame) ++ RETURN
+}
+
+/// A C function of no arguments that hands each datum to the C entry that fills it:
+/// `places[i]` and `entries[i]` are how far the datum and the entry lie from this code's start.
+ideal fn filling(places: list(Integer), entries: list(Integer)) -> list(Byte) {
+	let code = PUSH_R4_LR;
+	for i in 0..places.len() {
+		code = code ++ address_ahead(R0, places[i] - code.len() - address_ahead(R0, 0).len());
+		code = code ++ call(entries[i] - code.len() - 4);
+	}
+	code ++ POP_R4_PC
+}
+
+ideal fn runtime(result: Register) -> list(Byte) {
+	access(true, result, R10, RUNTIME_AT, 4)
+}
+
+ideal fn storage(result: Register) -> list(Byte) {
+	access(true, result, R10, STORAGE_AT, 4)
+}
+
+ideal fn initial_stack(result: Register) -> list(Byte) {
+	add_ri(result, R10, NOTHING_AT)
+}

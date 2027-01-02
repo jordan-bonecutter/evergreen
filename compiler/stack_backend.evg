@@ -93,7 +93,7 @@ impl StackBackend {
 	mut method& transfer(to: Site, from: Site, size: usize) {
 		let done: usize = 0;
 		while done < size {
-			let step = chunk(size - done);
+			let step = chunk(size - done, self.evaluator.types.word);
 			self.push_base(to);
 			self.push_base(from);
 			self.load(from.offset + done, step);
@@ -130,7 +130,7 @@ impl StackBackend {
 				outgoing = usize::max(outgoing, self.call_size(routine.insts[i]));
 			}
 		}
-		self.frame = framed(self.evaluator, routine, padded(locals + outgoing));
+		self.frame = framed(self.evaluator, routine, padded(locals + outgoing, Types::WIDEST));
 		for i in 0..routine.slots.len {
 			let offset = *self.offsets.try_index(i).or_panic();
 			*(self.offsets.try_index(i) as Some) = if routine.slots[i].incoming is Some {
@@ -148,9 +148,12 @@ impl StackBackend {
 	}
 
 	method& call_size(inst: Inst) -> usize {
-		let total = padded(inst.size);
+		let total = padded(inst.size, Types::WIDEST);
 		for i in 0..inst.count {
-			total += padded(self.program.arguments.try_index(inst.list + i).or_panic().size);
+			total += padded(
+				self.program.arguments.try_index(inst.list + i).or_panic().size,
+				Types::WIDEST,
+			);
 		}
 		total
 	}
@@ -238,7 +241,7 @@ impl StackBackend {
 	mut method& literal(inst: Inst) {
 		let done: usize = 0;
 		while done < inst.count {
-			let step = chunk(inst.count - done);
+			let step = chunk(inst.count - done, self.evaluator.types.word);
 			let value: u64 = 0;
 			for i in 0..step {
 				value = value << 8
@@ -282,13 +285,13 @@ impl StackBackend {
 	}
 
 	mut method& call(inst: Inst) {
-		let offset = padded(inst.size);
+		let offset = padded(inst.size, Types::WIDEST);
 		let indirect = self.program.is_indirect(inst.number);
 		for i in 0..inst.count {
 			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
 			if !indirect || i + 1 < inst.count {
 				self.copy(offset, self.at(argument.place), argument.size);
-				offset += padded(argument.size);
+				offset += padded(argument.size, Types::WIDEST);
 			}
 		}
 		if indirect {

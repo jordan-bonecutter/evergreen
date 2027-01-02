@@ -26,7 +26,7 @@ const RUNNING: Integer = 1;
 const CALL_X16: list(Byte) = [0x00, 0x02, 0x3F, 0xD6];
 
 ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
-	kinds[index] == "f"[0]
+	kinds[index] == "f"[0] || kinds[index] == "s"[0]
 }
 
 ideal fn earlier(kinds: list(Byte), index: Integer) -> Integer {
@@ -295,4 +295,15 @@ ideal fn storage(result: Register) -> list(Byte) {
 
 ideal fn initial_stack(result: Register) -> list(Byte) {
 	add_ri(result, X28, NOTHING_AT)
+}
+
+/// A C function of no arguments that hands each datum to the C entry that fills it:
+/// `places[i]` and `entries[i]` are how far the datum and the entry lie from this code's start.
+ideal fn filling(places: list(Integer), entries: list(Integer)) -> list(Byte) {
+	let code = add_ri(SP, SP, -16) ++ access(false, X30, SP, 0, 8);
+	for i in 0..places.len() {
+		code = code ++ address_ahead(X0, places[i] - code.len());
+		code = code ++ call(entries[i] - code.len() - 4);
+	}
+	code ++ access(true, X30, SP, 0, 8) ++ add_ri(SP, SP, 16) ++ RETURN
 }

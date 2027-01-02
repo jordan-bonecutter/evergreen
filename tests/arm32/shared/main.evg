@@ -1,0 +1,233 @@
+use platform::{indirect::*, log::{INFO, write_log}, threads::{calloc, free_block}};
+
+const TAG: u32 = 0x41454C54;
+const VERSION: u32 = 0x00030000;
+const INVALID: i32 = -22;
+const NO_MEMORY: i32 = -12;
+
+/// What a host that loads the object finds at the symbol `AELI`: two numbers, two texts that
+/// end in a zero byte, and three functions.
+type Library = struct {
+	tag: u32;
+	version: u32;
+	name: usize;
+	implementor: usize;
+	create: usize;
+	release: usize;
+	describe: usize;
+};
+
+type Calls = struct {
+	process: usize;
+	command: usize;
+	describe: usize;
+	reverse: usize;
+};
+
+/// A handle `create` gives: the host reads its first word as the address of four functions.
+type Effect = struct {
+	calls: usize;
+	table: Calls;
+	gain: f32;
+	frames: u32;
+};
+
+type Buffer = struct {
+	frames: usize;
+	raw: usize;
+};
+
+fn said(text: str) by {trustme} {
+	let tag = "aeli\0";
+	if text.len == 0 || text.data[text.len - 1] != 0 || tag.data[tag.len - 1] != 0 {
+		return;
+	}
+	write_log(INFO, tag, text);
+}
+
+fn effect(address: usize) -> &mut Effect where address != 0 by {trustme} {
+	forge(&mut Effect, address)
+}
+
+fn process(this: usize, from: usize, to: usize) -> i32 by {trustme} {
+	if this == 0 || from == 0 || to == 0 {
+		return INVALID;
+	}
+	let it = effect(this);
+	let input = forge(&const Buffer, from);
+	let output = forge(&const Buffer, to);
+	if input.frames != output.frames || input.raw == 0 || output.raw == 0 {
+		return INVALID;
+	}
+	let heard = forge(&const array_head(i16), input.raw);
+	let played = forge(&mut array_head(f32), output.raw);
+	for i in 0..input.frames {
+		played[i] = heard[i].into_f32() * it.gain / 32768.0;
+	}
+	it.frames = it.frames + input.frames.into_u32_trunc();
+	0
+}
+
+fn command(this: usize, what: u32, size: u32, data: usize, reply_size: usize, reply: usize) -> i32
+	by {trustme}
+{
+	if this == 0 || reply == 0 || reply_size == 0 || *forge(&const u32, reply_size) != 4 {
+		return INVALID;
+	}
+	let given: u32 = if data == 0 { 0 } else { *forge(&const u32, data) };
+	*forge(&mut u32, reply) = what * 1000000 + size * 10000 + given * 100 + effect(this).frames;
+	0
+}
+
+fn described(this: usize, out: usize) -> i32 by {trustme} {
+	if out == 0 {
+		return INVALID;
+	}
+	*forge(&mut u32, out) = TAG;
+	0
+}
+
+fn create(uuid: usize, session: i32, io: i32, out: usize) -> i32 by {trustme} {
+	if uuid == 0 || out == 0 {
+		return INVALID;
+	}
+	let made = calloc(1, size_of(Effect));
+	if made == 0 {
+		return NO_MEMORY;
+	}
+	let it = effect(made);
+	it.table = Calls {
+		process: c_pointer(process),
+		command: c_pointer(command),
+		describe: c_pointer(described),
+		reverse: 0,
+	};
+	it.calls = made + size_of(usize);
+	it.gain = 0.5;
+	*forge(&mut usize, out) = made;
+	said("an effect is made\0");
+	session + io
+}
+
+fn release(this: usize) -> i32 by {trustme} {
+	if this == 0 {
+		return INVALID;
+	}
+	free_block(this);
+	said("an effect is released\0");
+	0
+}
+
+fn describe(uuid: usize, out: usize) -> i32 by {trustme} {
+	if uuid == 0 {
+		return INVALID;
+	}
+	described(0, out)
+}
+
+fn library(to: &mut Library) by {trustme} {
+	let name = "Evergreen effect\0";
+	let implementor = "tests/arm32/shared\0";
+	to.tag = TAG;
+	to.version = VERSION;
+	to.name = name.data as usize;
+	to.implementor = implementor.data as usize;
+	to.create = c_pointer(create);
+	to.release = c_pointer(release);
+	to.describe = c_pointer(describe);
+}
+
+/// C gives `a` in `R0`, `x` in `R2` and `R3`, and `b` and `y` on the stack.
+fn blend(a: i32, x: f64, b: i32, y: f32) -> f64 {
+	a.into_f64() + x * 2.0 + b.into_f64() * 4.0 + y.into_f64() * 8.0
+}
+
+fn many(
+	a: usize,
+	b: usize,
+	c: usize,
+	d: usize,
+	e: usize,
+	f: usize,
+	g: usize,
+	h: usize,
+	i: usize,
+	j: usize,
+) -> usize {
+	a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j
+}
+
+fn mixed(
+	a: usize,
+	r: f64,
+	b: usize,
+	s: f32,
+	t: f64,
+	u: f64,
+	v: f32,
+	w: f64,
+	x: f64,
+	y: f64,
+	z: f32,
+	q: f64,
+) -> f64 {
+	a.into_f64()
+		+ 2.0 * r
+		+ 3.0 * b.into_f64()
+		+ 4.0 * s.into_f64()
+		+ 5.0 * t
+		+ 6.0 * u
+		+ 7.0 * v.into_f64()
+		+ 8.0 * w
+		+ 9.0 * x
+		+ 10.0 * y
+		+ 11.0 * z.into_f64()
+		+ 12.0 * q
+}
+
+fn halve(x: f32) -> f32 {
+	x / 2.0
+}
+
+fn joined(high: u32, low: u32) -> u64 {
+	(high.into_u64() << 32) | low.into_u64()
+}
+
+fn depth(levels: u32) -> u32 {
+	if levels == 0 { 0 } else { 1 + depth(levels - 1) }
+}
+
+fn tally(count: u32) -> u32 {
+	let numbers = Vec<u32>::new();
+	for i in 0..count {
+		numbers.push(i * i);
+	}
+	let sum: u32 = 0;
+	for i in 0..numbers.len {
+		sum += numbers[i];
+	}
+	sum
+}
+
+/// Calls four C functions: one takes a word and a double, one three words and a single, one
+/// three words and a double, which lands on the stack, and one gives a single back.
+fn through(double: usize, single: usize, stacked: usize, half: usize, x: f64, y: f32) -> f64
+	by {trustme}
+{
+	let first = call1_with_f64_f64(double, 3, x);
+	call3_with_f32(single, 1, 2, 3, y);
+	call3_with_f64(stacked, 1, 2, 3, x);
+	first + call3_f32(half, 1, 2, 4).into_f64()
+}
+
+fn main() by {trustme} {
+	export_data("AELI", library);
+	export("blend", blend);
+	export("halve", halve);
+	export("many", many);
+	export("mixed", mixed);
+	export("joined", joined);
+	export("depth", depth);
+	export("tally", tally);
+	export("through", through);
+}

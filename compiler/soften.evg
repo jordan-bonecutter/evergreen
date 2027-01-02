@@ -1,0 +1,29 @@
+use {inst::Inst, lowering::Lowering};
+
+/// Turns each use of an operation the machine computes in software (`soft_op`) into a call of
+/// the function that computes it. Everything before this saw an operation, with its contract
+/// and nothing of its body; everything after sees a call, to inline or not like any other.
+fn soften(lowering: &mut Lowering) {
+	for index in 0..lowering.program.routines.len {
+		for at in 0..lowering.program.routines[index].insts.len {
+			let inst = *lowering.program.routines[index].insts.try_index(at).or_panic();
+			if inst.kind != Inst::OP {
+				continue;
+			}
+			let soft = lowering.typing.evaluator.ops.try_index(inst.number).or_panic().soft;
+			if soft is Some {
+				let called = Inst::invoke(
+					Inst::CALL,
+					lowering.request(soft as Some),
+					inst.list,
+					inst.count,
+					inst.to,
+					inst.size,
+				);
+				called.ty = inst.ty;
+				called.at = inst.at;
+				*lowering.program.routines[index].insts.try_index(at).or_panic() = called;
+			}
+		}
+	}
+}

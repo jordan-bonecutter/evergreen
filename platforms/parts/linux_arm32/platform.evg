@@ -1,0 +1,17 @@
+use machine::{asm::*, machine::call, register::*};
+use platform::elf::*;
+
+/// Points `R10` at the runtime's storage, keeps the stack the kernel made beside it, and
+/// leaves the process with what `main` stored as its result.
+ideal fn start(main: Integer) -> list(Byte) {
+	let storage = address_ahead(R10, RUNTIME - CODE_ADDRESS - 12);
+	let keep_stack = access(false, SP, R10, INITIAL_STACK, 4);
+	let zero_result = add_ri(SP, SP, -16) ++ mov_ri(IP, 0) ++ access(false, IP, SP, 0, 4);
+	let prepare = storage ++ keep_stack ++ zero_result;
+	let finish = access(true, R0, SP, 0, 4) ++ system_call(248);
+	prepare ++ call(main - prepare.len() - call(0).len()) ++ finish
+}
+
+ideal fn header(code_size: Integer) -> list(Byte) {
+	elf(code_size)
+}

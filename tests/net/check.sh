@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inputs: tests/net/** tests/shared/** tool:readelf tool:clang tool:ld.lld tool:qemu-aarch64 tool:qemu-aarch64-static env:ANDROID_HOME
+# inputs: tests/net/** tests/shared/** tool:readelf tool:clang tool:ld.lld tool:qemu-aarch64 tool:qemu-aarch64-static tool:qemu-arm env:ANDROID_HOME
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -17,8 +17,12 @@ source "$root/tests/shared/freestanding.sh"
 "$compiler" "$here/unix.evg" --check -o "$out/unix"
 "$compiler" "$here/unix.evg" --platform android/x86_64 --check -o "$out/unix.android"
 "$compiler" "$here/unix.evg" --machine aarch64 --platform android/aarch64 --check -o "$out/unix.arm"
+for program in net udp unix; do
+	"$compiler" "$here/$program.evg" --machine arm32 --platform arm32-linux --check -o "$out/$program.arm32"
+done
 "$compiler" "$here/lookup.evg" --machine x86_64/shared --platform android/x86_64/shared --check -o "$out/liblookup.android.so"
 "$compiler" "$here/lookup.evg" --machine aarch64/shared --platform android/aarch64/shared --check -o "$out/liblookup.arm64.so"
+"$compiler" "$here/lookup.evg" --machine arm32/shared --platform android/arm32/shared --check -o "$out/liblookup.arm32.so"
 fresh() {
 	local expected=$1
 	shift
@@ -41,8 +45,17 @@ if [ -n "$arm" ]; then
 else
 	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64; aarch64 compiles, not run: no qemu-aarch64"
 fi
+arm32=$(command -v qemu-arm || command -v qemu-arm-static || true)
+if [ -n "$arm32" ]; then
+	fresh net.out "$arm32" "$out/net.arm32"
+	fresh unix.out "$arm32" "$out/unix.arm32"
+	"$arm32" "$out/udp.arm32" | cmp - "$here/udp.out"
+	echo "net ok: and on arm32"
+else
+	echo "net ok: arm32 compiles, not run: no qemu-arm"
+fi
 if command -v readelf > /dev/null; then
-	for object in "$out/liblookup.android.so" "$out/liblookup.arm64.so"; do
+	for object in "$out/liblookup.android.so" "$out/liblookup.arm64.so" "$out/liblookup.arm32.so"; do
 		for name in getaddrinfo freeaddrinfo; do
 			readelf --dyn-syms -W "$object" | grep -Eq "WEAK +DEFAULT +UND $name\$" || { echo "FAIL net: $object imports $name strongly"; exit 1; }
 		done
@@ -54,4 +67,10 @@ if freestanding "$out/host.arm64" "$here/host.c" "$root/tests/shared/loader.c" "
 	echo "net ok: an arm64 shared object walks bionic's addrinfo list past an IPv6 entry and frees it"
 else
 	echo "net lookup not run: no clang, lld or qemu-aarch64"
+fi
+if freestanding32 "$out/host.arm32" "$here/host.c" "$root/tests/shared/loader.c" "$root/tests/shared/libc.c"; then
+	qemu-arm "$out/host.arm32" "$out/liblookup.arm32.so" | cmp - "$here/lookup.out"
+	echo "net ok: an armeabi-v7a shared object walks the same list, whose words are 4 bytes"
+else
+	echo "net lookup for arm32 not run: no clang, lld or qemu-arm"
 fi

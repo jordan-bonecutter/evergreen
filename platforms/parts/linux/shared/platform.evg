@@ -17,7 +17,7 @@ ideal fn entry(
 	owned: Boolean,
 	callee: Integer,
 ) -> list(Byte) {
-	let object = exporting(OBJECT, exports, []);
+	let object = exporting(OBJECT, exports, [], [], []);
 	let runtime = storage_at(object) - code_address(object) - at;
 	foreign::entry(
 		kinds,
@@ -33,8 +33,38 @@ ideal fn entry(
 	)
 }
 
-ideal fn header(code_size: Integer, exports: list(list(Byte)), addresses: list(Integer)) -> list(
-	Byte
-) {
-	image(exporting(OBJECT, exports, addresses), code_size)
+/// The file before the code. `sizes` has 0 for an export that is a function and the room of one
+/// that is a datum; `loaded` is empty or holds where `loader`'s code starts.
+ideal fn header(
+	code_size: Integer,
+	exports: list(list(Byte)),
+	addresses: list(Integer),
+	sizes: list(Integer),
+	loaded: list(Integer),
+) -> list(Byte) {
+	image(exporting(OBJECT, exports, addresses, sizes, loaded), code_size)
+}
+
+/// The function the loader runs once the object is in memory: each exported datum is handed to
+/// the C entry of the function that fills it. `at` is where this code starts in the code,
+/// `code_size` the whole code with it, and `fillers[i]` where the entry for the datum of
+/// export `i` starts, which is read only where `sizes[i]` is not 0.
+ideal fn loader(
+	at: Integer,
+	code_size: Integer,
+	exports: list(list(Byte)),
+	sizes: list(Integer),
+	fillers: list(Integer),
+) -> list(Byte) {
+	let object = exporting(OBJECT, exports, [], sizes, []);
+	let data = data_address(object, code_size) - code_address(object) - at;
+	let places: list(Integer) = [];
+	let entries: list(Integer) = [];
+	for i in 0..sizes.len() {
+		if sizes[i] != 0 {
+			places = places ++ [data + datum_at(sizes, i)];
+			entries = entries ++ [fillers[i] - at];
+		}
+	}
+	foreign::filling(places, entries)
 }

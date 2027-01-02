@@ -23,6 +23,12 @@ struct table {
 	long (*crossing)(long (*)(long), long);
 };
 
+struct notice {
+	long version;
+	const char *text;
+	long (*add)(long, long);
+};
+
 static struct table *shared;
 static char *stack_top;
 
@@ -87,5 +93,8 @@ int main(int argc, char **argv) {
 	say("grow %d steps %d\n", (int)table.grow(10), (int)table.steps(97));
 	say("crossing %d\n", (int)table.crossing(on_thread_stack, 3));
 	on_thread(foreign);
+	struct notice *notice = entry(argc, argv, "evergreen_notice");
+	unsigned *count = entry(argc, argv, "evergreen_count");
+	say("notice %d %s add %d count %d\n", (int)notice->version, notice->text, (int)notice->add(20, 22), (int)*count);
 	return 0;
 }

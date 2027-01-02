@@ -1,0 +1,259 @@
+use core::float_fold;
+use machine::{asm::*, register::*, types::*};
+
+/// A 64-bit integer as the two words it is stored as, low word first. A register holds one
+/// word, so a `u64` or an `i64` is computed a half at a time.
+type Halves = struct {
+	low: u32;
+	high: u32;
+};
+
+/// What dividing one `u64` by another gives.
+type Division = struct {
+	quotient: u64;
+	remainder: u64;
+};
+
+/// The flags of the low words, then the high words with the carry those left.
+ideal fn carried(flags: Integer, opcode: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(
+		result: Register,
+		a_low: Register,
+		b_low: Register,
+		a_high: Register,
+		b_high: Register,
+	) -> list(Byte) {
+		three(flags, R0, a_low, b_low) ++ three(opcode, result, a_high, b_high)
+	}
+}
+
+ideal fn high_of_product(
+	result: Register,
+	a_low: Register,
+	b_low: Register,
+	a_high: Register,
+	b_high: Register,
+) -> list(Byte) {
+	word(MULTIPLY_LONG | (LR.code << 16) | (IP.code << 12) | (b_low.code << 8) | a_low.code)
+		++ word(MULTIPLY_ADD | (LR.code << 16) | (LR.code << 12) | (b_high.code << 8) | a_low.code)
+		++ word(
+			MULTIPLY_ADD | (result.code << 16) | (LR.code << 12) | (b_low.code << 8) | a_high.code
+		)
+}
+
+/// `umull`: the high word of the product of two words.
+ideal fn high_of_words(result: Register, a: Register, b: Register) -> list(Byte) {
+	word(MULTIPLY_LONG | (result.code << 16) | (IP.code << 12) | (b.code << 8) | a.code)
+}
+
+/// Whether the two numbers are in the order `condition` names: a subtraction of the low words
+/// and then of the high words with its borrow leaves the flags of the whole subtraction, bar
+/// the zero flag.
+ideal fn ordered(condition: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(
+		result: Register,
+		a_low: Register,
+		b_low: Register,
+		a_high: Register,
+		b_high: Register,
+	) -> list(Byte) {
+		three(COMPARE, R0, a_low, b_low)
+			++ three(SUB_WITH_CARRY | SET_FLAGS, IP, a_high, b_high)
+			++ set(condition, result)
+	}
+}
+
+ideal fn alike(condition: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(
+		result: Register,
+		a_low: Register,
+		b_low: Register,
+		a_high: Register,
+		b_high: Register,
+	) -> list(Byte) {
+		three(COMPARE, R0, a_high, b_high)
+			++ operate(EQUAL, COMPARE, R0, a_low, b_low.code)
+			++ set(condition, result)
+	}
+}
+
+fn sum_high(a_low: u32, b_low: u32, a_high: u32, b_high: u32) -> u32
+	= register_op(carried(COMPARE_NEGATED, ADD_WITH_CARRY));
+
+fn difference_high(a_low: u32, b_low: u32, a_high: u32, b_high: u32) -> u32
+	= register_op(carried(COMPARE, SUB_WITH_CARRY));
+
+fn product_high(a_low: u32, b_low: u32, a_high: u32, b_high: u32) -> u32
+	= register_op(high_of_product);
+
+fn equal_halves(a_low: u32, b_low: u32, a_high: u32, b_high: u32) -> bool
+	= register_op(alike(EQUAL));
+
+fn below(a_low: u32, b_low: u32, a_high: u32, b_high: u32) -> bool = register_op(ordered(BELOW));
+
+fn less(a_low: u32, b_low: u32, a_high: u32, b_high: u32) -> bool = register_op(ordered(LESS));
+
+/// Stops the program, as a division by zero does on a machine that divides.
+fn trap() -> never = register_op(TRAP, operands: []);
+
+fn whole(low: u32, high: u32) -> u64 {
+	u64::from_halves(Halves { low: low, high: high })
+}
+
+fn word_product_high(a: u32, b: u32) -> u32 = register_op(high_of_words);
+
+/// The product of two words, all 64 bits of it. `u32::mul_high` is not its high word: that is
+/// what a product leaves past 64 bits, as on a machine of 64-bit registers, and so 0.
+fn widening(a: u32, b: u32) -> u64 {
+	whole(a * b, word_product_high(a, b))
+}
+
+fn leading_of_both(value: u64) -> u32 {
+	let parts = value.halves();
+	if parts.high != 0 { parts.high.leading_zeros() } else { 32 + parts.low.leading_zeros() }
+}
+
+/// Long division, one bit of the quotient a turn from the highest the divisor can reach; two
+/// numbers that each fit a word are divided as words.
+fn divided(a: u64, b: u64) -> Division {
+	let top = a.halves();
+	let bottom = b.halves();
+	if bottom.high == 0 && bottom.low == 0 {
+		trap();
+	}
+	if top.high == 0 && bottom.high == 0 {
+		return Division {
+			quotient: whole(top.low / bottom.low, 0),
+			remainder: whole(top.low % bottom.low, 0),
+		};
+	}
+	let quotient: u64 = 0;
+	let remainder = a;
+	if b > a {
+		return Division { quotient: quotient, remainder: remainder };
+	}
+	let turns = leading_of_both(b) - leading_of_both(a);
+	let divisor = b << whole(turns, 0);
+	let turn: u32 = 0;
+	while turn <= turns {
+		quotient = quotient << 1;
+		if remainder >= divisor {
+			remainder = remainder - divisor;
+			quotient = quotient | 1;
+		}
+		divisor = divisor >> 1;
+		turn += 1;
+	}
+	Division { quotient: quotient, remainder: remainder }
+}
+
+/// The high 64 bits of the 128-bit product of two `u64`s.
+fn high_of_full_product(a: u64, b: u64) -> u64 {
+	let x = a.halves();
+	let y = b.halves();
+	let low = widening(x.low, y.low);
+	let first = widening(x.low, y.high);
+	let second = widening(x.high, y.low);
+	let middle = whole(low.halves().high, 0)
+		+ whole(first.halves().low, 0)
+		+ whole(second.halves().low, 0);
+	widening(x.high, y.high)
+		+ whole(first.halves().high, 0)
+		+ whole(second.halves().high, 0)
+		+ whole(middle.halves().high, 0)
+}
+
+/// A `u64` as the nearest `f64`: each half is exact in a double, so the one sum rounds once.
+fn floated(value: u64) -> f64 {
+	let parts = value.halves();
+	parts.high.into_f64() * 4294967296.0 + parts.low.into_f64()
+}
+
+/// A `u64` as the nearest `f32`. Past 53 bits a double would round once and the single again,
+/// so the low eleven bits are first folded into one that only says whether any was set.
+fn floated_single(value: u64) -> f32 {
+	if value >> 53 == 0 {
+		return floated(value).into_f32();
+	}
+	let kept = (value >> 11) | (if value & 0x7FF != 0 { 1 } else { 0 });
+	floated(kept).into_f32() * 2048.0
+}
+
+/// A double toward zero as a `u64`: nothing below one gives 0, and 2^64 or more the largest.
+fn truncated(value: f64) -> u64 {
+	if !(value >= 1.0) {
+		return 0;
+	}
+	if value / 4294967296.0 >= 4294967296.0 {
+		return u64::MAX;
+	}
+	let high = (value / 4294967296.0).into_u32_trunc();
+	let low = (value - high.into_f64() * 4294967296.0).into_u32_trunc();
+	whole(low, high)
+}
+
+/// A double toward zero as an `i64`, through the `u64` of its size.
+fn truncated_signed(value: f64) -> i64 {
+	if value < 0.0 {
+		return i64::from_halves((0 - truncated(-value)).halves());
+	}
+	i64::from_halves(truncated(value).halves())
+}
+
+/// The cast of the float `F` to the 64-bit integer `T`.
+ideal fn truncation(F: type, T: type) -> fn(F) -> T {
+	if F == f64 && T == u64 {
+		return fn(self: F) -> T
+			ensures (self > -1.0 && self < 1.0) => 0 == result
+			by {trustme}
+			= soft_op(fn(self: F) -> T {
+				truncated(self)
+			}, fold: float_fold::truncated(size_of(F), size_of(T)), corners: [
+				float_fold::ANYWHERE
+			]);
+	}
+	if F == f64 {
+		return fn(self: F) -> T
+			ensures (self > -1.0 && self < 1.0) => 0 == result
+			by {trustme}
+			= soft_op(fn(self: F) -> T {
+				truncated_signed(self)
+			}, fold: float_fold::truncated(size_of(F), size_of(T)), corners: [
+				float_fold::ANYWHERE
+			]);
+	}
+	if T == u64 {
+		return fn(self: F) -> T
+			ensures (self > -1.0 && self < 1.0) => 0 == result
+			by {trustme}
+			= soft_op(fn(self: F) -> T {
+				truncated(self.into_f64())
+			}, fold: float_fold::truncated(size_of(F), size_of(T)), corners: [
+				float_fold::ANYWHERE
+			]);
+	}
+	fn(self: F) -> T
+		ensures (self > -1.0 && self < 1.0) => 0 == result
+		by {trustme}
+		= soft_op(fn(self: F) -> T {
+			truncated_signed(self.into_f64())
+		}, fold: float_fold::truncated(size_of(F), size_of(T)), corners: [float_fold::ANYWHERE])
+}

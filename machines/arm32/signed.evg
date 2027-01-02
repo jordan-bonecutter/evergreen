@@ -1,0 +1,295 @@
+use core::{byte_order, float_fold, fold, sized_fold, bytes::little_endian, integer::*};
+use machine::{
+	asm::*,
+	bits::ones_counter,
+	bool::bool,
+	ops::*,
+	register::*,
+	float_ops::integer_to_float,
+	types::*,
+	wide::Halves,
+	wide_signed::WideSigned,
+};
+
+ideal fn Signed(bytes: Integer) -> type {
+	SignedInteger(bytes, false)
+}
+
+ideal fn SignedSize(bytes: Integer) -> type {
+	SignedInteger(bytes, true)
+}
+
+ideal fn SignedInteger(bytes: Integer, pointer_sized: Boolean) -> type {
+	if bytes == 8 {
+		return WideSigned();
+	}
+	make_type(size: bytes, alignment: bytes) impl {
+		const ANY_BYTES: Boolean = true;
+		const MIN: Self = -(1 << (8 * bytes - 1));
+		const MAX: Self = (1 << (8 * bytes - 1)) - 1;
+
+		ideal fn from_literal(value: Integer) -> list(Byte) {
+			if value < MIN || value > MAX {
+				fail(value, " does not fit in ", bytes, " signed bytes");
+			}
+			little_endian(value, bytes)
+		}
+
+		ideal fn cast(T: type) -> fn(Self) -> T {
+			if is_float(T) {
+				return fn(self: Self) -> T
+					ensures float_fold::number(result)
+					ensures self >= 0 => result >= 0.0
+					ensures self <= 0 => result <= 0.0
+					by {trustme}
+					= register_op(
+						integer_to_float(bytes, true, size_of(T)),
+						fold: float_fold::floated(bytes, true, size_of(T)),
+						corners: [float_fold::ANYWHERE],
+					);
+			}
+			if !is_integer(T) {
+				fail("a signed integer casts to an integer or a float");
+			}
+			if size_of(T) == 8 {
+				return fn(self: Self) -> T
+					ensures (T::MIN <= self && self <= T::MAX) => result == self
+					by {trustme}
+					= soft_op(fn(self: Self) -> T {
+						let word = self.into_i32();
+						T::from_halves(Halves {
+							low: word.into_u32_bits(),
+							high: (word >> 31).into_u32_bits(),
+						})
+					}, fold: sized_fold::widened(bytes));
+			}
+			fn(self: Self) -> T
+				ensures (T::MIN <= self && self <= T::MAX) => result == self
+				by {trustme}
+				= register_op(widen_signed(bytes), fold: sized_fold::widened(bytes))
+		}
+
+		ideal fn exact(T: type) -> fn(Self) -> T {
+			if T == Self {
+				return Self::cast(T);
+			}
+			if size_of(T) == 8 {
+				return fn(self: Self) -> T
+					where T::MIN <= self && self <= T::MAX
+					ensures result == self
+					by {trustme}
+					= soft_op(fn(self: Self) -> T {
+						let word = self.into_i32();
+						T::from_halves(Halves {
+							low: word.into_u32_bits(),
+							high: (word >> 31).into_u32_bits(),
+						})
+					}, fold: sized_fold::widened(bytes));
+			}
+			fn(self: Self) -> T
+				where T::MIN <= self && self <= T::MAX
+				ensures result == self
+				by {trustme}
+				= register_op(widen_signed(bytes), fold: sized_fold::widened(bytes))
+		}
+
+		ideal fn bits(T: type) -> fn(Self) -> T {
+			if !is_integer(T) || size_of(T) != bytes || T::MIN != 0 {
+				fail(
+					"a signed integer's bits read as a number give the unsigned integer of its width"
+				);
+			}
+			fn(self: Self) -> T
+				ensures self >= 0 => result == self
+				ensures self < 0 => result == self + T::MAX + 1
+				by {trustme}
+				= register_op(widen_signed(bytes), fold: sized_fold::widened(bytes))
+		}
+
+		const into_u8 = Self::exact(u8);
+		const into_u16 = Self::exact(u16);
+		const into_u32 = Self::exact(u32);
+		const into_u64 = Self::exact(u64);
+		const into_usize = Self::exact(usize);
+		const into_i8 = Self::exact(i8);
+		const into_i16 = Self::exact(i16);
+		const into_i32 = Self::exact(i32);
+		const into_i64 = Self::exact(i64);
+		const into_isize = Self::exact(isize);
+		const into_u8_trunc = Self::cast(u8);
+		const into_u16_trunc = Self::cast(u16);
+		const into_u32_trunc = Self::cast(u32);
+		const into_u64_trunc = Self::cast(u64);
+		const into_usize_trunc = Self::cast(usize);
+		const into_i8_trunc = Self::cast(i8);
+		const into_i16_trunc = Self::cast(i16);
+		const into_i32_trunc = Self::cast(i32);
+		const into_i64_trunc = Self::cast(i64);
+		const into_isize_trunc = Self::cast(isize);
+		const try_into_u8 = attempted(Self, u8);
+		const try_into_u16 = attempted(Self, u16);
+		const try_into_u32 = attempted(Self, u32);
+		const try_into_u64 = attempted(Self, u64);
+		const try_into_usize = attempted(Self, usize);
+		const try_into_i8 = attempted(Self, i8);
+		const try_into_i16 = attempted(Self, i16);
+		const try_into_i32 = attempted(Self, i32);
+		const try_into_i64 = attempted(Self, i64);
+		const try_into_isize = attempted(Self, isize);
+		const into_u8_bits = Self::bits(u8);
+		const into_u16_bits = Self::bits(u16);
+		const into_u32_bits = Self::bits(u32);
+		const into_u64_bits = Self::bits(u64);
+		const into_usize_bits = Self::bits(usize);
+		const into_f32 = Self::cast(f32);
+		const into_f64 = Self::cast(f64);
+		const read_le = byte_order::reader(Self, true);
+		const read_be = byte_order::reader(Self, false);
+		const write_le = byte_order::writer(Self, true);
+		const write_be = byte_order::writer(Self, false);
+
+		const parse = integer_parser(Self);
+		const hash = hasher(Self);
+		const min = smaller(Self);
+		const checked_div = checked(Self, false);
+		const checked_rem = checked(Self, true);
+		const checked_mul = multiplied_signed(Self);
+		const max = larger(Self);
+		const count_ones = ones_counter(Self);
+
+		method add(other: Self) -> Self
+			ensures (MIN <= self + other && self + other <= MAX) => result == self + other
+			by {trustme}
+			= register_op(arithmetic(ADD), immediate: sum_constant, fold: fold::sum);
+		method sub(other: Self) -> Self
+			ensures (MIN <= self - other && self - other <= MAX) => result == self - other
+			by {trustme}
+			= register_op(arithmetic(SUB), immediate: difference_constant, fold: fold::difference);
+		method mul(other: Self) -> Self
+			ensures (MIN <= self * other && self * other <= MAX) => result == self * other
+			by {trustme}
+			= register_op(multiply, fold: fold::product);
+		method div(other: Self) -> Self
+			where other != 0 && !(other == -1 && self == MIN)
+			ensures (0 <= self && 0 < other)
+				=> (0 <= result && result * other <= self && self < result * other + other)
+			by {trustme}
+			= register_op(
+				divide_signed(bytes, false),
+				clobbers: [R6, R7],
+				fold: sized_fold::divided_signed(bytes, false),
+			);
+		method rem(other: Self) -> Self
+			where other != 0 && !(other == -1 && self == MIN)
+			ensures (0 <= self && 0 < other) => (0 <= result && result < other && result <= self)
+			by {trustme}
+			= register_op(
+				divide_signed(bytes, true),
+				clobbers: [R6, R7],
+				fold: sized_fold::divided_signed(bytes, true),
+			);
+		method and(other: Self) -> Self
+			= register_op(arithmetic(AND), immediate: kept_constant, fold: fold::both);
+		method or(other: Self) -> Self
+			= register_op(arithmetic(OR), immediate: masked(OR), fold: fold::either);
+		method xor(other: Self) -> Self
+			= register_op(arithmetic(XOR), immediate: masked(XOR), fold: fold::unlike);
+		method shl(count: Self) -> Self
+			= register_op(
+				shift_by(SHIFT_LEFT),
+				immediate: shift_constant(SHIFT_LEFT),
+				fold: sized_fold::shifted_left(bytes),
+			);
+		method shr(count: Self) -> Self
+			= register_op(
+				shift_right_signed(bytes),
+				immediate: shift_right_signed_constant(bytes),
+				fold: sized_fold::shifted_right_signed(bytes),
+			);
+		method neg() -> Self
+			ensures MIN < self => (result == 0 - self && result <= MAX)
+			by {trustme}
+			= register_op(negate, fold: fold::negated);
+		method not() -> Self = register_op(complement, fold: fold::inverted);
+		method abs() -> Self {
+			if self < 0 { -self } else { self }
+		}
+
+		method eq(other: Self) -> bool
+			ensures result <=> self == other
+			by {trustme}
+			= register_op(
+				comparison(EQUAL, 4),
+				branch: unless(EQUAL, 4),
+				immediate: comparison_constant(EQUAL, 4),
+				branch_immediate: unless_constant(EQUAL, 4),
+				fold: sized_fold::asked(bool, sized_fold::equal),
+			);
+		method ne(other: Self) -> bool
+			ensures result <=> self != other
+			by {trustme}
+			= register_op(
+				comparison(UNEQUAL, 4),
+				branch: unless(UNEQUAL, 4),
+				immediate: comparison_constant(UNEQUAL, 4),
+				branch_immediate: unless_constant(UNEQUAL, 4),
+				fold: sized_fold::asked(bool, sized_fold::unequal),
+			);
+		method lt(other: Self) -> bool
+			ensures result <=> self < other
+			by {trustme}
+			= register_op(
+				comparison(LESS, bytes),
+				branch: unless(LESS, bytes),
+				immediate: comparison_constant(LESS, bytes),
+				branch_immediate: unless_constant(LESS, bytes),
+				fold: sized_fold::asked_signed(bool, bytes, sized_fold::less),
+			);
+		method le(other: Self) -> bool
+			ensures result <=> self <= other
+			by {trustme}
+			= register_op(
+				comparison(LESS_OR_EQUAL, bytes),
+				branch: unless(LESS_OR_EQUAL, bytes),
+				immediate: comparison_constant(LESS_OR_EQUAL, bytes),
+				branch_immediate: unless_constant(LESS_OR_EQUAL, bytes),
+				fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_most),
+			);
+		method gt(other: Self) -> bool
+			ensures result <=> self > other
+			by {trustme}
+			= register_op(
+				comparison(GREATER, bytes),
+				branch: unless(GREATER, bytes),
+				immediate: comparison_constant(GREATER, bytes),
+				branch_immediate: unless_constant(GREATER, bytes),
+				fold: sized_fold::asked_signed(bool, bytes, sized_fold::greater),
+			);
+		method ge(other: Self) -> bool
+			ensures result <=> self >= other
+			by {trustme}
+			= register_op(
+				comparison(GREATER_OR_EQUAL, bytes),
+				branch: unless(GREATER_OR_EQUAL, bytes),
+				immediate: comparison_constant(GREATER_OR_EQUAL, bytes),
+				branch_immediate: unless_constant(GREATER_OR_EQUAL, bytes),
+				fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_least),
+			);
+	} impl Lift {
+		type Ideal = Integer;
+
+		/// A machine integer is its own number: every value lifts to the Integer it holds,
+		/// between `MIN` and `MAX`, so two values lift alike exactly when they are equal.
+		ideal fn lift(self: Self) -> Integer
+			ensures MIN <= result && result <= MAX && result == self
+			by {trustme}
+		{
+			self as Integer
+		}
+	} impl Format {
+		method& format<S: Sink>(to: &mut S) {
+			let digits = integer_digits(Self)(self);
+			to.push_str(digits.text());
+		}
+	}
+}

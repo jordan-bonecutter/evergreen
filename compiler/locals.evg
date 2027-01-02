@@ -8,17 +8,19 @@ type Locals = struct {
 	chained: Vec<usize>;
 	copied: Vec<usize>;
 	pinned: Vec<bool>;
+	word: usize;
 };
 
 impl Locals {
 	const NOTHING = usize::MAX;
 
-	fn new() -> Self {
+	fn new(word: usize) -> Self {
 		Self {
 			slots: Vec<LocalSlot>::new(),
 			chained: Vec<usize>::new(),
 			copied: Vec<usize>::new(),
 			pinned: Vec<bool>::new(),
+			word: word,
 		}
 	}
 
@@ -54,7 +56,7 @@ impl Locals {
 				for i in 0..inst.count {
 					self.loosen(arguments.try_index(inst.list + i).or_panic().place.slot);
 				}
-				if inst.size != 0 && !whole(inst.size) {
+				if inst.size != 0 && !whole(inst.size, self.word) {
 					*self.pinned.try_index(inst.to.slot).or_panic() = true;
 				}
 			} else if kind == Inst::LOAD || kind == Inst::STORE {
@@ -184,8 +186,8 @@ impl Locals {
 	}
 }
 
-fn localize(program: &mut Program) {
-	let locals = Locals::new();
+fn localize(program: &mut Program, word: usize) {
+	let locals = Locals::new(word);
 	for index in 0..program.routines.len {
 		if addresses(&program.routines[index]) {
 			locals.survey(&program.routines[index], &program.arguments);

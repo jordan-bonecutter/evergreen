@@ -1,0 +1,88 @@
+use core::{fold, sized_fold};
+use machine::{asm::*, ops::*, types::*, wide::Halves};
+
+/// A truth value in one byte: 1 is true, 0 is false.
+type bool = make_type(size: 1, alignment: 1);
+
+impl bool {
+	ideal fn from_literal(value: Boolean) -> list(Byte) {
+		if value { [1] } else { [0] }
+	}
+
+	ideal fn cast(T: type) -> fn(Self) -> T {
+		if !is_integer(T) {
+			fail("a bool only casts to an integer");
+		}
+		if size_of(T) == 8 {
+			return fn(self: Self) -> T
+				ensures (self => result == 1) && (!self => result == 0)
+				by {trustme}
+				= soft_op(fn(self: Self) -> T {
+					T::from_halves(Halves { low: Self::cast(u32)(self), high: 0 })
+				}, fold: fold::kept);
+		}
+		fn(self: Self) -> T
+			ensures (self => result == 1) && (!self => result == 0)
+			by {trustme}
+			= register_op(move, fold: fold::kept)
+	}
+
+	const into_u8 = Self::cast(u8);
+	const into_u16 = Self::cast(u16);
+	const into_u32 = Self::cast(u32);
+	const into_u64 = Self::cast(u64);
+	const into_usize = Self::cast(usize);
+	const into_i8 = Self::cast(i8);
+	const into_i16 = Self::cast(i16);
+	const into_i32 = Self::cast(i32);
+	const into_i64 = Self::cast(i64);
+	const into_isize = Self::cast(isize);
+
+	method not() -> Self
+		ensures result <=> !self
+		by {trustme}
+		= register_op(flip, branch: unless_clear, fold: fold::flipped);
+	method and(other: Self) -> Self
+		ensures result <=> (self && other)
+		by {trustme}
+		= register_op(arithmetic(AND), fold: fold::both);
+	method or(other: Self) -> Self
+		ensures result <=> (self || other)
+		by {trustme}
+		= register_op(arithmetic(OR), fold: fold::either);
+	method xor(other: Self) -> Self
+		ensures result <=> !(self <=> other)
+		by {trustme}
+		= register_op(arithmetic(XOR), fold: fold::unlike);
+	method eq(other: Self) -> Self
+		ensures result <=> (self <=> other)
+		by {trustme}
+		= register_op(
+			comparison(EQUAL, 4),
+			branch: unless(EQUAL, 4),
+			fold: sized_fold::asked(Self, sized_fold::equal),
+		);
+	method ne(other: Self) -> Self
+		ensures result <=> !(self <=> other)
+		by {trustme}
+		= register_op(
+			comparison(UNEQUAL, 4),
+			branch: unless(UNEQUAL, 4),
+			fold: sized_fold::asked(Self, sized_fold::unequal),
+		);
+}
+
+impl Lift for bool {
+	type Ideal = Boolean;
+
+	/// A machine truth is its own truth.
+	ideal fn lift(self: Self) -> Boolean ensures result == self by {trustme} {
+		self as Boolean
+	}
+}
+
+impl Format for bool {
+	method& format<S: Sink>(to: &mut S) {
+		to.push_str(if *self { "true" } else { "false" });
+	}
+}

@@ -1,0 +1,55 @@
+use core::bytes::*;
+
+const PAGE: Integer = 0x1000;
+const CODE_OFFSET: Integer = 0x2000;
+const CODE_ADDRESS: Integer = 0x2000;
+const RUNTIME: Integer = 0x1000;
+const INITIAL_STACK: Integer = 0x400;
+const ARM: Integer = 40;
+const EABI5_SOFT_FLOAT: Integer = 0x05000200;
+const LOADED: Integer = 1;
+const STACK: Integer = 0x6474E551;
+const READABLE_WRITABLE: Integer = 6;
+const READ_EXECUTE: Integer = 5;
+
+ideal fn segment(
+	kind: Integer,
+	access: Integer,
+	offset: Integer,
+	address: Integer,
+	size: Integer,
+	alignment: Integer,
+) -> list(Byte) {
+	little_endian(kind, 4)
+		++ little_endian(offset, 4)
+		++ little_endian(address, 4)
+		++ little_endian(address, 4)
+		++ little_endian(size, 4)
+		++ little_endian(size, 4)
+		++ little_endian(access, 4)
+		++ little_endian(alignment, 4)
+}
+
+/// A 32-bit position-independent executable with no interpreter: the first two pages hold
+/// these headers and then the runtime's storage, writable, and the code follows them.
+ideal fn elf(code_size: Integer) -> list(Byte) {
+	let identity = [0x7F, 0x45, 0x4C, 0x46, 1, 1, 1, 0] ++ zeros(8);
+	let header = little_endian(3, 2)
+		++ little_endian(ARM, 2)
+		++ little_endian(1, 4)
+		++ little_endian(CODE_ADDRESS, 4)
+		++ little_endian(52, 4)
+		++ little_endian(0, 4)
+		++ little_endian(EABI5_SOFT_FLOAT, 4)
+		++ little_endian(52, 2)
+		++ little_endian(32, 2)
+		++ little_endian(3, 2)
+		++ little_endian(40, 2)
+		++ little_endian(0, 2)
+		++ little_endian(0, 2);
+	let segments = segment(LOADED, READABLE_WRITABLE, 0, 0, CODE_OFFSET, PAGE)
+		++ segment(LOADED, READ_EXECUTE, CODE_OFFSET, CODE_ADDRESS, code_size, PAGE)
+		++ segment(STACK, READABLE_WRITABLE, 0, 0, 0, 16);
+	let headers = identity ++ header ++ segments;
+	headers ++ zeros(CODE_OFFSET - headers.len())
+}

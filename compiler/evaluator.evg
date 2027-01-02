@@ -258,6 +258,7 @@ impl Evaluator {
 			rule: Option<usize>::None(),
 			ruled: false,
 			raw: false,
+			soft: Option<usize>::None(),
 		});
 		evaluator
 	}
@@ -4966,8 +4967,29 @@ impl Evaluator {
 		op.count = signature.parameters.count;
 		op.has_result = self.layout(signature.result, at) > 0;
 		op.function = function;
+		if op.soft is Some {
+			self.computed_alike(signature, self.signature(op.soft as Some), at);
+		}
 		self.ops.push(op);
 		self.ops.len - 1
+	}
+
+	/// A `soft_op`'s function is called in the operation's place, so it takes and gives the
+	/// operation's own types.
+	mut method& computed_alike(operation: Signature, function: Signature, at: usize) {
+		let alike = operation.parameters.count == function.parameters.count
+			&& operation.result == function.result;
+		for i in 0..operation.parameters.count {
+			alike = alike
+				&& i < function.parameters.count
+				&& self.parameter(operation, i) == self.parameter(function, i);
+		}
+		if !alike {
+			self.fail(
+				at,
+				"the function a `soft_op` names is called wherever the operation is used, so its parameters and result are the operation's own, type for type",
+			);
+		}
 	}
 
 	method& binding(list: usize, index: usize) -> Binding {

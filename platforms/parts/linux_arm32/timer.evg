@@ -1,0 +1,32 @@
+use machine::{asm::*, register::*, types::*};
+use platform::timespec::Timespec;
+
+const MONOTONIC = 1;
+const ABSOLUTE = 1;
+
+type TimerSpec = struct {
+	interval: Timespec;
+	value: Timespec;
+};
+
+fn timerfd_create(clock: isize, flags: isize) -> isize
+	by {trustme}
+	= register_op(system_call(350), operands: [R0, R1], result: R0);
+
+fn raw_settime(timer: isize, flags: isize, wanted: &array(u32, 4), old: usize) -> isize
+	= register_op(system_call(353), operands: [R0, R1, R2, R3], result: R0);
+
+/// The timer set through the call every kernel has, whose seconds are a word each: enough
+/// for a time from now, and for a time on the clock until 2106.
+fn timerfd_settime(timer: isize, flags: isize, wanted: &TimerSpec, old: usize) -> isize
+	where old == 0
+	by {trustme}
+{
+	let narrow: array(u32, 4) = [
+		wanted.interval.seconds.into_u32_trunc(),
+		wanted.interval.nanoseconds.into_u32_trunc(),
+		wanted.value.seconds.into_u32_trunc(),
+		wanted.value.nanoseconds.into_u32_trunc(),
+	];
+	raw_settime(timer, flags, &narrow, old)
+}

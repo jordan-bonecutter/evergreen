@@ -30,10 +30,11 @@ type Homes = struct {
 	turned: bool;
 	prefix: usize;
 	waiting: u64;
+	word: usize;
 };
 
 impl Homes {
-	const WORD = 8;
+	const CELL = 8;
 	const SPARE = 2;
 	const FLOAT_SPARE = 3;
 	const ROUNDS = 2;
@@ -44,7 +45,8 @@ impl Homes {
 	const NEAR = 16;
 	const LIGHT = 1;
 
-	fn new() -> Self {
+	/// `word` is the most bytes one of the machine's registers holds.
+	fn new(word: usize) -> Self {
 		Self {
 			slots: Vec<HomeSlot>::new(),
 			busy: Vec<u64>::new(),
@@ -70,6 +72,7 @@ impl Homes {
 			turned: false,
 			prefix: 0,
 			waiting: 0,
+			word: word,
 		}
 	}
 
@@ -210,7 +213,7 @@ impl Homes {
 				barred: false,
 				after: routine.slots.len,
 			});
-			if slot.incoming is Some && whole(slot.size) {
+			if slot.incoming is Some && whole(slot.size, self.word) {
 				self.given.push(i);
 			}
 		}
@@ -278,7 +281,7 @@ impl Homes {
 		let slot = routine.slots.try_index(place.slot).or_panic();
 		let home = self.slots.try_index(place.slot).or_panic();
 		size != 0
-			&& !whole(size)
+			&& !whole(size, self.word)
 			&& slot.size == size
 			&& slot.incoming is None
 			&& !home.exposed
@@ -518,7 +521,7 @@ impl Homes {
 		self.waiting = 0;
 		for slot in 0..none {
 			let given = routine.slots.index(slot).incoming is Some;
-			let carrier = if given && whole(routine.slots.index(slot).size) {
+			let carrier = if given && whole(routine.slots.index(slot).size, self.word) {
 				self.carrier(self.rank(routine, slot))
 			} else {
 				Option::None()
@@ -603,7 +606,7 @@ impl Homes {
 
 	method& fits(slot: usize) -> bool {
 		let width = self.slots.try_index(slot).or_panic().width;
-		whole(width) || (*self.float.try_index(slot).or_panic() && width != 0)
+		whole(width, self.word) || (*self.float.try_index(slot).or_panic() && width != 0)
 	}
 
 	method& heir(routine: &Routine, arguments: &Vec<Sized>, slot: usize) -> usize {
@@ -780,22 +783,22 @@ impl Homes {
 			let taken = self.slots.try_index(inst.from.slot).or_panic();
 			taken.width = 0;
 			taken.exposed = true;
-			self.touch(inst.to, WORD, true);
+			self.touch(inst.to, self.word, true);
 		} else if kind == Inst::DATA_ADDRESS || kind == Inst::ENTRY {
-			self.touch(inst.to, WORD, true);
+			self.touch(inst.to, self.word, true);
 		} else if kind == Inst::LOAD {
-			self.touch(inst.pointer, WORD, false);
+			self.touch(inst.pointer, self.word, false);
 			self.touch(inst.to, inst.size, true);
 		} else if kind == Inst::STORE {
-			self.touch(inst.pointer, WORD, false);
+			self.touch(inst.pointer, self.word, false);
 			self.touch(inst.from, inst.size, false);
 		} else if kind == Inst::ELEMENT {
-			self.touch(inst.pointer, WORD, false);
+			self.touch(inst.pointer, self.word, false);
 			self.touch(inst.from, inst.size, false);
-			self.touch(inst.to, WORD, true);
+			self.touch(inst.to, self.word, true);
 		} else if kind == Inst::OFFSET {
-			self.touch(inst.pointer, WORD, false);
-			self.touch(inst.to, WORD, true);
+			self.touch(inst.pointer, self.word, false);
+			self.touch(inst.to, self.word, true);
 		} else if kind == Inst::OP || kind == Inst::CALL {
 			for i in 0..inst.count {
 				let argument = arguments.try_index(inst.list + i).or_panic();
@@ -869,13 +872,14 @@ fn touches(inst: &Inst, arguments: &Vec<Sized>, slot: usize) -> bool {
 	inst.to.slot == slot || inst.from.slot == slot || inst.pointer.slot == slot
 }
 
-fn whole(size: usize) -> bool {
-	size == 1 || size == 2 || size == 4 || size == 8
+/// Whether `size` bytes are a value one register of `word` bytes holds.
+fn whole(size: usize, word: usize) -> bool {
+	size <= word && (size == 1 || size == 2 || size == 4 || size == 8)
 }
 
 fn words(place: Place, size: usize) -> u64 {
 	let mask: u64 = 0;
-	for word in place.offset / Homes::WORD..(place.offset + size + Homes::WORD - 1) / Homes::WORD {
+	for word in place.offset / Homes::CELL..(place.offset + size + Homes::CELL - 1) / Homes::CELL {
 		mask = mask | bit(usize::min(word, 63));
 	}
 	mask

@@ -1,0 +1,320 @@
+use core::{byte_order, float_fold, fold, sized_fold, integer::*};
+use machine::{bits::ones_counter, bool::bool, types::*, wide::*};
+
+/// The signed integer of two words, in two's complement: its sums, differences and products
+/// are those of the `u64` with the same bits.
+ideal fn WideSigned() -> type {
+	make_type(size: 8, alignment: 8) impl {
+		const ANY_BYTES: Boolean = true;
+		const MIN: Self = -(1 << 63);
+		const MAX: Self = (1 << 63) - 1;
+		const halves = byte_order::same_bits(Self, Halves);
+		const from_halves = byte_order::same_bits(Halves, Self);
+
+		ideal fn from_literal(value: Integer) -> list(Byte) {
+			signed_literal(value, 8)
+		}
+
+		ideal fn cast(T: type) -> fn(Self) -> T {
+			if is_float(T) {
+				return fn(self: Self) -> T
+					ensures float_fold::number(result)
+					ensures self >= 0 => result >= 0.0
+					ensures self <= 0 => result <= 0.0
+					by {trustme}
+					= soft_op(fn(self: Self) -> T {
+						if self < 0 {
+							-u64::cast(T)(self.size())
+						} else {
+							u64::cast(T)(self.size())
+						}
+					}, fold: float_fold::floated(8, true, size_of(T)), corners: [
+						float_fold::ANYWHERE
+					]);
+			}
+			if !is_integer(T) {
+				fail("a signed integer casts to an integer or a float");
+			}
+			if size_of(T) == 8 {
+				return fn(self: Self) -> T
+					ensures (T::MIN <= self && self <= T::MAX) => result == self
+					by {trustme}
+					= soft_op(fn(self: Self) -> T {
+						T::from_halves(self.halves())
+					}, fold: sized_fold::widened(8));
+			}
+			fn(self: Self) -> T
+				ensures (T::MIN <= self && self <= T::MAX) => result == self
+				by {trustme}
+				= soft_op(fn(self: Self) -> T {
+					u32::cast(T)(self.halves().low)
+				}, fold: sized_fold::widened(8))
+		}
+
+		ideal fn exact(T: type) -> fn(Self) -> T {
+			if T == Self {
+				return Self::cast(T);
+			}
+			if size_of(T) == 8 {
+				return fn(self: Self) -> T
+					where T::MIN <= self && self <= T::MAX
+					ensures result == self
+					by {trustme}
+					= soft_op(fn(self: Self) -> T {
+						T::from_halves(self.halves())
+					}, fold: sized_fold::widened(8));
+			}
+			fn(self: Self) -> T
+				where T::MIN <= self && self <= T::MAX
+				ensures result == self
+				by {trustme}
+				= soft_op(fn(self: Self) -> T {
+					u32::cast(T)(self.halves().low)
+				}, fold: sized_fold::widened(8))
+		}
+
+		ideal fn bits(T: type) -> fn(Self) -> T {
+			if !is_integer(T) || size_of(T) != 8 || T::MIN != 0 {
+				fail(
+					"a signed integer's bits read as a number give the unsigned integer of its width"
+				);
+			}
+			fn(self: Self) -> T
+				ensures self >= 0 => result == self
+				ensures self < 0 => result == self + T::MAX + 1
+				by {trustme}
+				= soft_op(fn(self: Self) -> T {
+					T::from_halves(self.halves())
+				}, fold: sized_fold::widened(8))
+		}
+
+		const into_u8 = Self::exact(u8);
+		const into_u16 = Self::exact(u16);
+		const into_u32 = Self::exact(u32);
+		const into_u64 = Self::exact(u64);
+		const into_usize = Self::exact(usize);
+		const into_i8 = Self::exact(i8);
+		const into_i16 = Self::exact(i16);
+		const into_i32 = Self::exact(i32);
+		const into_i64 = Self::exact(i64);
+		const into_isize = Self::exact(isize);
+		const into_u8_trunc = Self::cast(u8);
+		const into_u16_trunc = Self::cast(u16);
+		const into_u32_trunc = Self::cast(u32);
+		const into_u64_trunc = Self::cast(u64);
+		const into_usize_trunc = Self::cast(usize);
+		const into_i8_trunc = Self::cast(i8);
+		const into_i16_trunc = Self::cast(i16);
+		const into_i32_trunc = Self::cast(i32);
+		const into_i64_trunc = Self::cast(i64);
+		const into_isize_trunc = Self::cast(isize);
+		const try_into_u8 = attempted(Self, u8);
+		const try_into_u16 = attempted(Self, u16);
+		const try_into_u32 = attempted(Self, u32);
+		const try_into_u64 = attempted(Self, u64);
+		const try_into_usize = attempted(Self, usize);
+		const try_into_i8 = attempted(Self, i8);
+		const try_into_i16 = attempted(Self, i16);
+		const try_into_i32 = attempted(Self, i32);
+		const try_into_i64 = attempted(Self, i64);
+		const try_into_isize = attempted(Self, isize);
+		const into_u64_bits = Self::bits(u64);
+		const into_f32 = Self::cast(f32);
+		const into_f64 = Self::cast(f64);
+		const read_le = byte_order::reader(Self, true);
+		const read_be = byte_order::reader(Self, false);
+		const write_le = byte_order::writer(Self, true);
+		const write_be = byte_order::writer(Self, false);
+
+		const parse = integer_parser(Self);
+		const hash = hasher(Self);
+		const min = smaller(Self);
+		const checked_div = checked(Self, false);
+		const checked_rem = checked(Self, true);
+		const checked_mul = multiplied_signed(Self);
+		const max = larger(Self);
+		const count_ones = ones_counter(Self);
+
+		fn made(low: u32, high: u32) -> Self {
+			Self::from_halves(Halves { low: low, high: high })
+		}
+
+		fn of(bits: u64) -> Self {
+			Self::from_halves(bits.halves())
+		}
+
+		/// How far from zero, as the `u64` that holds even the size of `MIN`.
+		method size() -> u64 {
+			let bits = u64::from_halves(self.halves());
+			if self < 0 { 0 - bits } else { bits }
+		}
+		method add(other: Self) -> Self
+			ensures (MIN <= self + other && self + other <= MAX) => result == self + other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> Self {
+				let a = self.halves();
+				let b = other.halves();
+				made(a.low + b.low, sum_high(a.low, b.low, a.high, b.high))
+			}, fold: fold::sum);
+		method sub(other: Self) -> Self
+			ensures (MIN <= self - other && self - other <= MAX) => result == self - other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> Self {
+				let a = self.halves();
+				let b = other.halves();
+				made(a.low - b.low, difference_high(a.low, b.low, a.high, b.high))
+			}, fold: fold::difference);
+		method mul(other: Self) -> Self
+			ensures (MIN <= self * other && self * other <= MAX) => result == self * other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> Self {
+				let a = self.halves();
+				let b = other.halves();
+				made(a.low * b.low, product_high(a.low, b.low, a.high, b.high))
+			}, fold: fold::product);
+		method div(other: Self) -> Self
+			where other != 0 && !(other == -1 && self == MIN)
+			ensures (0 <= self && 0 < other)
+				=> (0 <= result && result * other <= self && self < result * other + other)
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> Self
+				where other != 0 && !(other == -1 && self == MIN)
+				by {trustme}
+			{
+				let sized = divided(self.size(), other.size()).quotient;
+				of(if (self < 0) != (other < 0) { 0 - sized } else { sized })
+			}, fold: sized_fold::divided_signed(8, false));
+		method rem(other: Self) -> Self
+			where other != 0 && !(other == -1 && self == MIN)
+			ensures (0 <= self && 0 < other) => (0 <= result && result < other && result <= self)
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> Self
+				where other != 0 && !(other == -1 && self == MIN)
+				by {trustme}
+			{
+				let sized = divided(self.size(), other.size()).remainder;
+				of(if self < 0 { 0 - sized } else { sized })
+			}, fold: sized_fold::divided_signed(8, true));
+		method and(other: Self) -> Self
+			= soft_op(fn(self: Self, other: Self) -> Self {
+				let a = self.halves();
+				let b = other.halves();
+				made(a.low & b.low, a.high & b.high)
+			}, fold: fold::both);
+		method or(other: Self) -> Self
+			= soft_op(fn(self: Self, other: Self) -> Self {
+				let a = self.halves();
+				let b = other.halves();
+				made(a.low | b.low, a.high | b.high)
+			}, fold: fold::either);
+		method xor(other: Self) -> Self
+			= soft_op(fn(self: Self, other: Self) -> Self {
+				let a = self.halves();
+				let b = other.halves();
+				made(a.low ^ b.low, a.high ^ b.high)
+			}, fold: fold::unlike);
+		method shl(count: Self) -> Self
+			= soft_op(fn(self: Self, count: Self) -> Self {
+				of(u64::from_halves(self.halves()) << u64::from_halves(count.halves()))
+			}, fold: sized_fold::shifted_left(8));
+		method shr(count: Self) -> Self
+			= soft_op(fn(self: Self, count: Self) -> Self {
+				let a = self.halves();
+				let top = a.high.into_i32_bits();
+				let turns = count.halves().low & 63;
+				if turns == 0 {
+					return self;
+				}
+				if turns >= 32 {
+					return made(
+						(top >> (turns - 32).into_i32_bits()).into_u32_bits(),
+						(top >> 31).into_u32_bits(),
+					);
+				}
+				made(
+					(a.low >> turns) | (a.high << (32 - turns)),
+					(top >> turns.into_i32_bits()).into_u32_bits(),
+				)
+			}, fold: sized_fold::shifted_right_signed(8));
+		method neg() -> Self
+			ensures MIN < self => (result == 0 - self && result <= MAX)
+			by {trustme}
+			= soft_op(fn(self: Self) -> Self {
+				let a = self.halves();
+				made(0 - a.low, difference_high(0, a.low, 0, a.high))
+			}, fold: fold::negated);
+		method not() -> Self
+			= soft_op(fn(self: Self) -> Self {
+				let a = self.halves();
+				made(!a.low, !a.high)
+			}, fold: fold::inverted);
+		method abs() -> Self {
+			if self < 0 { -self } else { self }
+		}
+
+		method eq(other: Self) -> bool
+			ensures result <=> self == other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> bool {
+				let a = self.halves();
+				let b = other.halves();
+				equal_halves(a.low, b.low, a.high, b.high)
+			}, fold: sized_fold::asked(bool, sized_fold::equal));
+		method ne(other: Self) -> bool
+			ensures result <=> self != other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> bool {
+				let a = self.halves();
+				let b = other.halves();
+				!equal_halves(a.low, b.low, a.high, b.high)
+			}, fold: sized_fold::asked(bool, sized_fold::unequal));
+		method lt(other: Self) -> bool
+			ensures result <=> self < other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> bool {
+				let a = self.halves();
+				let b = other.halves();
+				less(a.low, b.low, a.high, b.high)
+			}, fold: sized_fold::asked_signed(bool, 8, sized_fold::less));
+		method le(other: Self) -> bool
+			ensures result <=> self <= other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> bool {
+				let a = self.halves();
+				let b = other.halves();
+				!less(b.low, a.low, b.high, a.high)
+			}, fold: sized_fold::asked_signed(bool, 8, sized_fold::at_most));
+		method gt(other: Self) -> bool
+			ensures result <=> self > other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> bool {
+				let a = self.halves();
+				let b = other.halves();
+				less(b.low, a.low, b.high, a.high)
+			}, fold: sized_fold::asked_signed(bool, 8, sized_fold::greater));
+		method ge(other: Self) -> bool
+			ensures result <=> self >= other
+			by {trustme}
+			= soft_op(fn(self: Self, other: Self) -> bool {
+				let a = self.halves();
+				let b = other.halves();
+				!less(a.low, b.low, a.high, b.high)
+			}, fold: sized_fold::asked_signed(bool, 8, sized_fold::at_least));
+	} impl Lift {
+		type Ideal = Integer;
+
+		/// A machine integer is its own number: every value lifts to the Integer it holds,
+		/// between `MIN` and `MAX`, so two values lift alike exactly when they are equal.
+		ideal fn lift(self: Self) -> Integer
+			ensures MIN <= result && result <= MAX && result == self
+			by {trustme}
+		{
+			self as Integer
+		}
+	} impl Format {
+		method& format<S: Sink>(to: &mut S) {
+			let digits = integer_digits(Self)(self);
+			to.push_str(digits.text());
+		}
+	}
+}

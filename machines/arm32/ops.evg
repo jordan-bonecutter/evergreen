@@ -1,0 +1,266 @@
+use core::sized_fold;
+use machine::{asm::*, register::*, types::is_integer};
+
+ideal fn arithmetic(opcode: Integer) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		three(opcode, result, a, b)
+	}
+}
+
+/// `opcode` with the constant `value`, or `other` with `turned`, whichever is a rotated byte.
+ideal fn either(
+	opcode: Integer,
+	value: Integer,
+	other: Integer,
+	turned: Integer,
+	result: Register,
+	a: Register,
+) -> list(Byte) {
+	let plain = immediate(value);
+	if plain >= 0 {
+		return operate(ALWAYS, opcode, result, a, plain);
+	}
+	let second = immediate(turned);
+	if second >= 0 && value <= 0xFFFFFFFF { operate(ALWAYS, other, result, a, second) } else { [] }
+}
+
+ideal fn sum_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
+	either(ADD, value, SUB, (0x100000000 - value) & 0xFFFFFFFF, result, a)
+}
+
+ideal fn difference_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
+	either(SUB, value, ADD, (0x100000000 - value) & 0xFFFFFFFF, result, a)
+}
+
+ideal fn kept_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
+	either(AND, value, AND_NOT, value ^ 0xFFFFFFFF, result, a)
+}
+
+ideal fn masked(opcode: Integer) -> ideal fn(Register, Register, Integer) -> list(Byte) {
+	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+		let plain = immediate(value);
+		if plain >= 0 { operate(ALWAYS, opcode, result, a, plain) } else { [] }
+	}
+}
+
+ideal fn multiply(result: Register, a: Register, b: Register) -> list(Byte) {
+	word(MULTIPLY | (result.code << 16) | (b.code << 8) | a.code)
+}
+
+/// `mul_high` is the part of a product past 64 bits, and two words or less have none.
+ideal fn high_product(result: Register, a: Register, b: Register) -> list(Byte) {
+	operate(ALWAYS, MOVE, result, R0, IMMEDIATE)
+}
+
+ideal fn unless_zero(divisor: Register) -> list(Byte) {
+	compare_constant(divisor, 0) ++ jump_on(UNEQUAL, 4) ++ TRAP
+}
+
+/// Divides what `IP` holds by what `LR` holds, neither zero-extended nor signed but whole
+/// words: the quotient lands in `result`, the remainder stays in `IP`, and `R7` counts the
+/// steps. One bit of the quotient a turn, from the highest the divisor can reach.
+ideal fn long_division(result: Register) -> list(Byte) {
+	let turn = three(COMPARE, R0, IP, LR)
+		++ operate(ABOVE_OR_EQUAL, SUB, IP, IP, LR.code)
+		++ three(ADD_WITH_CARRY, result, result, result)
+		++ operate(ALWAYS, MOVE, LR, R0, shift_of(LR, SHIFT_RIGHT, 1))
+		++ operate(ALWAYS, SUB | SET_FLAGS, R7, R7, IMMEDIATE | 1);
+	let turns = turn ++ jump_on(NOT_NEGATIVE, -turn.len() - 4);
+	let aligned = operate(ALWAYS, MOVE, LR, R0, shifted_by(LR, SHIFT_LEFT, R7));
+	word(COUNT_LEADING_ZEROS | (R7.code << 12) | LR.code)
+		++ word(COUNT_LEADING_ZEROS | (result.code << 12) | IP.code)
+		++ operate(ALWAYS, SUB | SET_FLAGS, R7, R7, result.code)
+		++ operate(ALWAYS, MOVE, result, R0, IMMEDIATE)
+		++ jump_on(NEGATIVE, aligned.len() + turns.len())
+		++ aligned
+		++ turns
+}
+
+ideal fn divide(result: Register, a: Register, b: Register) -> list(Byte) {
+	unless_zero(b) ++ three(MOVE, IP, R0, a) ++ three(MOVE, LR, R0, b) ++ long_division(result)
+}
+
+ideal fn remainder(result: Register, a: Register, b: Register) -> list(Byte) {
+	divide(result, a, b) ++ three(MOVE, result, R0, IP)
+}
+
+/// Signed division on the sizes of the two numbers: `R6` keeps the signs, the quotient's in its
+/// top bit when dividing and the dividend's, which the remainder takes, otherwise.
+ideal fn divide_signed(bytes: Integer, remaining: Boolean) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		let widened = unless_zero(b)
+			++ (if bytes == 4 { three(MOVE, IP, R0, a) } else { sign_extend(IP, a, bytes) })
+			++ (if bytes == 4 { three(MOVE, LR, R0, b) } else { sign_extend(LR, b, bytes) });
+		let signs = if remaining { three(MOVE, R6, R0, IP) } else { three(XOR, R6, IP, LR) };
+		let sizes = compare_constant(IP, 0)
+			++ operate(LESS, SUB_FROM, IP, IP, IMMEDIATE)
+			++ compare_constant(LR, 0)
+			++ operate(LESS, SUB_FROM, LR, LR, IMMEDIATE);
+		let answer = if remaining { three(MOVE, result, R0, IP) } else { [] };
+		widened
+			++ signs
+			++ sizes
+			++ long_division(result)
+			++ answer
+			++ compare_constant(R6, 0)
+			++ operate(LESS, SUB_FROM, result, result, IMMEDIATE)
+	}
+}
+
+ideal fn shift_by(kind: Integer) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		operate(ALWAYS, AND, IP, count, IMMEDIATE | 31)
+			++ operate(ALWAYS, MOVE, result, R0, shifted_by(a, kind, IP))
+	}
+}
+
+ideal fn shift_right_signed(bytes: Integer) -> ideal fn(Register, Register, Register) -> list(
+	Byte
+) {
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		let from = if bytes == 4 { a } else { LR };
+		let widened = if bytes == 4 { [] } else { sign_extend(LR, a, bytes) };
+		widened
+			++ operate(ALWAYS, AND, IP, count, IMMEDIATE | 31)
+			++ operate(ALWAYS, MOVE, result, R0, shifted_by(from, SHIFT_RIGHT_SIGNED, IP))
+	}
+}
+
+ideal fn shift_constant(kind: Integer) -> ideal fn(Register, Register, Integer) -> list(Byte) {
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		let turns = count % 32;
+		if turns == 0 {
+			return three(MOVE, result, R0, a);
+		}
+		operate(ALWAYS, MOVE, result, R0, shift_of(a, kind, turns))
+	}
+}
+
+ideal fn shift_right_signed_constant(bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		if bytes == 4 {
+			return shift_constant(SHIFT_RIGHT_SIGNED)(result, a, count);
+		}
+		sign_extend(LR, a, bytes) ++ shift_constant(SHIFT_RIGHT_SIGNED)(result, LR, count)
+	}
+}
+
+ideal fn complement(result: Register, a: Register) -> list(Byte) {
+	three(MOVE_NOT, result, R0, a)
+}
+
+ideal fn negate(result: Register, a: Register) -> list(Byte) {
+	operate(ALWAYS, SUB_FROM, result, a, IMMEDIATE)
+}
+
+ideal fn flip(result: Register, a: Register) -> list(Byte) {
+	operate(ALWAYS, XOR, result, a, IMMEDIATE | 1)
+}
+
+ideal fn unless_clear(a: Register, distance: Integer) -> list(Byte) {
+	compare_constant(a, 0) ++ jump_on(UNEQUAL, distance)
+}
+
+ideal fn comparison(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		compare(a, b, bytes) ++ set(condition, result)
+	}
+}
+
+ideal fn comparison_constant(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+		let flags = compare_constant(a, value);
+		if bytes != 4 || flags.len() == 0 {
+			return [];
+		}
+		flags ++ set(condition, result)
+	}
+}
+
+ideal fn unless(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
+	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
+		compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
+	}
+}
+
+ideal fn unless_constant(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Integer,
+	Integer,
+) -> list(Byte) {
+	ideal fn(a: Register, value: Integer, distance: Integer) -> list(Byte) {
+		let flags = compare_constant(a, value);
+		if bytes != 4 || flags.len() == 0 {
+			return [];
+		}
+		flags ++ jump_on(condition ^ 1, distance)
+	}
+}
+
+ideal fn move(result: Register, a: Register) -> list(Byte) {
+	mov_rr(result, a)
+}
+
+ideal fn widen_signed(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		sign_extend(result, a, bytes)
+	}
+}
+
+ideal fn rotation(left: Boolean) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		if !left {
+			return operate(ALWAYS, MOVE, result, R0, shifted_by(a, ROTATE_RIGHT, count));
+		}
+		operate(ALWAYS, SUB_FROM, IP, count, IMMEDIATE)
+			++ operate(ALWAYS, MOVE, result, R0, shifted_by(a, ROTATE_RIGHT, IP))
+	}
+}
+
+ideal fn rotation_constant(left: Boolean) -> ideal fn(Register, Register, Integer) -> list(Byte) {
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		let turn = if left { (32 - count % 32) % 32 } else { count % 32 };
+		if turn == 0 {
+			return three(MOVE, result, R0, a);
+		}
+		operate(ALWAYS, MOVE, result, R0, shift_of(a, ROTATE_RIGHT, turn))
+	}
+}
+
+ideal fn rotator(T: type, left: Boolean) -> fn(T, T) -> T {
+	if !is_integer(T) || size_of(T) != 4 {
+		fail("only a 32 or 64 bit integer rotates");
+	}
+	fn(value: T, count: T) -> T
+		= register_op(
+			rotation(left),
+			immediate: rotation_constant(left),
+			fold: sized_fold::rotated(4, left),
+		)
+}
