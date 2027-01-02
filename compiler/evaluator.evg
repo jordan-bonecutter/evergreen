@@ -1369,15 +1369,12 @@ impl Evaluator {
 		if given is None {
 			given = home_given(self, ty, self.implemented(scope), name, at);
 		}
-		let found = function_id(given);
-		if found is None {
-			return Option::None();
-		}
-		let declaration = self.functions.try_index(found as Some).or_panic().declaration;
+		let found = function_id(given)?;
+		let declaration = self.functions.try_index(found).or_panic().declaration;
 		if !self.tree.declarations.try_index(declaration).or_panic().prop {
 			return Option::None();
 		}
-		found
+		Option::Some(found)
 	}
 
 	mut method& associated(scope: usize, name: str, bounds: usize, at: usize) -> Value {
@@ -1566,16 +1563,13 @@ impl Evaluator {
 	}
 
 	mut method& requirement_root(name: str, at: usize) -> Option<Value> {
-		let requirement = self.modules.roots.requirement(name);
-		if requirement is None {
-			return Option::None();
-		}
-		let folder = (requirement as Some).folder(self.modules.roots.cache).leak();
+		let requirement = self.modules.roots.requirement(name)?;
+		let folder = requirement.folder(self.modules.roots.cache).leak();
 		if !is_directory(folder) {
 			return Option::Some(
 				self.error(
 					at,
-					"`{name}` is required by evg.mod but not fetched: run `evg get {(requirement as Some).url}@{(requirement as Some).version}`".into(),
+					"`{name}` is required by evg.mod but not fetched: run `evg get {requirement.url}@{requirement.version}`".into(),
 				)
 			);
 		}
@@ -3789,11 +3783,7 @@ impl Evaluator {
 					return Option::None();
 				}
 			}
-			let next = self.modules.roots.after(directory);
-			if next is None {
-				return Option::None();
-			}
-			directory = next as Some;
+			directory = self.modules.roots.after(directory)?;
 		}
 	}
 
