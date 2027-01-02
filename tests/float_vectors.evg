@@ -1,0 +1,64 @@
+use machine::has::FUSED_MULTIPLY_ADD;
+
+fn lanes(of: f32x4) -> array(f32, 4) {
+	let out: array(f32, 4) = [0.0; 4];
+	f32x4::write_lanes(f32)(of, &mut out[0..4]);
+	out
+}
+
+fn show(name: str, of: f32x4) {
+	let out = lanes(of);
+	print("{name} {out[0]} {out[1]} {out[2]} {out[3]}\n");
+}
+
+fn dot(a: &array(f32, 16), b: &array(f32, 16)) -> f32 {
+	let sum = f32x4::splat(0.0);
+	for i in 0..4 {
+		sum = sum.mul_add(
+			f32x4::read_lanes(f32)(&a[4 * i..4 * i + 4]),
+			f32x4::read_lanes(f32)(&b[4 * i..4 * i + 4]),
+		);
+	}
+	let out = lanes(sum);
+	out[0] + out[1] + out[2] + out[3]
+}
+
+fn kept(sum: f32x4, a: f32x4, b: f32x4) -> f32x4 {
+	let first = sum.mul_add(a, b);
+	let second = a.mul_add(sum, b);
+	let third = b.mul_add(a, sum);
+	first + second + third + sum + a + b
+}
+
+fn rounds_once() -> bool {
+	let near: array(f32, 4) = [1.0; 4];
+	let tiny: f32 = 1.0 / 8388608.0;
+	near[0] = 1.0 + tiny;
+	let one = f32x4::read_lanes(f32)(&near[0..4]);
+	let out = lanes(f32x4::splat(-1.0 - 2.0 * tiny).mul_add(one, one));
+	out[0] != 0.0
+}
+
+fn main() {
+	let steps: array(f32, 4) = [1.0, -2.5, 4.0, 0.125];
+	let a = f32x4::read_lanes(f32)(&steps[0..4]);
+	let b = f32x4::splat(2.0);
+	show("add", a + b);
+	show("sub", a - b);
+	show("mul", a * b);
+	show("div", a / b);
+	show("min", a.min(b));
+	show("max", a.max(b));
+	show("mul_add", b.mul_add(a, a));
+	show("kept", kept(a, b, f32x4::splat(3.0)));
+	let bytes: array(u8, 16) = [0; 16];
+	(a * a).write_le(&mut bytes[0..16]);
+	show("bytes", f32x4::read_le(&bytes[0..16]));
+	print("{bytes[3]} {bytes[7]} {f32::read_le(&bytes[8..12])}\n");
+	let left: array(f32, 16) = [1.5; 16];
+	let right: array(f32, 16) = [2.0; 16];
+	left[3] = 0.25;
+	right[7] = -1.0;
+	print("dot {dot(&left, &right)}\n");
+	print("fused as the machine says: {rounds_once() == FUSED_MULTIPLY_ADD}\n");
+}

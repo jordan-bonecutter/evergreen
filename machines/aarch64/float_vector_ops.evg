@@ -1,0 +1,30 @@
+use machine::{asm::*, float_ops::moved, register::*};
+
+const FLOAT_LANE_ADD: Integer = 0x4E20D400;
+const FLOAT_LANE_SUB: Integer = 0x4EA0D400;
+const FLOAT_LANE_MUL: Integer = 0x6E20DC00;
+const FLOAT_LANE_DIV: Integer = 0x6E20FC00;
+const FLOAT_LANE_MAX: Integer = 0x4E20F400;
+const FLOAT_LANE_MIN: Integer = 0x4EA0F400;
+const FUSED_MULTIPLY_ADD_LANES: Integer = 0x4E20CC00;
+const REPEAT_FIRST_LANE: Integer = 0x4E040400;
+
+ideal fn float_lanewise(opcode: Integer) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		three(opcode, result, a, b)
+	}
+}
+
+ideal fn float_spread(result: Register, value: Register) -> list(Byte) {
+	two(REPEAT_FIRST_LANE, result, value)
+}
+
+ideal fn fused(result: Register, sum: Register, a: Register, b: Register) -> list(Byte) {
+	if result.code == sum.code {
+		return three(FUSED_MULTIPLY_ADD_LANES, result, a, b);
+	}
+	if result.code != a.code && result.code != b.code {
+		return moved(result, sum) ++ three(FUSED_MULTIPLY_ADD_LANES, result, a, b);
+	}
+	moved(V30, sum) ++ three(FUSED_MULTIPLY_ADD_LANES, V30, a, b) ++ moved(result, V30)
+}

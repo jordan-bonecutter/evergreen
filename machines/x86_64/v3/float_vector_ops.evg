@@ -1,0 +1,45 @@
+use machine::{asm::*, float_ops::*, register::*, simd::*};
+
+const SHUFFLE_FLOATS: Byte = 0xC6;
+const FUSED_SCRATCH: list(Register) = [];
+const FUSED_MULTIPLY_ADD_LANES: Byte = 0xB8;
+const BROADCAST_FLOAT: Byte = 0x18;
+
+ideal fn float_lanewise(opcode: Byte) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		combined(PACKED, opcode, result, a, b)
+	}
+}
+
+ideal fn float_spread(result: Register, value: Register) -> list(Byte) {
+	combined(PACKED, SHUFFLE_FLOATS, result, value, value) ++ [0]
+}
+
+ideal fn fused_of(size: Integer) -> ideal fn(Register, Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, sum: Register, a: Register, b: Register) -> list(Byte) {
+		if result.code == sum.code {
+			return sized(size, LANES, MAP_38, FUSED_MULTIPLY_ADD_LANES, result, a, b);
+		}
+		if result.code != a.code && result.code != b.code {
+			return moved(result, sum, size)
+				++ sized(size, LANES, MAP_38, FUSED_MULTIPLY_ADD_LANES, result, a, b);
+		}
+		moved(XMM1, sum, size)
+			++ sized(size, LANES, MAP_38, FUSED_MULTIPLY_ADD_LANES, XMM1, a, b)
+			++ moved(result, XMM1, size)
+	}
+}
+
+ideal fn fused(result: Register, sum: Register, a: Register, b: Register) -> list(Byte) {
+	fused_of(16)(result, sum, a, b)
+}
+
+ideal fn wide_float_lanewise(opcode: Byte) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		sized(32, PACKED, MAP, opcode, result, a, b)
+	}
+}
+
+ideal fn wide_float_spread(result: Register, value: Register) -> list(Byte) {
+	sized(32, LANES, MAP_38, BROADCAST_FLOAT, result, XMM0, value)
+}

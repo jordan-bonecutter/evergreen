@@ -1,0 +1,74 @@
+use {core::byte_order, machine::float::Float};
+
+ideal fn FloatVector(lane: Integer) -> type where lane == 4 {
+	struct {
+		lanes: array(Float(lane), 4);
+	} impl {
+		const read_le = byte_order::lanes_le_reader(Self);
+		const write_le = byte_order::lanes_le_writer(Self);
+
+		ideal fn read_lanes(F: type) -> fn(&const array_head(F)) -> Self {
+			byte_order::float_lanes_reader(Self, lane, F)
+		}
+
+		ideal fn write_lanes(F: type) -> fn(Self, &mut array_head(F | shape(F))) {
+			byte_order::float_lanes_writer(Self, lane, F)
+		}
+
+		fn splat(value: Float(lane)) -> Self {
+			Self { lanes: [value; 4] }
+		}
+
+		method add(other: Self) -> Self {
+			let sum = self;
+			for i in 0..4 {
+				sum.lanes[i] += other.lanes[i];
+			}
+			sum
+		}
+		method sub(other: Self) -> Self {
+			let difference = self;
+			for i in 0..4 {
+				difference.lanes[i] -= other.lanes[i];
+			}
+			difference
+		}
+		method mul(other: Self) -> Self {
+			let product = self;
+			for i in 0..4 {
+				product.lanes[i] *= other.lanes[i];
+			}
+			product
+		}
+		method div(other: Self) -> Self {
+			let quotient = self;
+			for i in 0..4 {
+				quotient.lanes[i] /= other.lanes[i];
+			}
+			quotient
+		}
+		method min(other: Self) -> Self {
+			let least = self;
+			for i in 0..4 {
+				least.lanes[i] = least.lanes[i].min(other.lanes[i]);
+			}
+			least
+		}
+		method max(other: Self) -> Self {
+			let most = self;
+			for i in 0..4 {
+				most.lanes[i] = most.lanes[i].max(other.lanes[i]);
+			}
+			most
+		}
+		/// `self + a * b` in each lane, the product rounded before the sum: wasm32 has no fused
+		/// multiply-add.
+		method mul_add(a: Self, b: Self) -> Self {
+			let sum = self;
+			for i in 0..4 {
+				sum.lanes[i] += a.lanes[i] * b.lanes[i];
+			}
+			sum
+		}
+	}
+}

@@ -59,6 +59,28 @@ ideal fn lanes_writer(V: type, lane: Integer, I: type) -> fn(V, &mut array_head(
 	}
 }
 
+/// `V::read_lanes(F)` on a vector of floats: a vector from a run of its lanes, `F` the float of the lane's width.
+ideal fn float_lanes_reader(V: type, lane: Integer, F: type) -> fn(&const array_head(F)) -> V {
+	if !is_float(F) || size_of(F) != lane {
+		fail("a float vector's lanes are read from floats of the lane's width");
+	}
+	fn(items: &const array_head(F, n: ideal size_of(V) / lane)) -> V {
+		*(&*items as &const V)
+	}
+}
+
+/// `V::write_lanes(F)(v, to)` on a vector of floats: its lanes into a run of `F`, which then all hold an `F`.
+ideal fn float_lanes_writer(V: type, lane: Integer, F: type) -> fn(V, &mut array_head(F | shape(F))) {
+	if !is_float(F) || size_of(F) != lane {
+		fail("a float vector's lanes are written to floats of the lane's width");
+	}
+	fn(self: V, to: &mut array_head(F | shape(F), n: ideal size_of(V) / lane))
+		ensures forall(i: Integer) where 0 <= i && i < size_of(V) / lane { typeof(to[i]) == F }
+	{
+		*(&mut to[0..size_of(V) / lane] as &mut (V | shape(V))) = self;
+	}
+}
+
 /// `V::read_le`: a vector from bytes, each lane least significant byte first.
 ideal fn lanes_le_reader(V: type) -> fn(&const array_head(u8)) -> V {
 	if !machine::has::LITTLE_ENDIAN {

@@ -462,6 +462,22 @@ shl v4.8h, v5.8h, #0
 shl v6.4s, v7.4s, #31
 ushr v8.8h, v9.8h, #15
 ushr v10.4s, v11.4s, #1
+fadd v0.4s, v1.4s, v2.4s
+fsub v3.4s, v4.4s, v5.4s
+fmul v6.4s, v7.4s, v8.4s
+fdiv v9.4s, v10.4s, v11.4s
+fmin v12.4s, v13.4s, v14.4s
+fmax v15.4s, v16.4s, v17.4s
+dup v18.4s, v19.s[0]
+fmla v20.4s, v21.4s, v22.4s
+mov v23.16b, v24.16b
+fmla v23.4s, v25.4s, v26.4s
+mov v30.16b, v28.16b
+fmla v30.4s, v27.4s, v29.4s
+mov v27.16b, v30.16b
+mov v30.16b, v1.16b
+fmla v30.4s, v2.4s, v0.4s
+mov v0.16b, v30.16b
 sub x16, x2, x3
 cmp x16, #8
 b.lo #28

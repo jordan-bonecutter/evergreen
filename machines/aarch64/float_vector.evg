@@ -1,0 +1,29 @@
+use core::byte_order;
+use machine::{float::Float, float_vector_ops::*};
+
+ideal fn FloatVector(lane: Integer) -> type where lane == 4 {
+	make_type(size: 16, alignment: 8, float: true) impl {
+		const ANY_BYTES: Boolean = true;
+		const read_le = byte_order::lanes_le_reader(Self);
+		const write_le = byte_order::lanes_le_writer(Self);
+
+		ideal fn read_lanes(F: type) -> fn(&const array_head(F)) -> Self {
+			byte_order::float_lanes_reader(Self, lane, F)
+		}
+
+		ideal fn write_lanes(F: type) -> fn(Self, &mut array_head(F | shape(F))) {
+			byte_order::float_lanes_writer(Self, lane, F)
+		}
+
+		fn splat(value: Float(lane)) -> Self = register_op(float_spread);
+
+		method add(other: Self) -> Self = register_op(float_lanewise(FLOAT_LANE_ADD));
+		method sub(other: Self) -> Self = register_op(float_lanewise(FLOAT_LANE_SUB));
+		method mul(other: Self) -> Self = register_op(float_lanewise(FLOAT_LANE_MUL));
+		method div(other: Self) -> Self = register_op(float_lanewise(FLOAT_LANE_DIV));
+		method min(other: Self) -> Self = register_op(float_lanewise(FLOAT_LANE_MIN));
+		method max(other: Self) -> Self = register_op(float_lanewise(FLOAT_LANE_MAX));
+		/// `self + a * b` in each lane, the product not rounded before the sum: one `fmla`.
+		method mul_add(a: Self, b: Self) -> Self = register_op(fused);
+	}
+}

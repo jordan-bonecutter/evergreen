@@ -1496,6 +1496,20 @@ the machine lacks is an error. A program built for `x86_64/v3` checks the
 processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
 the same on all three.
 
+`f32x4` is 16 bytes read as four `f32` lanes, on every machine: `splat(value)`,
+`+ - * /`, `min`, `max`, `read_lanes(f32)` and `write_lanes(f32)` from and into a
+run of four `f32`, `read_le` and `write_le` from and into 16 bytes, and
+`sum.mul_add(a, b)`, `sum + a * b` lane by lane. Where
+`machine::has::FUSED_MULTIPLY_ADD` (aarch64's `fmla`, `x86_64/v3`'s
+`vfmadd231ps`) the product is not rounded before the sum; on `x86_64` it is a
+`mulps` and an `addps` and on wasm32 four scalar steps, so the last bit may
+differ between machines. `x86_64/v3` adds `machine::wide::f32x8`, eight lanes
+with the same members. `min` and `max` of a NaN are the machine's, as the
+scalars' are. An operation may take three float operands, so the backend keeps
+three float registers spare for operands (`Homes::FLOAT_SPARE`).
+`tests/float_vectors.evg` prints the same on all four machines and
+`tests/v3/wide_float_vectors.evg` covers `f32x8`.
+
 Bytes become a vector through a cast of a slice of exactly 16 of them, as
 `std::mem::block_at` does:
 

@@ -1,0 +1,44 @@
+use machine::wide::f32x8;
+
+fn lanes(of: f32x8) -> array(f32, 8) {
+	let out: array(f32, 8) = [0.0; 8];
+	f32x8::write_lanes(f32)(of, &mut out[0..8]);
+	out
+}
+
+fn show(name: str, of: f32x8) {
+	let out = lanes(of);
+	print("{name} {out[0]} {out[1]} {out[2]} {out[3]} {out[4]} {out[5]} {out[6]} {out[7]}\n");
+}
+
+fn kept(sum: f32x8, a: f32x8, b: f32x8) -> f32x8 {
+	let first = sum.mul_add(a, b);
+	let second = a.mul_add(sum, b);
+	let third = b.mul_add(a, sum);
+	first + second + third + sum + a + b
+}
+
+fn rounds_once() -> bool {
+	let tiny: f32 = 1.0 / 8388608.0;
+	let one = f32x8::splat(1.0 + tiny);
+	let out = lanes(f32x8::splat(-1.0 - 2.0 * tiny).mul_add(one, one));
+	out[0] != 0.0 && out[7] != 0.0
+}
+
+fn main() {
+	let steps: array(f32, 8) = [1.0, -2.5, 4.0, 0.125, 8.0, -0.5, 3.0, 100.0];
+	let a = f32x8::read_lanes(f32)(&steps[0..8]);
+	let b = f32x8::splat(2.0);
+	show("add", a + b);
+	show("sub", a - b);
+	show("mul", a * b);
+	show("div", a / b);
+	show("min", a.min(b));
+	show("max", a.max(b));
+	show("mul_add", b.mul_add(a, a));
+	show("kept", kept(a, b, f32x8::splat(3.0)));
+	let bytes: array(u8, 32) = [0; 32];
+	(a * a).write_le(&mut bytes[0..32]);
+	show("bytes", f32x8::read_le(&bytes[0..32]));
+	print("fused: {rounds_once()}\n");
+}
