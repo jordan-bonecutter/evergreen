@@ -1,0 +1,62 @@
+/// Adds to `found` the paths the `use` statement `written` names, the text between its `use`
+/// and its `;`: the one path, or every path its braces hold, each as it would be written alone.
+fn used_paths(written: str, found: &mut Vec<String>) {
+	spread(tight(written).as_str(), "", found);
+}
+
+fn is_name_byte(byte: u8) -> bool {
+	byte >= 'a' && byte <= 'z'
+		|| byte >= 'A' && byte <= 'Z'
+		|| byte >= '0' && byte <= '9'
+		|| byte == '_'
+}
+
+/// `written` with no space in it but one between two words, as `E as F` has.
+fn tight(written: str) -> String {
+	let made = String::new();
+	let spaced = false;
+	for i in 0..written.len {
+		let byte = written[i];
+		if byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' {
+			spaced = true;
+			continue;
+		}
+		if spaced
+			&& made.bytes.len != 0
+			&& is_name_byte(made.bytes[made.bytes.len - 1])
+			&& is_name_byte(written[i])
+		{
+			made.push(' ');
+		}
+		spaced = false;
+		made.push(byte);
+	}
+	made
+}
+
+/// Adds to `found` the paths `written` names after `before`: itself, or each its braces hold.
+fn spread(written: str, before: str, found: &mut Vec<String>) {
+	let open = written.find('{');
+	if open is None {
+		if written.len != 0 {
+			found.push("{before}{written}".into());
+		}
+		return;
+	}
+	let head: String = "{before}{written.try_slice(0, open as Some).or("")}".into();
+	let depth: usize = 0;
+	let start = (open as Some) + 1;
+	for i in start..written.len {
+		let byte = written[i];
+		if byte == '{' {
+			depth += 1;
+		}
+		if byte == ',' && depth == 0 || byte == '}' && depth == 0 {
+			spread(written.try_slice(start, i).or(""), head.as_str(), found);
+			start = i + 1;
+		}
+		if byte == '}' && depth != 0 {
+			depth -= 1;
+		}
+	}
+}
