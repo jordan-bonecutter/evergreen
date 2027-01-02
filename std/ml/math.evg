@@ -41,56 +41,239 @@ ideal fn tanh_quotient(depth: Integer) -> list(list(Integer)) {
 	[bottom, top]
 }
 
-/// The bits of the `f32`s nearest each coefficient of `polynomial` over `over`.
-ideal fn coefficients(polynomial: list(Integer), over: Integer) -> list(Integer) {
-	let made: list(Integer) = [];
-	for each in polynomial {
-		made = made ++ [nearest(0, each, over, "a coefficient")];
+/// What stands below the odd number `2 * level - 1` of Lambert's fraction at `x = over / under`
+/// when the fraction stops at `2 * depth - 1`, as `[top, bottom]`, a quotient of whole numbers.
+ideal fn below(level: Integer, depth: Integer, over: Integer, under: Integer) -> list(Integer) {
+	let top = 2 * depth - 1;
+	let bottom = 1;
+	let at = depth - 1;
+	while at >= level {
+		let next = (2 * at - 1) * top * under * under + over * over * bottom;
+		bottom = top * under * under;
+		top = next;
+		at = at - 1;
+	}
+	[top, bottom]
+}
+
+/// Whether the fraction stopped at `shallow` and the fraction stopped at `deep` are within one
+/// part in `parts` of each other at `x = over / under`, in whole-number arithmetic with nothing
+/// rounded: `tanh(x)` is `x` over what stands below one.
+ideal fn agree(
+	shallow: Integer,
+	deep: Integer,
+	over: Integer,
+	under: Integer,
+	parts: Integer,
+) -> Boolean {
+	let near = below(1, shallow, over, under);
+	let far = below(1, deep, over, under);
+	let apart = over * (near[1] * far[0] - far[1] * near[0]);
+	let size = under * near[0] * far[0];
+	parts * (if apart < 0 { 0 - apart } else { apart }) <= size
+}
+
+/// The fraction taken as the hyperbolic tangent itself: forty levels are right far past the
+/// last digit of anything asked here.
+const TRUE_DEPTH = 40;
+
+/// The least number of eighths from zero past which the hyperbolic tangent is within one part
+/// in `parts` of one, so that holding `x` there costs no more than that.
+ideal fn limit_eighths(parts: Integer) -> Integer {
+	let eighths = 8;
+	while eighths < 160 {
+		let under = below(1, TRUE_DEPTH, eighths, 8);
+		if parts * (8 * under[0] - eighths * under[1]) <= 8 * under[0] {
+			return eighths;
+		}
+		eighths = eighths + 1;
+	}
+	fail("no hyperbolic tangent is asked for to one part in ", parts, ": it is one within 20")
+}
+
+/// The fewest levels of Lambert's fraction that are within one part in `parts` of the
+/// hyperbolic tangent at every eighth from zero to `limit_eighths(parts)`. The error grows with
+/// the distance from zero, so the last eighth decides; each is checked all the same.
+ideal fn fewest_levels(parts: Integer) -> Integer {
+	let limit = limit_eighths(parts);
+	let depth = 2;
+	while depth < TRUE_DEPTH {
+		let right = true;
+		let eighths = limit;
+		while right && eighths >= 1 {
+			right = agree(depth, TRUE_DEPTH, eighths, 8, parts);
+			eighths = eighths - 1;
+		}
+		if right {
+			return depth;
+		}
+		depth = depth + 1;
+	}
+	fail("Lambert's fraction is not right to one part in ", parts, " within forty levels")
+}
+
+/// Four to the power `power`.
+ideal fn four_to(power: Integer) -> Integer {
+	let made = 1;
+	for i in 0..power {
+		made = made * 4;
 	}
 	made
 }
 
-/// A function giving, in each lane, the polynomial whose coefficients are the `f32`s with the
-/// bits `bits`, lowest power first, at `z`: `bits[0] + z * (bits[1] + z * (..))`, a multiply and
-/// an add for each power.
-ideal fn polynomial(bits: list(Integer)) -> fn(f32x4) -> f32x4 {
-	let first = bits[0];
-	if bits.len == 1 {
-		return fn(z: f32x4) -> f32x4 {
-			f32x4::splat((first as u32).into_f32_bits())
+/// The coefficients of `polynomial` over `over`, the coefficient of power `k` over `4^k` more
+/// when `halved`, each as the sixteen bytes of four lanes of the nearest `f32`: the table a
+/// `horner` reads. Halving turns a polynomial in `(x / 2)^2` into one in `x^2`.
+ideal fn table(polynomial: list(Integer), over: Integer, halved: Boolean) -> list(Byte) {
+	let made: list(Byte) = [];
+	for at in 0..polynomial.len {
+		let bits = nearest(
+			0,
+			polynomial[at],
+			over * (if halved { four_to(at) } else { 1 }),
+			"a coefficient",
+		);
+		for lane in 0..4 {
+			made = made
+				++ [
+					Byte::from(bits & 0xFF),
+					Byte::from((bits >> 8) & 0xFF),
+					Byte::from((bits >> 16) & 0xFF),
+					Byte::from((bits >> 24) & 0xFF),
+				];
+		}
+	}
+	made
+}
+
+/// A function giving, in each lane, the polynomial of `terms` coefficients a `table` holds,
+/// from the coefficient `at` up, at `z`: `c[at] + z * (c[at + 1] + z * (..))`. Each coefficient
+/// is one load and each power one fused multiply-add.
+ideal fn horner(terms: Integer, at: Integer) -> fn(
+	f32x4,
+	&const array_head(u8, n: ideal 16 * terms),
+) -> f32x4
+	where 0 <= at && at < terms
+{
+	if at == terms - 1 {
+		return fn(z: f32x4, table: &const array_head(u8, n: ideal 16 * terms)) -> f32x4 {
+			f32x4::read_le(&table[16 * at..16 * at + 16])
 		};
 	}
-	let rest = polynomial(bits[1..bits.len]);
-	fn(z: f32x4) -> f32x4 {
-		rest(z) * z + f32x4::splat((first as u32).into_f32_bits())
+	let rest = horner(terms, at + 1);
+	fn(z: f32x4, table: &const array_head(u8, n: ideal 16 * terms)) -> f32x4 {
+		f32x4::read_le(&table[16 * at..16 * at + 16]).mul_add(rest(z, table), z)
 	}
 }
 
-/// How far down Lambert's fraction `tanh` goes: to the odd number 27. Past 8 from zero the
-/// hyperbolic tangent is one to single precision, and within 8 fourteen levels are right to
-/// 0.0000004, which is what the rounding of single precision leaves.
-const DEPTH = 14;
+/// How near the hyperbolic tangent `tanh` and `sigmoid` are, before the rounding of single
+/// precision, which adds about as much again: one part in a million. A model is held to one
+/// part in ten thousand, and an activation's error does not grow on the way through it. A
+/// tighter bound here costs a multiply-add a level; nothing else is to change.
+const PARTS = 1000000;
 
-/// A function giving `top(z)` or `bottom(z)` of `tanh_quotient(depth)`, its coefficients
-/// divided by the lowest of `bottom` so they are of a size single precision holds.
-ideal fn tanh_part(depth: Integer, part: Integer) -> fn(f32x4) -> f32x4 {
-	let quotient = tanh_quotient(depth);
-	polynomial(coefficients(quotient[part], quotient[1][0]))
+const LEVELS = fewest_levels(PARTS);
+
+const QUOTIENT: list(list(Integer)) = tanh_quotient(LEVELS);
+
+/// How many coefficients the polynomial above the line has, and the one below.
+const ABOVE = QUOTIENT[0].len;
+const BELOW = QUOTIENT[1].len;
+
+const TANH_ABOVE: str = table(QUOTIENT[0], QUOTIENT[1][0], false);
+const TANH_BELOW: str = table(QUOTIENT[1], QUOTIENT[1][0], false);
+
+/// The sigmoid's quotient is the hyperbolic tangent's at `x / 2`, and a quarter of it above the
+/// line: `1 / (1 + e^-x)` is `1 / 2 + tanh(x / 2) / 2`, which is `1 / 2 + x * top / bottom` with
+/// `top` a quarter of the tangent's in `(x / 2)^2`.
+const SIGMOID_ABOVE: str = table(QUOTIENT[0], 4 * QUOTIENT[1][0], true);
+const SIGMOID_BELOW: str = table(QUOTIENT[1], QUOTIENT[1][0], true);
+
+/// The bits of the `f32` that is `limit_eighths(PARTS)` eighths, times `times`.
+ideal fn limit_bits(times: Integer) -> Integer {
+	nearest(0, times * limit_eighths(PARTS), 8, "a limit")
 }
 
-/// The hyperbolic tangent in each lane, within 0.0000004: `x` held within 8 of zero, then
-/// `x * top(x * x) / bottom(x * x)`, the quotient `tanh_quotient` works out while the program
-/// is compiled. It takes only `+ * /`, `min` and `max`, so four go at once.
-fn tanh(x: f32x4) -> f32x4 {
-	let held = x.max(f32x4::splat(-8.0)).min(f32x4::splat(8.0));
-	let z = held * held;
-	held * tanh_part(DEPTH, 0)(z) / tanh_part(DEPTH, 1)(z)
+/// `y[i]` becomes `lift + h * above(h * h) / below(h * h)` for each of `count` numbers, `h` being
+/// `x[i]` held within `limit` of zero. The tables and the limits are found once, before the
+/// loop, and the loop is a load, the two polynomials, a divide and a store.
+fn curve(
+	x: &const array_head(f32, n: ideal count),
+	y: &mut array_head(f32, n: ideal count),
+	count: usize,
+	above: &const array_head(u8, n: ideal 16 * ABOVE),
+	below: &const array_head(u8, n: ideal 16 * BELOW),
+	limit: f32,
+	lift: f32,
+)
+	where count <= 1073741824
+{
+	let high = f32x4::splat(limit);
+	let low = f32x4::splat(0.0 - limit);
+	let raised = f32x4::splat(lift);
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		let held = f32x4::read_lanes(f32)(&x[at..at + 4]).max(low).min(high);
+		let z = held * held;
+		f32x4::write_lanes(f32)(
+			raised.mul_add(held, horner(ABOVE, 0)(z, above) / horner(BELOW, 0)(z, below)),
+			&mut y[at..at + 4],
+		);
+		at += 4;
+	}
+	if at < count {
+		let held = four_from(&x[0..count], count, at).max(low).min(high);
+		let z = held * held;
+		four_into(
+			raised.mul_add(held, horner(ABOVE, 0)(z, above) / horner(BELOW, 0)(z, below)),
+			&mut y[0..count],
+			count,
+			at,
+		);
+	}
 }
 
-/// `1 / (1 + e^-x)` in each lane, within 0.0000002: it is `(1 + tanh(x / 2)) / 2`, since
-/// `tanh(y) = (e^y - e^-y) / (e^y + e^-y)`.
-fn sigmoid(x: f32x4) -> f32x4 {
-	tanh(x * f32x4::splat(0.5)) * f32x4::splat(0.5) + f32x4::splat(0.5)
+/// The hyperbolic tangent of each of `count` numbers, within a part in a million and the
+/// rounding of single precision: `x * top(x * x) / bottom(x * x)`, the quotient Lambert's
+/// fraction gives at the fewest levels that are near enough, worked out while the program is
+/// compiled.
+fn tanh(
+	x: &const array_head(f32, n: ideal count),
+	y: &mut array_head(f32, n: ideal count),
+	count: usize,
+)
+	where count <= 1073741824
+{
+	curve(
+		x,
+		y,
+		count,
+		&TANH_ABOVE.data[0..16 * ABOVE],
+		&TANH_BELOW.data[0..16 * BELOW],
+		(limit_bits(1) as u32).into_f32_bits(),
+		0.0,
+	);
+}
+
+/// `1 / (1 + e^-x)` of each of `count` numbers, from the hyperbolic tangent's quotient: see
+/// `SIGMOID_ABOVE`.
+fn sigmoid(
+	x: &const array_head(f32, n: ideal count),
+	y: &mut array_head(f32, n: ideal count),
+	count: usize,
+)
+	where count <= 1073741824
+{
+	curve(
+		x,
+		y,
+		count,
+		&SIGMOID_ABOVE.data[0..16 * ABOVE],
+		&SIGMOID_BELOW.data[0..16 * BELOW],
+		(limit_bits(2) as u32).into_f32_bits(),
+		0.5,
+	);
 }
 
 const LN2_HIGH: f32 = 0.693359375;

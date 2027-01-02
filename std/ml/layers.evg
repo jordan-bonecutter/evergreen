@@ -1,6 +1,7 @@
 use std::ml::{
 	dense::{InputRows, OutputRows, WIDEST, add_runs_32, add_runs_8},
 	gru::{Gru, gated},
+	moves::{clear, copy},
 	tensor::Tensor,
 	weights::Weights,
 };
@@ -40,9 +41,7 @@ ideal fn multiplied(
 			for block in 0..outer {
 				for line in 0..rows {
 					let row = (block * stack + layer) * rows + line;
-					for i in 0..outputs {
-						y.values[row * outputs + i] = 0.0;
-					}
+					clear(y.part(row * outputs, row * outputs + outputs), outputs);
 					matrix.add_product(
 						x.part(row * inputs, row * inputs + inputs),
 						y.part(row * outputs, row * outputs + outputs),
@@ -73,9 +72,7 @@ ideal fn affine(rows: Integer, inputs: Integer, outputs: Integer) -> fn(
 	{
 		let matrix = OutputRows { weights: weights, inputs: inputs, outputs: outputs };
 		for row in 0..rows {
-			for i in 0..outputs {
-				y.values[row * outputs + i] = bias.at(i);
-			}
+			bias.copy_to(y.part(row * outputs, row * outputs + outputs), outputs);
 			matrix.add_product(
 				x.part(row * inputs, row * inputs + inputs),
 				y.part(row * outputs, row * outputs + outputs),
@@ -94,8 +91,8 @@ ideal fn recurrent(
 	hidden: Integer,
 	directions: Integer,
 	backwards: Integer,
-	gate: fn(f32x4) -> f32x4,
-	new: fn(f32x4) -> f32x4,
+	gate: list(Byte),
+	new: list(Byte),
 ) -> fn(
 	&const Tensor(steps * inputs),
 	Weights,
@@ -106,6 +103,7 @@ ideal fn recurrent(
 	&mut Tensor(directions * hidden),
 )
 	where inputs <= WIDEST && 3 * hidden <= WIDEST && 1 <= directions && directions <= 2
+	where 1 <= hidden
 {
 	fn(
 		x: &const Tensor(steps * inputs),
@@ -143,25 +141,40 @@ ideal fn recurrent(
 				size: hidden,
 			};
 			let state: array(f32, hidden) = [0.0; hidden];
-			let gates: array(f32, 6 * hidden) = [0.0; 6 * hidden];
-			for i in 0..hidden {
-				state[i] = start.at(direction * hidden + i);
-			}
+			let from_input: array(f32, 3 * hidden) = [0.0; 3 * hidden];
+			let from_state: array(f32, 3 * hidden) = [0.0; 3 * hidden];
+			let acted: array(f32, 3 * hidden) = [0.0; 3 * hidden];
+			start
+				.slice(4 * direction * hidden, 4 * (direction + 1) * hidden)
+				.copy_to(&mut state[0..hidden], hidden);
 			for step in 0..steps {
 				let at = if direction == backwards { steps - 1 - step } else { step };
 				layer.sums(
 					x.part(at * inputs, at * inputs + inputs),
 					&state[0..hidden],
-					&mut gates[0..6 * hidden],
+					&mut from_input[0..3 * hidden],
+					&mut from_state[0..3 * hidden],
 				);
-				gated(hidden, gate, new)(&gates[0..6 * hidden], &mut state[0..hidden]);
-				for i in 0..hidden {
-					y.values[(at * directions + direction) * hidden + i] = state[i];
-				}
+				gated(hidden, gate, new)(
+					&mut from_input[0..3 * hidden],
+					&from_state[0..3 * hidden],
+					&mut acted[0..3 * hidden],
+					&mut state[0..hidden],
+				);
+				copy(
+					&state[0..hidden],
+					y.part(
+						(at * directions + direction) * hidden,
+						(at * directions + direction) * hidden + hidden,
+					),
+					hidden,
+				);
 			}
-			for i in 0..hidden {
-				last.values[direction * hidden + i] = state[i];
-			}
+			copy(
+				&state[0..hidden],
+				last.part(direction * hidden, direction * hidden + hidden),
+				hidden,
+			);
 		}
 	}
 }
@@ -187,27 +200,78 @@ ideal fn normalized(rows: Integer, width: Integer) -> fn(
 	)
 		where scale.len == 4 * width && shift.len == 4 * width && epsilon.len == 4
 	{
-		let wide: u32 = width;
-		let count = wide.into_f32();
 		for row in 0..rows {
-			let sum: f32 = 0.0;
-			for i in 0..width {
-				sum += x.values[row * width + i];
-			}
-			let mean = sum / count;
-			let squares: f32 = 0.0;
-			for i in 0..width {
-				let away = x.values[row * width + i] - mean;
-				squares += away * away;
-			}
-			let spread = (squares / count + epsilon.at(0)).sqrt();
-			for i in 0..width {
-				y.values[row * width + i] = (x.values[row * width + i] - mean)
-					/ spread
-					* scale.at(i)
-					+ shift.at(i);
-			}
+			normalize(
+				x.part(row * width, row * width + width),
+				scale,
+				shift,
+				epsilon.at(0),
+				y.part(row * width, row * width + width),
+				width,
+			);
 		}
+	}
+}
+
+/// One row of `normalized`: `y` becomes `x` with its mean taken away, divided by its spread,
+/// times `scale` and plus `shift`, four numbers at a time and the few left over one at a time.
+fn normalize(
+	x: &const array_head(f32, n: ideal width),
+	scale: Weights,
+	shift: Weights,
+	epsilon: f32,
+	y: &mut array_head(f32, n: ideal width),
+	width: usize,
+)
+	where 1 <= width && width <= WIDEST && scale.len == 4 * width && shift.len == 4 * width
+{
+	let wide: u32 = width.into_u32_trunc();
+	let count = wide.into_f32();
+	let sums = f32x4::splat(0.0);
+	let at: usize = 0;
+	fact inside = at <= width;
+	while at + 4 <= width {
+		sums = sums + f32x4::read_lanes(f32)(&x[at..at + 4]);
+		at += 4;
+	}
+	let whole = at;
+	let sum = sums.sum();
+	for i in whole..width {
+		sum += x[i];
+	}
+	let mean = sum / count;
+	let middle = f32x4::splat(mean);
+	let squares = f32x4::splat(0.0);
+	at = 0;
+	fact inside_again = at <= width;
+	while at + 4 <= width {
+		let away = f32x4::read_lanes(f32)(&x[at..at + 4]) - middle;
+		squares = squares.mul_add(away, away);
+		at += 4;
+	}
+	let square = squares.sum();
+	for i in whole..width {
+		let away = x[i] - mean;
+		square += away * away;
+	}
+	let spread = (square / count + epsilon).sqrt();
+	let inverse = 1.0 / spread;
+	let over = f32x4::splat(inverse);
+	at = 0;
+	fact inside_last = at <= width;
+	while at + 4 <= width {
+		let away = (f32x4::read_lanes(f32)(&x[at..at + 4]) - middle) * over;
+		f32x4::write_lanes(f32)(
+			f32x4::read_le(&shift.data[4 * at..4 * at + 16]).mul_add(
+				away,
+				f32x4::read_le(&scale.data[4 * at..4 * at + 16]),
+			),
+			&mut y[at..at + 4],
+		);
+		at += 4;
+	}
+	for i in whole..width {
+		y[i] = (x[i] - mean) * inverse * scale.at(i) + shift.at(i);
 	}
 }
 

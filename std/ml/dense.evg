@@ -38,14 +38,15 @@ fn add_runs_32(
 	let turn: usize = 0;
 	while turn < count && at <= size && size - at >= 32 && weight < weights.len / 4 {
 		let scale = f32x4::splat(weights.at(weight));
-		a0 = a0.mul_add(f32x4::read_lanes(f32)(&x[at + 0..at + 4]), scale);
-		a1 = a1.mul_add(f32x4::read_lanes(f32)(&x[at + 4..at + 8]), scale);
-		a2 = a2.mul_add(f32x4::read_lanes(f32)(&x[at + 8..at + 12]), scale);
-		a3 = a3.mul_add(f32x4::read_lanes(f32)(&x[at + 12..at + 16]), scale);
-		a4 = a4.mul_add(f32x4::read_lanes(f32)(&x[at + 16..at + 20]), scale);
-		a5 = a5.mul_add(f32x4::read_lanes(f32)(&x[at + 20..at + 24]), scale);
-		a6 = a6.mul_add(f32x4::read_lanes(f32)(&x[at + 24..at + 28]), scale);
-		a7 = a7.mul_add(f32x4::read_lanes(f32)(&x[at + 28..at + 32]), scale);
+		let run = &x[at..at + 32];
+		a0 = a0.mul_add(f32x4::read_lanes(f32)(&run[0..4]), scale);
+		a1 = a1.mul_add(f32x4::read_lanes(f32)(&run[4..8]), scale);
+		a2 = a2.mul_add(f32x4::read_lanes(f32)(&run[8..12]), scale);
+		a3 = a3.mul_add(f32x4::read_lanes(f32)(&run[12..16]), scale);
+		a4 = a4.mul_add(f32x4::read_lanes(f32)(&run[16..20]), scale);
+		a5 = a5.mul_add(f32x4::read_lanes(f32)(&run[20..24]), scale);
+		a6 = a6.mul_add(f32x4::read_lanes(f32)(&run[24..28]), scale);
+		a7 = a7.mul_add(f32x4::read_lanes(f32)(&run[28..32]), scale);
 		at += step;
 		weight += apart;
 		turn += 1;
@@ -81,8 +82,9 @@ fn add_runs_8(
 	let turn: usize = 0;
 	while turn < count && at <= size && size - at >= 8 && weight < weights.len / 4 {
 		let scale = f32x4::splat(weights.at(weight));
-		a0 = a0.mul_add(f32x4::read_lanes(f32)(&x[at + 0..at + 4]), scale);
-		a1 = a1.mul_add(f32x4::read_lanes(f32)(&x[at + 4..at + 8]), scale);
+		let run = &x[at..at + 8];
+		a0 = a0.mul_add(f32x4::read_lanes(f32)(&run[0..4]), scale);
+		a1 = a1.mul_add(f32x4::read_lanes(f32)(&run[4..8]), scale);
 		at += step;
 		weight += apart;
 		turn += 1;
@@ -229,15 +231,24 @@ fn dots_of(
 )
 	where count <= WIDEST
 {
+	let stride = 4 * count;
+	let end1 = stride;
+	let end2 = end1 + stride;
+	let end3 = end2 + stride;
+	let end4 = end3 + stride;
+	let end5 = end4 + stride;
+	let end6 = end5 + stride;
+	let end7 = end6 + stride;
+	let end8 = end7 + stride;
 	dots(
-		&rows[0..4 * count],
-		&rows[4 * count..8 * count],
-		&rows[8 * count..12 * count],
-		&rows[12 * count..16 * count],
-		&rows[16 * count..20 * count],
-		&rows[20 * count..24 * count],
-		&rows[24 * count..28 * count],
-		&rows[28 * count..32 * count],
+		&rows[0..end1],
+		&rows[end1..end2],
+		&rows[end2..end3],
+		&rows[end3..end4],
+		&rows[end4..end5],
+		&rows[end5..end6],
+		&rows[end6..end7],
+		&rows[end7..end8],
 		count,
 		&x[0..count],
 		&mut y[0..8],
@@ -345,20 +356,21 @@ impl InputRows {
 		let a7 = f32x4::read_lanes(f32)(&y[28..32]);
 		let stride = 4 * self.outputs;
 		let size = self.weights.len;
+		let first = 4 * from;
 		let at: usize = 0;
 		let input: usize = 0;
 		fact inside = at <= size && size == self.weights.len && input <= self.inputs;
 		while input < self.inputs && size - at >= stride {
-			let row = &self.weights.data[at..at + stride];
+			let row = &self.weights.data[at + first..at + first + 128];
 			let scale = f32x4::splat(x[input]);
-			a0 = a0.mul_add(lanes(row, self.outputs, 4 * from), scale);
-			a1 = a1.mul_add(lanes(row, self.outputs, 4 * from + 16), scale);
-			a2 = a2.mul_add(lanes(row, self.outputs, 4 * from + 32), scale);
-			a3 = a3.mul_add(lanes(row, self.outputs, 4 * from + 48), scale);
-			a4 = a4.mul_add(lanes(row, self.outputs, 4 * from + 64), scale);
-			a5 = a5.mul_add(lanes(row, self.outputs, 4 * from + 80), scale);
-			a6 = a6.mul_add(lanes(row, self.outputs, 4 * from + 96), scale);
-			a7 = a7.mul_add(lanes(row, self.outputs, 4 * from + 112), scale);
+			a0 = a0.mul_add(f32x4::read_le(&row[0..16]), scale);
+			a1 = a1.mul_add(f32x4::read_le(&row[16..32]), scale);
+			a2 = a2.mul_add(f32x4::read_le(&row[32..48]), scale);
+			a3 = a3.mul_add(f32x4::read_le(&row[48..64]), scale);
+			a4 = a4.mul_add(f32x4::read_le(&row[64..80]), scale);
+			a5 = a5.mul_add(f32x4::read_le(&row[80..96]), scale);
+			a6 = a6.mul_add(f32x4::read_le(&row[96..112]), scale);
+			a7 = a7.mul_add(f32x4::read_le(&row[112..128]), scale);
 			input += 1;
 			at += stride;
 		}
@@ -383,12 +395,13 @@ impl InputRows {
 		let sums = f32x4::read_lanes(f32)(&y[0..4]);
 		let stride = 4 * self.outputs;
 		let size = self.weights.len;
+		let first = 4 * from;
 		let at: usize = 0;
 		let input: usize = 0;
 		fact inside = at <= size && size == self.weights.len && input <= self.inputs;
 		while input < self.inputs && size - at >= stride {
-			let row = &self.weights.data[at..at + stride];
-			sums = sums.mul_add(lanes(row, self.outputs, 4 * from), f32x4::splat(x[input]));
+			let row = &self.weights.data[at + first..at + first + 16];
+			sums = sums.mul_add(f32x4::read_le(&row[0..16]), f32x4::splat(x[input]));
 			input += 1;
 			at += stride;
 		}

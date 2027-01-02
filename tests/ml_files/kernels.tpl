@@ -1,7 +1,7 @@
 use std::ml::{
-	each::{difference, joined, mapped, mapped_singly, product, quotient, raised, rectified, root, sum},
+	each::{activated, difference, joined, mapped, mapped_singly, product, quotient, raised, rectified, root, sum},
 	layers::{affine, biased, multiplied, normalized, recurrent, tapped},
-	math::{ln, sigmoid, tanh},
+	math::ln,
 	moves::{copied, filled, gathered, laid, summed},
 	tensor::Tensor,
 	weights::Weights,
@@ -68,10 +68,10 @@ fn each() {
 	}
 	mapped_singly(7, root)(&b, &mut c);
 	print("root {c.values[0]} {c.values[6]}\n");
-	mapped(7, sigmoid)(&a, &mut c);
+	activated(7, "Sigmoid")(&a, &mut c);
 	let worst = (c.values[0] - 0.047425873).abs().max((c.values[3] - 0.5).abs());
 	worst = worst.max((c.values[6] - 0.952574127).abs());
-	mapped(7, tanh)(&a, &mut c);
+	activated(7, "Tanh")(&a, &mut c);
 	worst = worst.max((c.values[0] + 0.995054754).abs()).max((c.values[4] - 0.761594156).abs());
 	mapped_singly(7, ln)(&b, &mut c);
 	worst = worst.max((c.values[5] - 0.810930216).abs());
@@ -115,7 +115,7 @@ fn gru() {
 	let start: Weights = @H0@;
 	let y = Tensor(12)::new();
 	let last = Tensor(4)::new();
-	recurrent(3, 2, 2, 2, 1, sigmoid, tanh)(&x, input, recurrence, bias, start, &mut y, &mut last);
+	recurrent(3, 2, 2, 2, 1, "Sigmoid", "Tanh")(&x, input, recurrence, bias, start, &mut y, &mut last);
 	let worst: f32 = 0.0;
 @CHECKS@	print("recurrent within 0.000001: {worst < 0.000001}\n");
 	let plain = Tensor(6)::new();
@@ -124,7 +124,7 @@ fn gru() {
 	let one_recurrence: Weights = @R1@;
 	let one_bias: Weights = @B1@;
 	let one_start: Weights = @H1@;
-	recurrent(3, 2, 2, 1, 2, sigmoid, rectified)(
+	recurrent(3, 2, 2, 1, 2, "Sigmoid", "Relu")(
 		&x,
 		one_input,
 		one_recurrence,

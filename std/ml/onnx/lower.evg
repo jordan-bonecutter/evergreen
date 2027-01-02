@@ -1,10 +1,11 @@
 use std::ideal::value::Value;
 use std::ml::{
 	each::{
-		difference, joined, mapped, mapped_singly, product, quotient, raised, rectified, root, sum,
+		activated, difference, joined, mapped, mapped_singly, product, quotient, raised, rectified,
+		root, sum,
 	},
 	layers::{affine, biased, multiplied, normalized, recurrent, tapped},
-	math::{ln, sigmoid, tanh},
+	math::ln,
 	moves::{laid, summed},
 	onnx::{
 		node::Node,
@@ -130,9 +131,9 @@ ideal fn change(plan: Plan, node: Node) -> Plan {
 	let kernel = if node.kind == "Relu" {
 		mapped(count, rectified)
 	} else if node.kind == "Sigmoid" {
-		mapped(count, sigmoid)
+		activated(count, "Sigmoid")
 	} else if node.kind == "Tanh" {
-		mapped(count, tanh)
+		activated(count, "Tanh")
 	} else if node.kind == "Sqrt" {
 		mapped_singly(count, root)
 	} else {
@@ -560,21 +561,16 @@ ideal fn gemm(plan: Plan, node: Node) -> Plan {
 	)
 }
 
-/// The function a `GRU` names in its `activations`.
-ideal fn activation(name: list(Byte)) -> fn(f32x4) -> f32x4 {
-	if name == "Sigmoid" {
-		sigmoid
-	} else if name == "Tanh" {
-		tanh
-	} else if name == "Relu" {
-		rectified
-	} else {
-		fail(
-			"`GRU` is built with the activations `Sigmoid`, `Tanh` and `Relu`, and this one names `",
-			name,
-			"`",
-		)
+/// `name`, an activation a `GRU` names, when it is one the kernels are built with.
+ideal fn activation(name: list(Byte)) -> list(Byte) {
+	if name == "Sigmoid" || name == "Tanh" || name == "Relu" {
+		return name;
 	}
+	fail(
+		"`GRU` is built with the activations `Sigmoid`, `Tanh` and `Relu`, and this one names `",
+		name,
+		"`",
+	)
 }
 
 ideal fn gru(plan: Plan, node: Node) -> Plan {

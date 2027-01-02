@@ -31,6 +31,44 @@ ideal fn changed(count: Integer, change: fn(f32x4) -> f32x4) -> fn(
 	}
 }
 
+/// A kernel for the activation ONNX calls `name`, over a tensor of `count` numbers.
+ideal fn activated(count: Integer, name: list(Byte)) -> fn(&const Tensor(count), &mut Tensor(count))
+	where count <= 1073741824
+{
+	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
+		activated_run(count, name)(x.part(0, count), y.part(0, count));
+	}
+}
+
+/// `activated` over the numbers themselves: `Sigmoid`, `Tanh` or `Relu`.
+ideal fn activated_run(count: Integer, name: list(Byte)) -> fn(
+	&const array_head(f32, n: ideal count),
+	&mut array_head(f32, n: ideal count),
+)
+	where count <= 1073741824
+{
+	if name == "Sigmoid" {
+		return fn(
+			x: &const array_head(f32, n: ideal count),
+			y: &mut array_head(f32, n: ideal count),
+		) {
+			sigmoid(x, y, count);
+		};
+	}
+	if name == "Tanh" {
+		return fn(
+			x: &const array_head(f32, n: ideal count),
+			y: &mut array_head(f32, n: ideal count),
+		) {
+			tanh(x, y, count);
+		};
+	}
+	if name == "Relu" {
+		return changed(count, rectified);
+	}
+	fail("the activations built are `Sigmoid`, `Tanh` and `Relu`, and this names `", name, "`")
+}
+
 /// A kernel that gives each number of a tensor of `count` to `change`, one at a time.
 ideal fn mapped_singly(count: Integer, change: fn(f32) -> f32) -> fn(
 	&const Tensor(count),

@@ -1,4 +1,4 @@
-use std::ml::{dense::OutputRows, math::{four_from, four_into}, weights::Weights};
+use std::ml::{dense::{OutputRows, WIDEST}, each::activated_run, weights::Weights};
 
 /// One direction of a gated recurrent layer as ONNX's `GRU` with `linear_before_reset` holds it:
 /// `input` and `hidden` are three blocks of `size` rows, for the update, reset and new gates, and
@@ -16,52 +16,121 @@ type Gru = struct {
 };
 
 impl Gru {
-	/// The sums one step's gates are made of: `gates` becomes the bias, plus `input` times `x` in
-	/// its first half and `hidden` times `state` in its second.
+	/// The sums one step's gates are made of: `from_input` becomes the input's bias plus `input`
+	/// times `x`, and `from_state` the state's bias plus `hidden` times `state`.
 	method& sums(
 		x: &const array_head(f32, n: ideal self.input.inputs),
 		state: &const array_head(f32, n: ideal self.size),
-		gates: &mut array_head(f32, n: ideal 6 * self.size),
+		from_input: &mut array_head(f32, n: ideal 3 * self.size),
+		from_state: &mut array_head(f32, n: ideal 3 * self.size),
 	) {
 		let size = self.size;
-		for i in 0..6 * size {
-			gates[i] = self.bias.at(i);
-		}
-		self.input.add_product(&x[0..self.input.inputs], &mut gates[0..3 * size]);
-		self.hidden.add_product(&state[0..size], &mut gates[3 * size..6 * size]);
+		self.bias.slice(0, 12 * size).copy_to(&mut from_input[0..3 * size], 3 * size);
+		self.bias.slice(12 * size, 24 * size).copy_to(&mut from_state[0..3 * size], 3 * size);
+		self.input.add_product(&x[0..self.input.inputs], &mut from_input[0..3 * size]);
+		self.hidden.add_product(&state[0..size], &mut from_state[0..3 * size]);
 	}
 }
 
-/// A function that finishes a step of a layer of `size` cells from the sums `Gru::sums` left in
-/// `gates`: the update and reset gates are `gate` of their two sums added, the new value is
-/// `new` of its input sum plus reset times its state sum, and `state` moves from the new value
-/// towards what it was by the update gate. ONNX's `GRU` has `Sigmoid` for `gate` and `Tanh` for
-/// `new` unless its `activations` say otherwise.
-ideal fn gated(size: Integer, gate: fn(f32x4) -> f32x4, new: fn(f32x4) -> f32x4) -> fn(
-	&const array_head(f32, n: ideal 6 * size),
+/// Each of `count` numbers of `sums` has `by[i] * with[i]` added to it.
+fn add_products(
+	sums: &mut array_head(f32, n: ideal count),
+	by: &const array_head(f32, n: ideal count),
+	with: &const array_head(f32, n: ideal count),
+	count: usize,
+)
+	where count <= 2 * WIDEST
+{
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		let product = f32x4::read_lanes(f32)(&sums[at..at + 4]).mul_add(
+			f32x4::read_lanes(f32)(&by[at..at + 4]),
+			f32x4::read_lanes(f32)(&with[at..at + 4]),
+		);
+		f32x4::write_lanes(f32)(product, &mut sums[at..at + 4]);
+		at += 4;
+	}
+	for i in at..count {
+		sums[i] += by[i] * with[i];
+	}
+}
+
+/// Each of `count` numbers of `sums` has `more[i]` added to it.
+fn add_each(
+	sums: &mut array_head(f32, n: ideal count),
+	more: &const array_head(f32, n: ideal count),
+	count: usize,
+)
+	where count <= 2 * WIDEST
+{
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		let sum = f32x4::read_lanes(f32)(&sums[at..at + 4])
+			+ f32x4::read_lanes(f32)(&more[at..at + 4]);
+		f32x4::write_lanes(f32)(sum, &mut sums[at..at + 4]);
+		at += 4;
+	}
+	for i in at..count {
+		sums[i] += more[i];
+	}
+}
+
+/// `state` moves from the new value `fresh` towards what it was by the update gate `update`.
+fn blend(
+	update: &const array_head(f32, n: ideal count),
+	fresh: &const array_head(f32, n: ideal count),
+	state: &mut array_head(f32, n: ideal count),
+	count: usize,
+)
+	where count <= 2 * WIDEST
+{
+	let at: usize = 0;
+	fact inside = at <= count;
+	while at + 4 <= count {
+		let new = f32x4::read_lanes(f32)(&fresh[at..at + 4]);
+		let old = f32x4::read_lanes(f32)(&state[at..at + 4]);
+		f32x4::write_lanes(f32)(
+			new.mul_add(f32x4::read_lanes(f32)(&update[at..at + 4]), old - new),
+			&mut state[at..at + 4],
+		);
+		at += 4;
+	}
+	for i in at..count {
+		state[i] = fresh[i] + update[i] * (state[i] - fresh[i]);
+	}
+}
+
+/// A function that finishes a step of a layer of `size` cells from the sums `Gru::sums` left:
+/// the update and reset gates are the activation `gate` of their two sums added, the new value
+/// is the activation `new` of its input sum plus reset times its state sum, and `state` moves
+/// from the new value towards what it was by the update gate. `acted` is room for the three,
+/// and none of the three buffers holds anything of use after. ONNX's `GRU` has `Sigmoid` for
+/// `gate` and `Tanh` for `new` unless its `activations` say otherwise.
+ideal fn gated(size: Integer, gate: list(Byte), new: list(Byte)) -> fn(
+	&mut array_head(f32, n: ideal 3 * size),
+	&const array_head(f32, n: ideal 3 * size),
+	&mut array_head(f32, n: ideal 3 * size),
 	&mut array_head(f32, n: ideal size),
-) {
+)
+	where 1 <= size && size <= WIDEST
+{
 	fn(
-		gates: &const array_head(f32, n: ideal 6 * size),
+		from_input: &mut array_head(f32, n: ideal 3 * size),
+		from_state: &const array_head(f32, n: ideal 3 * size),
+		acted: &mut array_head(f32, n: ideal 3 * size),
 		state: &mut array_head(f32, n: ideal size),
 	) {
-		let from: usize = 0;
-		while from < size {
-			let update = gate(
-				four_from(&gates[0..size], size, from)
-					+ four_from(&gates[3 * size..4 * size], size, from)
-			);
-			let reset = gate(
-				four_from(&gates[size..2 * size], size, from)
-					+ four_from(&gates[4 * size..5 * size], size, from)
-			);
-			let fresh = new(
-				four_from(&gates[2 * size..3 * size], size, from)
-					+ reset * four_from(&gates[5 * size..6 * size], size, from)
-			);
-			let old = four_from(&state[0..size], size, from);
-			four_into(fresh + update * (old - fresh), &mut state[0..size], size, from);
-			from += 4;
-		}
+		add_each(&mut from_input[0..2 * size], &from_state[0..2 * size], 2 * size);
+		activated_run(2 * size, gate)(&from_input[0..2 * size], &mut acted[0..2 * size]);
+		add_products(
+			&mut from_input[2 * size..3 * size],
+			&acted[size..2 * size],
+			&from_state[2 * size..3 * size],
+			size,
+		);
+		activated_run(size, new)(&from_input[2 * size..3 * size], &mut acted[2 * size..3 * size]);
+		blend(&acted[0..size], &acted[2 * size..3 * size], state, size);
 	}
 }
