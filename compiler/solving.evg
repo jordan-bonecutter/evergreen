@@ -6,6 +6,7 @@ use {
 };
 use function_id::{FunctionId, function_named};
 use std::{collections::map::HashMap, mem::replace};
+use trait_homes::out_of_sight;
 use type_id::{TypeId, type_named};
 
 /// The types of one function's expressions, worked out from the tree alone, before any of its
@@ -54,6 +55,11 @@ type Solving = struct {
 	aimed: bool;
 	target: usize;
 	supposing: bool;
+	answers: HashMap<usize, Span>;
+	callings: Vec<Calling>;
+	lent: Vec<usize>;
+	drafted: Option<Calling>;
+	last: Option<Calling>;
 };
 
 impl Solving {
@@ -88,6 +94,11 @@ impl Solving {
 			aimed: false,
 			target: 0,
 			supposing: false,
+			answers: HashMap<usize, Span>::new(),
+			callings: Vec<Calling>::new(),
+			lent: Vec<usize>::new(),
+			drafted: Option::None(),
+			last: Option::None(),
 		}
 	}
 
@@ -1371,6 +1382,7 @@ impl Solving {
 			};
 		}
 		let spot = replace(usize)(&mut typing.evaluator.spot, node);
+		self.last = Option::None();
 		let solved = if self.stated {
 			self.claimed(typing, node, expected)
 		} else {
@@ -1390,6 +1402,11 @@ impl Solving {
 		if solved is Some {
 			self.found.insert(node, solved as Some);
 		}
+		if Self::calls(found.kind) && solved is Some && self.last is Some {
+			self.note(node, self.last as Some);
+		}
+		self.last = Option::None();
+		self.drafted = Option::None();
 		self.rest(typing, node);
 		solved
 	}
@@ -1635,6 +1652,7 @@ impl Solving {
 		if found.kind == FOR {
 			let range = For::of(&found);
 			let counted = self.bounds(typing, range);
+			self.stepped(typing, node, range, counted);
 			self.looped(typing, node, range.name, counted, range.body);
 			return Self::solved(typing.evaluator.types.unit);
 		}
@@ -1965,7 +1983,11 @@ impl Solving {
 			}
 			signature = typing.tied_to(method.into_usize(), signature, &texts, at);
 		}
-		self.gathered(typing, method, signature, call.arguments, first, at)
+		let given = self.gathered(typing, method, signature, call.arguments, first, at);
+		if !tying && !out_of_sight(typing.evaluator, self.scope, method.into_usize()) {
+			self.last = self.drafted;
+		}
+		given
 	}
 
 	/// Reads the one argument in `arguments`, a tuple, as the parameters of `signature` from
@@ -2170,6 +2192,15 @@ impl Solving {
 		if !all || signature.result == 0 {
 			return Self::unsolved();
 		}
+		self.drafted = Option::Some(Calling {
+			function: function.into_usize(),
+			signature: signature,
+			first: self.lent.len,
+			count: given.len,
+			swapped: false,
+			negation: 0,
+		});
+		self.lent.extend(&given);
 		Self::solved(typing.returned(function.into_usize(), signature, &given))
 	}
 
@@ -2229,6 +2260,15 @@ impl Solving {
 		}
 		let given = Vec<usize>::new();
 		given.push(first.into_usize());
+		self.drafted = Option::Some(Calling {
+			function: method.into_usize(),
+			signature: signature,
+			first: self.lent.len,
+			count: 1,
+			swapped: false,
+			negation: 0,
+		});
+		self.lent.push(first.into_usize());
 		Self::solved(typing.returned(method.into_usize(), signature, &given))
 	}
 
@@ -2264,7 +2304,9 @@ impl Solving {
 			return Option::Some(typing.behind(pointer));
 		}
 		let inner = self.expr(typing, unary.operand, expected)?;
-		self.sent(typing, inner, if unary.operator == NEG { "neg" } else { "not" }, at)
+		let given = self.sent(typing, inner, if unary.operator == NEG { "neg" } else { "not" }, at);
+		self.last = self.drafted;
+		given
 	}
 
 	/// `base[index]`: an item of an array, in a place as the array's is, or what is behind the
@@ -2480,6 +2522,17 @@ impl Solving {
 		let found = typing.returned(method.into_usize(), signature, &given);
 		if typing.pointee(found) == 0 || typing.evaluator.unsealed(found) != 0 {
 			return Self::unsolved();
+		}
+		if !typing.depends(id) && !out_of_sight(typing.evaluator, self.scope, id) {
+			self.last = Option::Some(Calling {
+				function: id,
+				signature: signature,
+				first: self.lent.len,
+				count: 2,
+				swapped: false,
+				negation: 0,
+			});
+			self.lent.extend(&given);
 		}
 		Option::Some(typing.behind(Typed::owned(type_named(found)?)))
 	}
@@ -2813,7 +2866,11 @@ impl Solving {
 			let texts = self.spellings(typing, id, list);
 			signature = typing.tied_to(id, signature, &texts, at);
 		}
-		self.called(typing, function, signature, list, Self::any())
+		let given = self.called(typing, function, signature, list, Self::any());
+		if !tying {
+			self.last = self.drafted;
+		}
+		given
 	}
 
 	/// What a type calls the place each argument in `list` of a call of `function` is, for those
@@ -3135,12 +3192,64 @@ impl Solving {
 		if left == 0 {
 			return Self::unsolved();
 		}
+		let calling = self.operator(typing, operator, left, right, at)?;
+		self.last = Option::Some(calling);
+		self.plain(typing, function_named(calling.function)?)
+	}
+
+	/// The call `operator` stands for between a `left` and a `right`, none where neither has it or it is tied to a place.
+	mut method& operator(
+		typing: &mut Typing,
+		operator: usize,
+		left: usize,
+		right: usize,
+		at: usize,
+	) -> Option<Calling> {
 		let found = typing.operator_found(operator, left, right, at);
 		let method = function_named(found.method)?;
 		if typing.depends(method.into_usize()) {
-			return Self::unsolved();
+			return Option::None();
 		}
-		self.plain(typing, method)
+		Option::Some(Calling {
+			function: method.into_usize(),
+			signature: Self::signed(typing, method),
+			first: self.lent.len,
+			count: 0,
+			swapped: found.swapped,
+			negation: if found.negated {
+				typing.member_fn(typing.known.boolean, "not", at)
+			} else {
+				0
+			},
+		})
+	}
+
+	/// Whether a node of the kind `kind` is one whose own call is recorded for the lowering: a call, an operator, a cast that reads a payload, and an index.
+	fn calls(kind: usize) -> bool {
+		kind == CALL || kind == BINARY || kind == UNARY || kind == CAST || kind == INDEX
+	}
+
+	/// Records `calling` as the next call the node `node` makes: the first is the node's own, and a loop's are its test and its step in the order they run.
+	mut method& note(node: usize, calling: Calling) {
+		let held = self.answers.get(&node);
+		let span = if held is Some
+			&& (held as Some).start + (held as Some).count == self.callings.len
+		{
+			Span { start: (held as Some).start, count: (held as Some).count + 1 }
+		} else {
+			Span { start: self.callings.len, count: 1 }
+		};
+		self.callings.push(calling);
+		self.answers.insert(node, span);
+	}
+
+	/// Call `part` of those the node `node` makes, none when the solver did not answer it.
+	method& answer(node: usize, part: usize) -> Option<Calling> {
+		let span = *self.answers.get(&node)?;
+		if part >= span.count {
+			return Option::None();
+		}
+		Option::Some(*self.callings.try_index(span.start + part).or_panic())
 	}
 
 	/// What the operator of `binary` gives between a `left` and its right side, which is asked
@@ -3233,11 +3342,33 @@ impl Solving {
 					);
 					signature = typing.tied_to(id, signature, &texts, at);
 				}
+				let tied = typing.depends(id);
 				if !lent {
+					if !tied {
+						self.last = Option::Some(Calling {
+							function: id,
+							signature: signature,
+							first: self.lent.len,
+							count: 0,
+							swapped: false,
+							negation: 0,
+						});
+					}
 					return self.granted(typing, method, signature);
 				}
 				let passed = Vec<usize>::new();
 				passed.push(Self::aimed(typing, value as Some, method, 0)?.into_usize());
+				if !tied {
+					self.last = Option::Some(Calling {
+						function: id,
+						signature: signature,
+						first: self.lent.len,
+						count: 1,
+						swapped: false,
+						negation: 0,
+					});
+					self.lent.extend(&passed);
+				}
 				return Self::solved(typing.returned(id, signature, &passed));
 			}
 		}
@@ -3323,6 +3454,23 @@ impl Solving {
 			return Self::unsolved();
 		}
 		Self::solved(signature.result)
+	}
+
+	/// Records the two calls a `for` over numbers makes each turn: whether what it counts in is below the end, and the next after it.
+	mut method& stepped(typing: &mut Typing, node: usize, range: For, counted: Option<Typed>) {
+		if counted is None {
+			return;
+		}
+		let ty = (counted as Some).ty.into_usize();
+		let end = self.found.get(&range.to);
+		let limit = if end is Some { (end as Some).ty.into_usize() } else { ty };
+		let at = typing.evaluator.at(node);
+		let less = self.operator(typing, LT, ty, limit, at);
+		let next = self.operator(typing, ADD, ty, ty, at);
+		if less is Some && next is Some {
+			self.note(node, less as Some);
+			self.note(node, next as Some);
+		}
 	}
 
 	/// What a `for` counts in: a word between two bare numbers, else what its bounds are, the

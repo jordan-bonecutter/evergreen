@@ -1,5 +1,6 @@
 use {
-	anchor::anchor, applied::Applied, builtins::pointer_free, called::Called, called_at::CalledAt,
+	anchor::anchor, calling::Calling, applied::Applied, builtins::pointer_free, called::Called,
+	called_at::CalledAt,
 	capture::Capture, clause::cast_named, declaration::Declaration, diagnostic::Diagnostic,
 	draft::Draft, encode::encode,
 	evaluator::Evaluator, export::Export, field_found::FieldFound, form::Form, freezes::Freezes,
@@ -88,6 +89,10 @@ type Lowering = struct {
 	solved: usize;
 	unsolved: Vec<usize>;
 	lowered: usize;
+	read: bool;
+	from_solver: usize;
+	dispatched: usize;
+	astray: Vec<usize>;
 	stated: usize;
 	unwalked: usize;
 	holder: usize;
@@ -191,6 +196,10 @@ impl Lowering {
 			solved: 0,
 			unsolved: Vec<usize>::new(),
 			lowered: 0,
+			read: false,
+			from_solver: 0,
+			dispatched: 0,
+			astray: Vec<usize>::new(),
 			stated: 0,
 			unwalked: 0,
 			holder: 0,
@@ -689,10 +698,15 @@ impl Lowering {
 		result
 	}
 
-	mut method& extracted(cast: Cast, at: usize) -> Option<Operand> {
+	mut method& extracted(node: usize, cast: Cast, at: usize) -> Option<Operand> {
 		let target = *self.typing.evaluator.tree.nodes.try_index(cast.target).or_panic();
 		if target.kind != NAME {
 			return Option::None();
+		}
+		let answer = self.solving.answer(node, 0);
+		if answer is Some && !self.draft.ghost && self.unfolding.len == 0 {
+			let value = self.expr(cast.value, 0);
+			return Option::Some(self.taken_from(answer as Some, value, at));
 		}
 		let place = cast.value;
 		let found = *self.typing.evaluator.tree.nodes.try_index(place).or_panic();
@@ -748,6 +762,19 @@ impl Lowering {
 			return Option::Some(self.expand(read, &given, false, at));
 		}
 		Option::Some(self.payload(value, make, ty, at))
+	}
+
+	/// The payload the solver answered a cast gives: `value` is passed to the function it names as it says.
+	mut method& taken_from(answer: Calling, value: Operand, at: usize) -> Operand {
+		let signature = self.signature(answer.function, 1, at);
+		let this = self.receiver(value, self.typing.evaluator.parameter(signature, 0), at);
+		if answer.count == 1 && this.ty != *self.solving.lent.try_index(answer.first).or_panic() {
+			this.ty = *self.solving.lent.try_index(answer.first).or_panic();
+			this.lent = false;
+		}
+		self.operands.push(this);
+		self.read = true;
+		self.dispatch(answer.function, signature, 1, at)
 	}
 
 	mut method& payload(value: Operand, make: usize, ty: usize, at: usize) -> Operand {
@@ -5473,6 +5500,15 @@ impl Lowering {
 			}
 			self.instants += 1;
 		}
+		if !self.draft.ghost && self.unfolding.len == 0 {
+			self.dispatched += 1;
+			if self.read {
+				self.from_solver += 1;
+			} else {
+				self.astray.push(at);
+			}
+		}
+		self.read = false;
 		if self.watch.on {
 			self.watch.called.push(CalledAt { at: at, function: function });
 		}
@@ -5893,6 +5929,42 @@ impl Lowering {
 		self.dispatch(function, signature, count, at)
 	}
 
+	/// A call the solver answered: the receiver and each argument are lowered and passed as the solver says, and the function it names is called. Nothing here is looked up or decided.
+	mut method& answered_call(answer: Calling, call: Call, at: usize) -> Operand {
+		let target = *self.typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		let signature = answer.signature;
+		let count = self.typing.evaluator.tree.count(call.arguments);
+		let first = answer.count - count;
+		if first == 1 && target.kind == FIELD {
+			let receiver = self.expr(Access::of(&target).base, 0);
+			let this = self.receiver(receiver, self.typing.evaluator.parameter(signature, 0), at);
+			let lent = *self.solving.lent.try_index(answer.first).or_panic();
+			if this.ty != lent {
+				this.ty = lent;
+				this.lent = false;
+			}
+			self.operands.push(this);
+		}
+		self.receiving = 0;
+		for i in 0..count {
+			let value = self.typing.evaluator.binding(call.arguments, i).value;
+			let within = self.typing.evaluator.at(value);
+			let want = self.typing.evaluator.parameter(signature, first + i);
+			if self.typing.evaluator.ideals != 0 {
+				self.hidden_from(answer.function, signature, first + i, value, within);
+			}
+			let operand = self.expr(value, want);
+			let given = *self.solving.lent.try_index(answer.first + first + i).or_panic();
+			self.operands.push(
+				Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(
+					operand
+				)
+			);
+		}
+		self.read = true;
+		self.dispatch(answer.function, signature, answer.count, at)
+	}
+
 	/// A call of a generic function that the solver resolved: `called` says which function it
 	/// is, what each argument is asked to be and what it is passed as. `first` is 1 where it is
 	/// a method called on `receiver`, and then the arguments may be packed into the one tuple it
@@ -5954,6 +6026,7 @@ impl Lowering {
 				at,
 			);
 		}
+		self.read = true;
 		self.dispatch(called.function, signature, wanted + first, at)
 	}
 
@@ -6696,7 +6769,7 @@ impl Lowering {
 		self.program.data.len - 1
 	}
 
-	mut method& index(base: usize, index: usize, at: usize) -> Operand {
+	mut method& index(node: usize, base: usize, index: usize, at: usize) -> Operand {
 		if self.unfolding.len != 0 {
 			self.strayed(base, index, at);
 		}
@@ -6723,7 +6796,7 @@ impl Lowering {
 			let to = self.typing.pointee(current.ty);
 			if to == 0 {
 				self.receiving = base;
-				return self.index_method(current, index, at);
+				return self.index_method(node, current, index, at);
 			}
 			if self.typing.kind(to) == TypeInfo::ARRAY_HEAD {
 				let head = self.deref(current, at);
@@ -6736,9 +6809,26 @@ impl Lowering {
 		self.element(current, pointer, index)
 	}
 
-	mut method& index_method(base: Operand, index: usize, at: usize) -> Operand {
+	mut method& index_method(node: usize, base: Operand, index: usize, at: usize) -> Operand {
 		if self.typing.range(index) is Some {
 			self.fail(at, "a `{self.typing.show(base.ty)}` cannot be sliced".into());
+		}
+		let answer = self.solving.answer(node, 0);
+		if answer is Some && !self.draft.ghost && self.unfolding.len == 0 {
+			let signature = (answer as Some).signature;
+			let this = self.receiver(base, self.typing.evaluator.parameter(signature, 0), at);
+			let lent = *self.solving.lent.try_index((answer as Some).first).or_panic();
+			if this.ty != lent {
+				this.ty = lent;
+				this.lent = false;
+			}
+			self.operands.push(this);
+			self.receiving = 0;
+			let position = self.expr(index, self.typing.evaluator.parameter(signature, 1));
+			self.operands.push(position);
+			self.read = true;
+			let found = self.dispatch((answer as Some).function, signature, 2, at);
+			return self.deref(found, at);
 		}
 		let method = self.find_method(base.ty, "index", at);
 		let item = if self.draft.ghost { self.typing.indexed(method) } else { NONE };
@@ -6897,7 +6987,7 @@ impl Lowering {
 		result
 	}
 
-	mut method& binary(binary: Binary, expected: usize, at: usize) -> Operand {
+	mut method& binary(node: usize, binary: Binary, expected: usize, at: usize) -> Operand {
 		if binary.operator == IS {
 			return self.tested(binary, at);
 		}
@@ -6935,7 +7025,38 @@ impl Lowering {
 		} else {
 			binary.operator
 		};
+		let answer = self.solving.answer(node, 0);
+		if answer is Some && operator == binary.operator && self.unfolding.len == 0 {
+			return self.operated(answer as Some, both.left, both.right, at);
+		}
 		self.operate(operator, both.left, both.right, at)
+	}
+
+	/// An operator the solver answered, between a `left` and a `right`: the method it names is called on the side it says, and what that gives is turned about where it says.
+	mut method& operated(answer: Calling, left: Operand, right: Operand, at: usize) -> Operand {
+		let first = if answer.swapped { right } else { left };
+		let other = if answer.swapped { left } else { right };
+		let this = self.receiver(first, self.typing.evaluator.parameter(answer.signature, 0), at);
+		self.operands.push(this);
+		let second = self.receive(other, self.typing.evaluator.parameter(answer.signature, 1), at)
+			.or(other);
+		self.operands.push(second);
+		self.read = true;
+		let made = self.dispatch(answer.function, answer.signature, 2, at);
+		if answer.negation != 0 { self.turned(answer.negation, made, at) } else { made }
+	}
+
+	/// What `function`, which the solver named for `-x`, `!x` or the other side of a comparison, gives of `value`.
+	mut method& turned(function: usize, value: Operand, at: usize) -> Operand {
+		let op = self.typing.evaluator.op_of(function);
+		if op != 0 && value.ty == self.typing.known.boolean {
+			self.typing.evaluator.ops.try_index(op).or_panic().negation = true;
+		}
+		let signature = self.signature(function, 1, at);
+		let this = self.receiver(value, self.typing.evaluator.parameter(signature, 0), at);
+		self.operands.push(this);
+		self.read = true;
+		self.dispatch(function, signature, 1, at)
 	}
 
 	mut method& invert(divisor: Operand) -> bool {
@@ -6963,8 +7084,8 @@ impl Lowering {
 		true
 	}
 
-	mut method& cast(cast: Cast, at: usize) -> Operand {
-		let payload = self.extracted(cast, at);
+	mut method& cast(node: usize, cast: Cast, at: usize) -> Operand {
+		let payload = self.extracted(node, cast, at);
 		if payload is Some {
 			return payload as Some;
 		}
@@ -9064,14 +9185,18 @@ impl Lowering {
 			return self.field(base, access.name, node == self.target, at);
 		}
 		if kind == CALL {
+			let answer = self.solving.answer(node, 0);
+			if answer is Some && !self.draft.ghost && self.unfolding.len == 0 {
+				return self.answered_call(answer as Some, Call::of(&found), at);
+			}
 			return self.invoke(Call::of(&found), expected, at);
 		}
 		if kind == INDEX {
 			let index = Index::of(&found);
-			return self.index(index.base, index.index, at);
+			return self.index(node, index.base, index.index, at);
 		}
 		if kind == BINARY {
-			return self.binary(Binary::of(&found), expected, at);
+			return self.binary(node, Binary::of(&found), expected, at);
 		}
 		if kind == UNARY {
 			let unary = Unary::of(&found);
@@ -9090,6 +9215,10 @@ impl Lowering {
 			if self.draft.ghost && unary.operator == NEG && inner.ty == self.typing.rational {
 				let zero = self.constant(Value::count(0), at);
 				return self.related(SUB, zero, inner, at);
+			}
+			let answer = self.solving.answer(node, 0);
+			if answer is Some && !self.draft.ghost && self.unfolding.len == 0 {
+				return self.turned((answer as Some).function, inner, at);
 			}
 			return if unary.operator == NEG {
 				self.send(inner, "neg", at)
@@ -9152,7 +9281,7 @@ impl Lowering {
 			return lent;
 		}
 		if kind == CAST {
-			return self.cast(Cast::of(&found), at);
+			return self.cast(node, Cast::of(&found), at);
 		}
 		if kind == LITERAL {
 			let literal = Literal::of(&found);
@@ -10058,7 +10187,13 @@ impl Lowering {
 		}
 		let facts = self.enter_loop();
 		let past: usize = if risen { 0 } else { self.past(start, index, at) };
-		let more = self.operate(LT, index, limit, at);
+		let less = self.solving.answer(node, 0);
+		let step = self.solving.answer(node, 1);
+		let more = if less is Some && self.unfolding.len == 0 {
+			self.operated(less as Some, index, limit, at)
+		} else {
+			self.operate(LT, index, limit, at)
+		};
 		let forms = self.exit_unless(more, at);
 		self.typing.renewed(range.name, node);
 		self.draft.slots.try_index(index.place.slot).or_panic().name = range.name;
@@ -10070,7 +10205,11 @@ impl Lowering {
 			*self.draft.insts.try_index(past).or_panic() = Inst::mark(Inst::GHOST);
 		}
 		let one = self.materialize(Value::count(1), index.ty, at);
-		let next = self.operate(ADD, index, one, at);
+		let next = if step is Some && self.unfolding.len == 0 {
+			self.operated(step as Some, index, one, at)
+		} else {
+			self.operate(ADD, index, one, at)
+		};
 		self.store(index, next, at);
 		self.again(facts, forms);
 	}
