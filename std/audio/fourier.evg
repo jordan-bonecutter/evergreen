@@ -1,0 +1,160 @@
+use std::audio::aac::fft::Fft;
+use std::trig::{cos, sin};
+
+/// A complex Fourier transform of `points` points, where `points` is a power of two times an odd
+/// number: 320 is 64 times 5. The input is dealt into `parts` hands, one for each remainder of
+/// the place by `parts`; each hand is transformed by the power-of-two `Fft`, and the hands are
+/// joined bin by bin, each turned by its own angle. The tables and the room it works in are made
+/// once, so a transform allocates nothing.
+type Fourier = struct {
+	points: usize;
+	parts: usize;
+	fft: Fft;
+	cosines: Vec<f32>;
+	sines: Vec<f32>;
+	hand_real: Vec<f32>;
+	hand_imaginary: Vec<f32>;
+	dealt_real: Vec<f32>;
+	dealt_imaginary: Vec<f32>;
+} where {
+	fact sized = 1 <= self.parts
+		&& self.parts <= self.points
+		&& self.points <= Fourier::MOST
+		&& self.cosines.len == self.points
+		&& self.sines.len == self.points
+		&& self.hand_real.len == self.fft.mask + 1
+		&& self.hand_imaginary.len == self.fft.mask + 1
+		&& self.dealt_real.len == self.points
+		&& self.dealt_imaginary.len == self.points;
+};
+
+impl Fourier {
+	/// The most points a transform has.
+	const MOST: usize = 65536;
+
+	/// The most points the power-of-two transform inside has.
+	const MOST_INNER: usize = 1024;
+
+	/// A transform of `points` points, or `None` when `points` is not a power of two from 2 to
+	/// 1024 times an odd number, or is more than 65536.
+	fn new(points: usize) -> Option<Fourier> {
+		if points < 2 || points > Fourier::MOST {
+			return Option::None();
+		}
+		let inner: usize = 1;
+		fact small = 1 <= inner && inner <= 2 * Fourier::MOST_INNER;
+		while inner < Fourier::MOST_INNER && points % (2 * inner) == 0 {
+			inner = 2 * inner;
+		}
+		if inner < 2 || inner > points || inner > Fourier::MOST_INNER {
+			return Option::None();
+		}
+		let parts = points / inner;
+		if parts < 1 || parts > points || parts * inner != points || parts % 2 == 0 {
+			return Option::None();
+		}
+		let cosines = Vec<f32>::filled(0.0, points);
+		let sines = Vec<f32>::filled(0.0, points);
+		for at in 0..points {
+			let angle = f64::TAU * at.into_f64() / points.into_f64();
+			cosines[at] = cos(angle).into_f32();
+			sines[at] = sin(angle).into_f32();
+		}
+		Option::Some(Fourier {
+			points: points,
+			parts: parts,
+			fft: Fft::new(inner),
+			cosines: cosines,
+			sines: sines,
+			hand_real: Vec<f32>::filled(0.0, inner),
+			hand_imaginary: Vec<f32>::filled(0.0, inner),
+			dealt_real: Vec<f32>::filled(0.0, points),
+			dealt_imaginary: Vec<f32>::filled(0.0, points),
+		})
+	}
+
+	/// The transform in place: bin `k` becomes the sum of each point `n` turned back by
+	/// `k * n / points` of a turn. Nothing is scaled.
+	mut method& forward(real: &mut Vec<f32>, imaginary: &mut Vec<f32>)
+		where real.len == self.points && imaginary.len == self.points
+	{
+		let points = self.points;
+		let parts = self.parts;
+		for hand in 0..parts {
+			let at = hand;
+			let place: usize = 0;
+			while place < self.hand_real.len
+				&& place < self.hand_imaginary.len
+				&& at < real.len
+				&& at < imaginary.len
+				&& at < points
+			{
+				self.hand_real[place] = real[at];
+				self.hand_imaginary[place] = imaginary[at];
+				place += 1;
+				at += parts;
+			}
+			self.fft.run(&mut self.hand_real, &mut self.hand_imaginary);
+			at = hand;
+			place = 0;
+			while place < self.hand_real.len
+				&& place < self.hand_imaginary.len
+				&& at < self.dealt_real.len
+				&& at < self.dealt_imaginary.len
+				&& at < points
+			{
+				self.dealt_real[at] = self.hand_real[place];
+				self.dealt_imaginary[at] = self.hand_imaginary[place];
+				place += 1;
+				at += parts;
+			}
+		}
+		let base: usize = 0;
+		for bin in 0..points {
+			let sum_real: f32 = 0.0;
+			let sum_imaginary: f32 = 0.0;
+			let turn: usize = 0;
+			for hand in 0..parts {
+				if base < points - hand
+					&& base + hand < self.dealt_real.len
+					&& base + hand < self.dealt_imaginary.len
+					&& turn < self.cosines.len
+					&& turn < self.sines.len
+				{
+					let across = self.cosines[turn];
+					let up = 0.0 - self.sines[turn];
+					let held_real = self.dealt_real[base + hand];
+					let held_imaginary = self.dealt_imaginary[base + hand];
+					sum_real += held_real * across - held_imaginary * up;
+					sum_imaginary += held_real * up + held_imaginary * across;
+				}
+				turn += bin;
+				if turn >= points {
+					turn -= points;
+				}
+			}
+			real[bin] = sum_real;
+			imaginary[bin] = sum_imaginary;
+			base += parts;
+			if base >= points {
+				base = 0;
+			}
+		}
+	}
+
+	/// The transform back, in place and scaled by one over `points`, so `inverse` after `forward`
+	/// gives what was there.
+	mut method& inverse(real: &mut Vec<f32>, imaginary: &mut Vec<f32>)
+		where real.len == self.points && imaginary.len == self.points
+	{
+		for at in 0..self.points {
+			imaginary[at] = 0.0 - imaginary[at];
+		}
+		self.forward(real, imaginary);
+		let scale = 1.0 / self.points.into_u32().into_f32();
+		for at in 0..self.points {
+			real[at] = real[at] * scale;
+			imaginary[at] = (0.0 - imaginary[at]) * scale;
+		}
+	}
+}

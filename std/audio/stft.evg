@@ -1,0 +1,86 @@
+use std::audio::fourier::Fourier;
+use std::trig::sin;
+
+/// Sound taken a hop at a time into overlapping windowed spectra and put back together: the
+/// short-time Fourier transform a speech model works in. Each call of `analyse` takes `hop` new
+/// samples and leaves the spectrum of the last `2 * hop`, windowed, in `real` and `imaginary`,
+/// of which bins 0 to `hop` are the ones that count (the rest mirror them). The caller changes
+/// those bins as it likes, and `synthesise` turns them back into `hop` samples, windowed again
+/// and added to what the frame before left. With the window `vorbis` makes, whose squares a hop
+/// apart add up to one, spectra left alone give back the sound one hop late.
+type Stft = struct {
+	fourier: Fourier;
+	hop: usize;
+	window: Vec<f32>;
+	held: Vec<f32>;
+	carried: Vec<f32>;
+	real: Vec<f32>;
+	imaginary: Vec<f32>;
+} where {
+	fact sized = 1 <= self.hop
+		&& self.fourier.points == 2 * self.hop
+		&& self.window.len == 2 * self.hop
+		&& self.held.len == 2 * self.hop
+		&& self.carried.len == self.hop
+		&& self.real.len == 2 * self.hop
+		&& self.imaginary.len == 2 * self.hop;
+};
+
+impl Stft {
+	/// Frames of `size` samples, each half a frame on from the last, under the Vorbis window,
+	/// `sin(pi / 2 * sin(pi * (n + 0.5) / size)^2)`; `None` when `size` is odd or `Fourier` has no
+	/// transform of it.
+	fn vorbis(size: usize) -> Option<Stft> {
+		let hop = size / 2;
+		if hop < 1 || 2 * hop != size {
+			return Option::None();
+		}
+		let fourier = Fourier::new(size)?;
+		if fourier.points != 2 * hop {
+			return Option::None();
+		}
+		let window = Vec<f32>::filled(0.0, 2 * hop);
+		for at in 0..2 * hop {
+			let inner = sin(f64::PI * (at.into_f64() + 0.5) / (2 * hop).into_f64());
+			window[at] = sin(f64::PI / 2.0 * inner * inner).into_f32();
+		}
+		Option::Some(Stft {
+			fourier: fourier,
+			hop: hop,
+			window: window,
+			held: Vec<f32>::filled(0.0, 2 * hop),
+			carried: Vec<f32>::filled(0.0, hop),
+			real: Vec<f32>::filled(0.0, 2 * hop),
+			imaginary: Vec<f32>::filled(0.0, 2 * hop),
+		})
+	}
+
+	/// Takes the next `hop` samples and leaves the spectrum of the frame they end in `real` and
+	/// `imaginary`, not scaled.
+	mut method& analyse(samples: &const Vec<f32>) where samples.len == self.hop {
+		let hop = self.hop;
+		for at in 0..hop {
+			self.held[at] = self.held[hop + at];
+			self.held[hop + at] = samples[at];
+		}
+		for at in 0..2 * hop {
+			self.real[at] = self.held[at] * self.window[at];
+			self.imaginary[at] = 0.0;
+		}
+		self.fourier.forward(&mut self.real, &mut self.imaginary);
+	}
+
+	/// Turns bins 0 to `hop` of `real` and `imaginary` back into the next `hop` samples.
+	mut method& synthesise(samples: &mut Vec<f32>) where samples.len == self.hop {
+		let hop = self.hop;
+		for bin in 1..hop {
+			self.real[2 * hop - bin] = self.real[bin];
+			self.imaginary[2 * hop - bin] = 0.0 - self.imaginary[bin];
+		}
+		self.fourier.inverse(&mut self.real, &mut self.imaginary);
+		for at in 0..hop {
+			samples[at] = self.carried[at] + self.real[at] * self.window[at];
+			self.carried[at] = self.real[hop + at] * self.window[hop + at];
+		}
+	}
+}

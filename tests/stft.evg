@@ -1,0 +1,77 @@
+use std::audio::{fourier::Fourier, stft::Stft};
+use std::trig::{cos, sin};
+
+/// A transform of `points` against the sums it stands for, and back.
+fn transform(points: usize) -> Result<(), String> {
+	let fourier = Fourier::new(points).ok_or(String::from("no transform"))?;
+	let real = Vec<f32>::filled(0.0, points);
+	let imaginary = Vec<f32>::filled(0.0, points);
+	for at in 0..points {
+		real[at] = ((at * 7 + 3) % 11).into_u32().into_f32() - 5.0;
+		imaginary[at] = ((at * 5 + 1) % 13).into_u32().into_f32() - 6.0;
+	}
+	let first = real.clone();
+	let second = imaginary.clone();
+	if real.len != fourier.points
+		|| imaginary.len != fourier.points
+		|| first.len != points
+		|| second.len != points
+	{
+		return Result::Err("a transform of another size than was asked for");
+	}
+	fourier.forward(&mut real, &mut imaginary);
+	let worst: f64 = 0.0;
+	for bin in 0..points {
+		let sum_real: f64 = 0.0;
+		let sum_imaginary: f64 = 0.0;
+		for at in 0..points {
+			let angle = f64::TAU * ((bin * at) % points).into_f64() / points.into_f64();
+			sum_real += first[at].into_f64() * cos(angle) + second[at].into_f64() * sin(angle);
+			sum_imaginary += second[at].into_f64() * cos(angle) - first[at].into_f64() * sin(angle);
+		}
+		worst = worst
+			.max((sum_real - real[bin].into_f64()).abs())
+			.max((sum_imaginary - imaginary[bin].into_f64()).abs());
+	}
+	fourier.inverse(&mut real, &mut imaginary);
+	let back: f32 = 0.0;
+	for at in 0..points {
+		back = back.max((real[at] - first[at]).abs()).max((imaginary[at] - second[at]).abs());
+	}
+	print(
+		"{points} points: forward within 0.002: {worst < 0.002}, back within 0.0001: {back < 0.0001}\n"
+	);
+	Result::Ok(())
+}
+
+/// Sound through frames of 320 and back, its spectra left alone: it comes out one hop late.
+fn frames() -> Result<(), String> {
+	let stft = Stft::vorbis(320).ok_or(String::from("no frames of 320"))?;
+	let hop = stft.hop;
+	let before = Vec<f32>::filled(0.0, hop);
+	let now = Vec<f32>::filled(0.0, hop);
+	let out = Vec<f32>::filled(0.0, hop);
+	let worst: f32 = 0.0;
+	for frame in 0..6 {
+		for at in 0..hop {
+			before[at] = now[at];
+			now[at] = sin((frame * hop + at).into_f64() * 0.37).into_f32();
+		}
+		stft.analyse(&now);
+		stft.synthesise(&mut out);
+		for at in 0..hop {
+			worst = worst.max((out[at] - before[at]).abs());
+		}
+	}
+	print("frames of 320, hop {hop}: the sound one hop late within 0.0001: {worst < 0.0001}\n");
+	Result::Ok(())
+}
+
+fn main() -> Result<(), String> {
+	transform(320)?;
+	transform(64)?;
+	transform(24)?;
+	transform(6)?;
+	print("{Fourier::new(7) is None} {Fourier::new(0) is None} {Stft::vorbis(321) is None}\n");
+	frames()
+}
