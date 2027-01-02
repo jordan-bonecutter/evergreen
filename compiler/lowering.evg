@@ -30,6 +30,10 @@ use trait_homes::{
 /// (`typing`), the struct fact being stated (`statement`) and the types that hold views
 /// (`views`). Most remaining scalars are modes set and restored around one expression.
 /// The one invariant: `program.routines[i]` is the lowering of `queue[i]`.
+/// Every expression it emits has the type the solver gave it, read from `solving` or from the
+/// reading `reading` selects, and one that has none is a fault in the compiler. The one thing
+/// the solver does not read yet is a refinement's fact that names an ideal parameter, stated
+/// where a value of it is made: `naming_facts` is set while one is lowered.
 type Lowering = struct {
 	flaws: Vec<Diagnostic>;
 	broken: Vec<usize>;
@@ -81,7 +85,7 @@ type Lowering = struct {
 	recalled: Vec<usize>;
 	swept: usize;
 	unfolding: Vec<usize>;
-	reading: usize;
+	reading: Option<usize>;
 	hidden: usize;
 	receiving: usize;
 	expanding: usize;
@@ -89,7 +93,7 @@ type Lowering = struct {
 	solved: usize;
 	lowered: usize;
 	read: bool;
-	stated: usize;
+	naming_facts: bool;
 	holder: usize;
 	quantified: usize;
 	eigen: Vec<usize>;
@@ -181,7 +185,7 @@ impl Lowering {
 			recalled: Vec<usize>::new(),
 			swept: 0,
 			unfolding: Vec<usize>::new(),
-			reading: 0,
+			reading: Option::None(),
 			hidden: 0,
 			receiving: 0,
 			expanding: 0,
@@ -189,7 +193,7 @@ impl Lowering {
 			solved: 0,
 			lowered: 0,
 			read: false,
-			stated: 0,
+			naming_facts: false,
 			holder: 0,
 			quantified: 0,
 			eigen: Vec<usize>::new(),
@@ -1822,7 +1826,9 @@ impl Lowering {
 			for i in 0..self.typing.evaluator.tree.count(info.facts) {
 				let fact = self.typing.struct_fact(info.facts, i);
 				if self.typing.evaluator.reads_named(info.scope, fact.value) {
+					self.naming_facts = true;
 					let value = self.proposition(fact.value);
+					self.naming_facts = false;
 					self.draft.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
 					self.named_wheres.insert(at, made.ty);
 				}
@@ -3821,7 +3827,9 @@ impl Lowering {
 		self.flipped += (both || operator == IMPLIES).into_usize();
 		self.mixed += both.into_usize();
 		self.odd = self.odd != (operator == IMPLIES);
-		let left = self.settle(self.expr(binary.left, 0), at);
+		let told = self.answered(binary.left);
+		let fraction = self.typing.float(told) || told == self.typing.rational;
+		let left = self.settle(self.expr(binary.left, if fraction { told } else { 0 }), at);
 		self.odd = self.odd != (operator == IMPLIES);
 		self.flipped -= (operator == IMPLIES).into_usize();
 		if (operator == EQ || operator == NE)
@@ -6015,67 +6023,53 @@ impl Lowering {
 		NONE
 	}
 
-	/// Call `part` of those the solver answered for the node `node` of the body being lowered: the function's own, or the reading of a body unfolded here.
-	method& call_at(node: usize, part: usize) -> Option<Calling> {
-		if self.unfolding.len == 0 {
-			return self.solving.solved.answer(node, part);
+	/// What the solver found in the body being lowered: in the function's own, or in the reading of
+	/// what is read here with the types it is given. None for a reading the solver did not make.
+	method& product() -> Option<&Solved> {
+		if self.reading is None {
+			return Option::Some(&self.solving.solved);
 		}
-		if self.reading == 0 {
+		let reading = self.reading as Some;
+		if reading == 0 {
 			return Option::None();
 		}
-		self.typing.unfolded.solved.try_index(self.reading - 1).or_panic().answer(node, part)
+		Option::Some(self.typing.unfolded.solved.try_index(reading - 1).or_panic())
+	}
+
+	/// Call `part` of those the solver answered for the node `node` of the body being lowered.
+	method& call_at(node: usize, part: usize) -> Option<Calling> {
+		self.product()?.answer(node, part)
 	}
 
 	/// Reports what the solver said of the expression at `node` of the body being lowered, when it
 	/// refused it: the program is wrong there, and the solver is the one that knows why.
 	method& complain(node: usize) {
-		let solved = if self.unfolding.len == 0 {
-			&self.solving.solved
-		} else if self.reading == 0 {
+		let solved = self.product();
+		if solved is None {
 			return;
-		} else {
-			self.typing.unfolded.solved.try_index(self.reading - 1).or_panic()
-		};
-		let held = solved.within(&self.typing.evaluator.tree, node);
+		}
+		let held = (solved as Some).within(&self.typing.evaluator.tree, node);
 		if held is Some {
-			let said = solved.complaints.try_index(held as Some).or_panic();
+			let said = (solved as Some).complaints.try_index(held as Some).or_panic();
 			self.fail(said.at, "{said.message}".into());
 		}
 	}
 
 	/// How many calls the solver answered for the node `node` of the body being lowered.
 	method& calls_at(node: usize) -> usize {
-		if self.unfolding.len == 0 {
-			return self.solving.solved.count(node);
-		}
-		if self.reading == 0 {
-			return 0;
-		}
-		self.typing.unfolded.solved.try_index(self.reading - 1).or_panic().count(node)
+		let solved = self.product();
+		if solved is Some { (solved as Some).count(node) } else { 0 }
 	}
 
 	/// Entry `at` of what the calls of the body being lowered pass their receivers and arguments as.
 	method& passing(at: usize) -> usize {
-		if self.unfolding.len == 0 {
-			return *self.solving.solved.lent.try_index(at).or_panic();
-		}
-		*self.typing.unfolded.solved
-			.try_index(self.reading - 1)
-			.or_panic().lent
-			.try_index(at)
-			.or_panic()
+		*self.product().or_panic().lent.try_index(at).or_panic()
 	}
 
 	/// The function that makes a `ty` from text written in the body being lowered, none when the solver did not say.
 	method& told(ty: usize) -> Option<usize> {
-		let found = if self.unfolding.len == 0 {
-			self.solving.solved.texts.get(&ty)
-		} else if self.reading == 0 {
-			Option::None()
-		} else {
-			self.typing.unfolded.solved.try_index(self.reading - 1).or_panic().texts.get(&ty)
-		};
-		if found is Some { Option::Some(*(found as Some)) } else { Option::None() }
+		let found = self.product()?.texts.get(&ty)?;
+		Option::Some(*found)
 	}
 
 	mut method& answered_call(answer: Calling, call: Call, at: usize) -> Operand {
@@ -7056,7 +7050,15 @@ impl Lowering {
 		let hidden = replace(usize)(&mut self.hidden, first);
 		let scope = replace(usize)(&mut self.draft.scope, info.scope);
 		let through = replace(str)(&mut self.statement.through, "");
+		let types = Vec<usize>::new();
+		types.push(base.ty);
+		types.push(position.ty);
+		let reading = replace(Option<usize>)(
+			&mut self.reading,
+			Option::Some(self.typing.unfolded.find(method, item, &types, true)),
+		);
 		let place = self.expr(item, 0);
+		self.reading = reading;
 		self.draft.insts.try_index(self.draft.insts.len - 1).or_panic().at = at;
 		self.draft.locals.truncate(first);
 		self.hidden = hidden;
@@ -8586,13 +8588,15 @@ impl Lowering {
 				&& self.typing.numeric(argument.ty, at)
 				&& !self.typing.float(argument.ty)
 				&& argument.ty != self.typing.integer;
-			given.push(
-				if widened || self.typing.repeated(&given, argument) {
-					self.related(ADD, argument, self.constant(Value::count(0), at), at)
-				} else {
-					argument
-				}
-			);
+			given.push(if widened {
+				self.related(ADD, argument, self.constant(Value::count(0), at), at)
+			} else if self.typing.repeated(&given, argument) {
+				let copy = self.temp(argument.ty, at);
+				self.store(copy, argument, at);
+				copy
+			} else {
+				argument
+			});
 		}
 		let cast = self.casts - first;
 		self.covered = self.casts;
@@ -8641,10 +8645,11 @@ impl Lowering {
 	/// The type the solver gives the expression at `node` as it is lowered here: in its reading
 	/// of the body being unfolded, or in the function being lowered. 0 for none.
 	method& answered(node: usize) -> usize {
-		if self.unfolding.len != 0 {
-			return self.typing.unfolded.answer(self.reading, node);
+		let solved = self.product();
+		if solved is None {
+			return 0;
 		}
-		let found = self.solving.solved.found.get(&node);
+		let found = (solved as Some).found.get(&node);
 		if found is Some { (found as Some).ty.into_usize() } else { 0 }
 	}
 
@@ -8669,14 +8674,16 @@ impl Lowering {
 		for i in 0..given.len {
 			types.push(given[i].ty);
 		}
-		let reading = replace(usize)(
-			&mut self.reading,
-			self.typing.unfolded.find(prop, &types, self.draft.ghost),
-		);
 		let info = *self.typing.evaluator.functions.try_index(prop).or_panic();
 		let declaration = *self.typing.evaluator.tree.declarations
 			.try_index(info.declaration)
 			.or_panic();
+		let reading = replace(Option<usize>)(
+			&mut self.reading,
+			Option::Some(
+				self.typing.unfolded.find(prop, declaration.body, &types, self.draft.ghost)
+			),
+		);
 		let base = self.draft.locals.len;
 		for i in 0..given.len {
 			self.draft.locals.push(Variable {
@@ -9112,9 +9119,7 @@ impl Lowering {
 		self.typing.evaluator.placed = placed;
 		self.lowered += 1;
 		let solved = self.answered(node);
-		if solved == 0 && (self.draft.ghost || self.unfolding.len != 0) {
-			self.stated += 1;
-		} else if solved == 0 {
+		if solved == 0 && !self.naming_facts {
 			self.fail(
 				self.typing.evaluator.at(node),
 				"the compiler did not work out the type of this before emitting it, which is a fault in the compiler and not in this program",

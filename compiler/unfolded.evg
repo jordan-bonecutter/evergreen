@@ -22,14 +22,16 @@ impl Unfolded {
 		}
 	}
 
-	/// The reading of `function` with its parameters given `types`, as a proposition when
-	/// `stated`. 0 when it has not been read so.
-	method& find(function: usize, types: &Vec<usize>, stated: bool) -> usize {
+	/// The reading of the expression at `read` with the parameters of `function`, which it is
+	/// written in, given `types`, as a proposition when `stated`. 0 when it has not been read so.
+	method& find(function: usize, read: usize, types: &Vec<usize>, stated: bool) -> usize {
 		let latest = self.latest.get(&function);
 		let at: usize = if latest is Some { *(latest as Some) } else { 0 };
 		while at != 0 {
 			let reading = *self.readings.try_index(at - 1).or_panic();
-			let same = reading.stated == stated && reading.count == types.len;
+			let same = reading.read == read
+				&& reading.stated == stated
+				&& reading.count == types.len;
 			for i in 0..types.len {
 				same = same && *self.given.try_index(reading.first + i).or_panic() == types[i];
 			}
@@ -41,8 +43,8 @@ impl Unfolded {
 		0
 	}
 
-	/// Begins a reading of `function`, which `find` finds from here on.
-	mut method& begin(function: usize, types: &Vec<usize>, stated: bool) -> usize {
+	/// Begins a reading of the expression at `read` of `function`, which `find` finds from here on.
+	mut method& begin(function: usize, read: usize, types: &Vec<usize>, stated: bool) -> usize {
 		let latest = self.latest.get(&function);
 		let next: usize = if latest is Some { *(latest as Some) } else { 0 };
 		let first = self.given.len;
@@ -51,6 +53,7 @@ impl Unfolded {
 		}
 		self.readings.push(Reading {
 			function: function,
+			read: read,
 			first: first,
 			count: types.len,
 			stated: stated,
@@ -61,14 +64,5 @@ impl Unfolded {
 		self.solved.push(Solved::new());
 		self.latest.insert(function, self.readings.len);
 		self.readings.len
-	}
-
-	/// The type the reading `reading` gives the expression at `node`, 0 for none.
-	method& answer(reading: usize, node: usize) -> usize {
-		if reading == 0 {
-			return 0;
-		}
-		let found = self.solved.try_index(reading - 1).or_panic().found.get(&node);
-		if found is Some { (found as Some).ty.into_usize() } else { 0 }
 	}
 }

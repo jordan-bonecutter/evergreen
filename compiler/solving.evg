@@ -863,7 +863,7 @@ impl Solving {
 		expected: Option<TypeId>,
 	) -> Option<Typed> {
 		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
-		if found.kind == IF || found.kind == BLOCK || found.kind >= LET {
+		if found.kind == IF || found.kind == BLOCK || !Self::valued(found.kind) {
 			return self.read(typing, node, expected);
 		}
 		let known = self.ideal(typing, node);
@@ -977,9 +977,9 @@ impl Solving {
 			return Self::solved(typing.known.boolean);
 		}
 		if !typing.unfolded.open.contains(&id) {
-			let known = typing.unfolded.find(id, &types, self.stated);
+			let known = typing.unfolded.find(id, declaration.body, &types, self.stated);
 			if known == 0 {
-				known = self.unfold(typing, id, &types);
+				known = self.unfold(typing, id, declaration.body, &types);
 			}
 			if known == 0 {
 				return Self::unsolved();
@@ -1153,6 +1153,24 @@ impl Solving {
 				return self.direct(typing, call, expected, at);
 			}
 			if called is Some
+				&& (called as Some) is Type
+				&& typing.evaluator.refined((called as Some).id()) != 0
+				&& typing.evaluator.tree.count(call.arguments) == 1
+			{
+				let target = (called as Some).id();
+				let value = self.expr(
+					typing,
+					typing.evaluator.binding(call.arguments, 0).value,
+					type_named(typing.evaluator.refined(target)),
+				)?;
+				self.solved.refuse(
+					typing.evaluator.spot,
+					typing.evaluator.at(call.callee),
+					"a proposition cannot make a `{typing.show(target)}`; state it of the `{typing.show(value.ty.into_usize())}`".into(),
+				);
+				return Self::unsolved();
+			}
+			if called is Some
 				&& (called as Some) is Builtin
 				&& ((called as Some).id() == builtin::NEEDS_DROP
 					|| (called as Some).id() == builtin::POINTER_FREE)
@@ -1239,9 +1257,10 @@ impl Solving {
 	) -> Option<Typed> {
 		let types = Vec<usize>::new();
 		types.push(given);
-		let known = typing.unfolded.find(function, &types, self.stated);
+		let body = typing.body_of(function);
+		let known = typing.unfolded.find(function, body, &types, self.stated);
 		if known == 0 {
-			known = self.unfold(typing, function, &types);
+			known = self.unfold(typing, function, body, &types);
 		}
 		if known == 0 {
 			return Self::unsolved();
@@ -1255,7 +1274,12 @@ impl Solving {
 
 	/// Reads the body of `function` with `types` for its parameters, and gives the reading. 0
 	/// for a function that does not take as many.
-	mut method& unfold(typing: &mut Typing, function: usize, types: &Vec<usize>) -> usize {
+	mut method& unfold(
+		typing: &mut Typing,
+		function: usize,
+		read: usize,
+		types: &Vec<usize>,
+	) -> usize {
 		let info = *typing.evaluator.functions.try_index(function).or_panic();
 		let declaration = *typing.evaluator.tree.declarations
 			.try_index(info.declaration)
@@ -1263,7 +1287,7 @@ impl Solving {
 		if typing.evaluator.tree.count(declaration.parameters) != types.len {
 			return 0;
 		}
-		let reading = typing.unfolded.begin(function, types, self.stated);
+		let reading = typing.unfolded.begin(function, read, types, self.stated);
 		let solving = Self::new();
 		solving.walked = true;
 		solving.stated = self.stated;
@@ -1277,7 +1301,7 @@ impl Solving {
 		}
 		let before = solving.held.clone();
 		typing.unfolded.open.push(function);
-		let result = solving.expr(typing, declaration.body, Self::any());
+		let result = solving.expr(typing, read, Self::any());
 		typing.unfolded.open.try_pop();
 		let changes = false;
 		for i in 0..types.len {
@@ -1306,7 +1330,19 @@ impl Solving {
 			return self.tested(typing, binary, at);
 		}
 		let first = self.expr(typing, binary.left, Self::any());
-		if first is None {
+		if first is None && self.fraction(typing, binary.left) {
+			let other = self.expr(typing, binary.right, Self::any());
+			let told = Self::raw(Self::type_of(other));
+			if typing.float(told) || told == typing.rational {
+				first = self.expr(typing, binary.left, type_named(told));
+			} else if other is Some || self.fraction(typing, binary.right) {
+				self.solved.refuse(
+					typing.evaluator.spot,
+					at,
+					"a number with a fraction is compared with a float in a proposition".into(),
+				);
+			}
+		} else if first is None {
 			self.expr(typing, binary.right, Self::any());
 		}
 		let left = first?;
@@ -1324,8 +1360,26 @@ impl Solving {
 		} else {
 			Self::any()
 		};
-		let right = self.expr(typing, binary.right, hint)?;
-		Self::exact(typing, operator, left, right)
+		let right = self.expr(typing, binary.right, hint);
+		if right is None && self.fraction(typing, binary.right) {
+			self.solved.refuse(
+				typing.evaluator.spot,
+				at,
+				"a number with a fraction is compared with a float in a proposition".into(),
+			);
+		}
+		Self::exact(typing, operator, left, right?)
+	}
+
+	/// Whether the expression at `node` is a number written with a fraction, which has no type of
+	/// its own in a proposition: it is a float or a `Rational` as what it is compared with is.
+	mut method& fraction(typing: &mut Typing, node: usize) -> bool {
+		let known = self.ideal(typing, node);
+		if known is None {
+			return false;
+		}
+		let plain = typing.evaluator.plain(known as Some, typing.evaluator.at(node));
+		typing.stated_type(plain, 0) == typing.known.decimal
 	}
 
 	/// Reads what a value of the type `whole` is compared with in a proposition: a written tuple is
@@ -1819,7 +1873,7 @@ impl Solving {
 			|| found.kind == LITERAL
 			|| ((found.kind == LIST || found.kind == REPEAT)
 				&& (expected is None || typing.kind(Self::raw(expected)) == TypeInfo::ARRAY));
-		if found.kind < LET && !pieces {
+		if Self::valued(found.kind) && !pieces {
 			let known = self.known(typing, node, expected);
 			if known is Some {
 				return known as Some;
@@ -2534,11 +2588,11 @@ impl Solving {
 			|| !typing.comparing(function, read.len)
 			|| !typing.plain_comparator(function)
 			|| typing.unfolded.open.contains(&function)
-			|| typing.unfolded.find(function, read, true) != 0
+			|| typing.unfolded.find(function, typing.body_of(function), read, true) != 0
 		{
 			return;
 		}
-		self.unfold(typing, function, read);
+		self.unfold(typing, function, typing.body_of(function), read);
 	}
 
 	/// `clone` of a value that is copied: the value, or what a reference to it points at, one
@@ -2832,6 +2886,18 @@ impl Solving {
 		Option::Some(found)
 	}
 
+	/// Reads the item the `index` method `method` names the plane of, as `base[..]` is read in a
+	/// proposition: with the method's two parameters given the base and the position.
+	mut method& item_at(typing: &mut Typing, base: usize, position: usize, method: usize) {
+		let item = typing.indexed(method);
+		let types = Vec<usize>::new();
+		types.push(base);
+		types.push(position);
+		if item != NONE && typing.unfolded.find(method, item, &types, true) == 0 {
+			self.unfold(typing, method, item, &types);
+		}
+	}
+
 	/// `base[index]` where the base has an `index` method: what is behind the reference it gives.
 	mut method& indexed(
 		typing: &mut Typing,
@@ -2862,6 +2928,9 @@ impl Solving {
 		}
 		let wanted = typing.evaluator.parameter(signature, 1);
 		let position = self.expr(typing, index, type_named(wanted))?;
+		if self.stated {
+			self.item_at(typing, ty, position.ty.into_usize(), id);
+		}
 		let given = Vec<usize>::new();
 		given.push(first.into_usize());
 		given.push(typing.passed_as(position.ty.into_usize(), wanted, false));
@@ -3683,6 +3752,13 @@ impl Solving {
 			peeled: 0,
 			shape: Calling::EACH,
 		})
+	}
+
+	/// Whether a node of the kind `kind` is an expression, which may be a value known as the
+	/// program is compiled: the kinds from `LET` on are statements, all but a type the compiler
+	/// wrote into the tree.
+	fn valued(kind: usize) -> bool {
+		kind < LET || kind == KNOWN
 	}
 
 	/// Whether a node of the kind `kind` is one whose own call is recorded for the lowering: a call, an operator, a cast that reads a payload, and an index.
