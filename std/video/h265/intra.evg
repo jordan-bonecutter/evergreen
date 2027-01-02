@@ -56,29 +56,40 @@ fn gather<D: Depth>(
 	let count = 2 * reach + 1;
 	let have: array(bool, 256) = [false; 256];
 	let first = count;
+	let run = 2 - shift.min(1);
+	let group = count;
+	let decoded = false;
 	for back in 0..count {
 		let k = count - 1 - back;
 		let present = false;
 		let sx: usize = 0;
 		let sy: usize = 0;
+		let within = count;
 		if k < reach {
 			if x > 0 {
 				sx = x - 1;
 				sy = y + reach - 1 - k;
 				present = true;
+				within = k >> run;
 			}
 		} else if k == reach {
 			if x > 0 && y > 0 {
 				sx = x - 1;
 				sy = y - 1;
 				present = true;
+				within = reach;
 			}
 		} else if y > 0 {
 			sx = x + k - reach - 1;
 			sy = y - 1;
 			present = true;
+			within = reach + 1 + ((k - reach - 1) >> run);
 		}
-		if present && picture.available(x << shift, y << shift, sx << shift, sy << shift) {
+		if present && within != group {
+			group = within;
+			decoded = picture.available(x << shift, y << shift, sx << shift, sy << shift);
+		}
+		if present && decoded {
 			edge[(k) & 255] = sample(plane, sx, sy);
 			have[(k) & 255] = true;
 			first = k;
@@ -221,15 +232,30 @@ fn angular(
 		let along = (major + 1).into_i32_trunc() * angle;
 		let whole = along >> 5;
 		let part = along & 31;
-		for minor in 0..side {
-			let at = ((minor.into_i32_trunc() + whole + 33).max(0).into_usize_trunc()) & 127;
-			let value = if part != 0 {
-				((32 - part) * line[(at) & 127] + part * line[(at + 1) & 127] + 16) >> 5
-			} else {
-				line[(at) & 127]
-			};
-			out[(if upright { (major << log) + minor } else { (minor << log) + major })
-				& 1023] = value;
+		let from = (whole + 33).max(0).into_usize_trunc();
+		let row = major << log;
+		if part == 0 && upright {
+			for minor in 0..side {
+				out[(row + minor) & 1023] = line[(from + minor) & 127];
+			}
+		} else if part == 0 {
+			for minor in 0..side {
+				out[((minor << log) + major) & 1023] = line[(from + minor) & 127];
+			}
+		} else if upright {
+			for minor in 0..side {
+				out[(row + minor) & 1023] = ((32 - part) * line[(from + minor) & 127]
+					+ part * line[(from + minor + 1) & 127]
+					+ 16)
+					>> 5;
+			}
+		} else {
+			for minor in 0..side {
+				out[((minor << log) + major) & 1023] = ((32 - part) * line[(from + minor) & 127]
+					+ part * line[(from + minor + 1) & 127]
+					+ 16)
+					>> 5;
+			}
 		}
 	}
 	if softened && (mode == 26 || mode == 10) {
@@ -296,14 +322,17 @@ fn place<D: Depth>(
 	for row in 0..side {
 		if row < plane.height - y {
 			let at = plane.at(x, y + row);
-			for column in 0..side {
-				let from = ((row << log) + column) & 1023;
-				let value = if coded {
-					prediction[from] + residual[from]
-				} else {
-					prediction[from]
-				};
-				plane.samples[at + column] = D::sample(value.max(0).min(most));
+			let from = row << log;
+			if coded {
+				for column in 0..side {
+					let value = prediction[(from + column) & 1023]
+						+ residual[(from + column) & 1023];
+					plane.samples[at + column] = D::sample(value.max(0).min(most));
+				}
+			} else {
+				for column in 0..side {
+					plane.samples[at + column] = D::sample(prediction[(from + column) & 1023]);
+				}
 			}
 		}
 	}

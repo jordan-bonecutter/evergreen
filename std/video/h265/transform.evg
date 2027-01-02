@@ -55,42 +55,77 @@ impl Transform {
 	) {
 		let log = size.max(2).min(5);
 		let side: usize = 1 << log;
-		let step: usize = if sines { 1 } else { 32 >> log };
-		let stride: usize = if sines { 4 } else { 32 };
 		let columns = across.min(side);
 		let rows = down.min(side);
 		let shift = (20 - depth).max(1).min(12);
 		let half = 1 << (shift - 1);
+		if columns <= 1 && rows <= 1 && !sines {
+			let first = clipped((64 * block[0] + 64) >> 7);
+			let flat = (64 * first + half) >> shift;
+			for at in 0..side * side {
+				block[at & 1023] = flat;
+			}
+			return;
+		}
+		let from: array(i32, 32) = [0; 32];
 		let line: array(i32, 32) = [0; 32];
 		for x in 0..columns {
-			for i in 0..side {
-				let sum: i32 = 0;
-				for j in 0..rows {
-					sum += self.weight(sines, (j * step * stride + i) & 1023)
-						* block[((j << log) + x) & 1023];
-				}
-				line[i & 31] = clipped((sum + 64) >> 7);
+			for j in 0..rows {
+				from[j & 31] = block[((j << log) + x) & 1023];
 			}
+			self.line(&from, rows, log, sines, &mut line);
 			for i in 0..side {
-				block[((i << log) + x) & 1023] = line[i & 31];
+				block[((i << log) + x) & 1023] = clipped((line[i & 31] + 64) >> 7);
 			}
 		}
 		for y in 0..side {
-			for i in 0..side {
-				let sum: i32 = 0;
-				for j in 0..columns {
-					sum += self.weight(sines, (j * step * stride + i) & 1023)
-						* block[((y << log) + j) & 1023];
-				}
-				line[i & 31] = (sum + half) >> shift;
+			for j in 0..columns {
+				from[j & 31] = block[((y << log) + j) & 1023];
 			}
+			self.line(&from, columns, log, sines, &mut line);
 			for i in 0..side {
-				block[((y << log) + i) & 1023] = line[i & 31];
+				block[((y << log) + i) & 1023] = (line[i & 31] + half) >> shift;
 			}
 		}
 	}
 
-	method& weight(sines: bool, at: usize) -> i32 {
-		if sines { self.sine[at & 15] } else { self.cosine[at & 1023] }
+	/// One inverse transform of the first `count` coefficients in `from` to the `1 << log`
+	/// sums in `line`, before they are rounded. A cosine of an even row is the same at both
+	/// ends of a line and one of an odd row is its opposite, so each pair of sums shares its
+	/// products.
+	method& line(
+		from: &array(i32, 32),
+		count: usize,
+		log: usize,
+		sines: bool,
+		line: &mut array(i32, 32),
+	) {
+		let side: usize = 1 << log.max(2).min(5);
+		if sines {
+			for i in 0..4 {
+				let sum: i32 = 0;
+				for j in 0..count.min(4) {
+					sum += self.sine[(j * 4 + i) & 15] * from[j];
+				}
+				line[i] = sum;
+			}
+			return;
+		}
+		let step: usize = 1024 >> log.max(2).min(5);
+		for i in 0..side / 2 {
+			let even: i32 = 0;
+			let odd: i32 = 0;
+			let j: usize = 0;
+			while j + 1 < count {
+				even += self.cosine[(j * step + i) & 1023] * from[j & 31];
+				odd += self.cosine[((j + 1) * step + i) & 1023] * from[(j + 1) & 31];
+				j += 2;
+			}
+			if j < count {
+				even += self.cosine[(j * step + i) & 1023] * from[j & 31];
+			}
+			line[i & 31] = even + odd;
+			line[(side - 1 - i) & 31] = even - odd;
+		}
 	}
 }
