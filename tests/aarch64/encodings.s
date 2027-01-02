@@ -478,6 +478,9 @@ mov v27.16b, v30.16b
 mov v30.16b, v1.16b
 fmla v30.4s, v2.4s, v0.4s
 mov v0.16b, v30.16b
+ext v30.16b, v4.16b, v4.16b, #8
+fadd v30.4s, v30.4s, v4.4s
+faddp s3, v30.2s
 sub x16, x2, x3
 cmp x16, #8
 b.lo #28
