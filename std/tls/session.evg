@@ -1,0 +1,243 @@
+use std::{
+	io::{io_error::IoError, read::Read, write::Write},
+	result::Result,
+	tls::{
+		aead::AES_128_GCM_SHA256,
+		protection::Protection,
+		record::{ALERT, APPLICATION_DATA, HANDSHAKE, PLAIN_MOST},
+		records::Records,
+		tls_error::{TlsError, refuse},
+	},
+};
+
+const PROTOCOL_ERROR = 1 << 16;
+const IDLE_MOST = 32;
+
+/// One end of a TLS 1.3 connection once its handshake is done, over the stream `S`: the plain
+/// bytes go through it as `Read` and `Write`. `tickets` is whether the other end may send
+/// NewSessionTicket, which a server may and a client may not.
+type Session<S: Read + Write> = struct {
+	records: Records<S>;
+	tickets: bool;
+	plain: String;
+	taken: usize;
+	closed: bool;
+	closing: bool;
+	update_owed: bool;
+	idle: usize;
+	failure: Option<TlsError>;
+};
+
+fn io_error(error: TlsError) -> IoError {
+	if error is Io { error as Io } else { IoError { code: PROTOCOL_ERROR } }
+}
+
+impl<S> Session<S> {
+	fn over(records: Records<S>, tickets: bool) -> Self {
+		Self {
+			records: records,
+			tickets: tickets,
+			plain: String::new(),
+			taken: 0,
+			closed: false,
+			closing: false,
+			update_owed: false,
+			idle: 0,
+			failure: Option<TlsError>::None(),
+		}
+	}
+
+	/// Ends the session with `error`, telling the other end with the alert it calls for.
+	mut method& abandon(error: TlsError) -> Result<(), TlsError> {
+		self.failure = Option<TlsError>::Some(error);
+		self.records.fail<()>(error)
+	}
+
+	mut method& flush() -> Result<(), IoError> {
+		let flushed = self.records.flush();
+		if flushed is Err {
+			return Result::Err(io_error((flushed as Err)));
+		}
+		Result::Ok(())
+	}
+
+	/// Reads records until one holds data, which is then `plain`: `false` at close_notify.
+	mut method& fill() -> Result<bool, TlsError> {
+		while true {
+			let next = self.records.record();
+			if next is Err {
+				let error = (next as Err);
+				if error is ClosedEarly {
+					return refuse<bool>(TlsError::Truncated());
+				}
+				return Result::Err(error);
+			}
+			let record = next as Ok;
+			if record.kind == APPLICATION_DATA && record.body.len() != 0 {
+				self.plain = record.body;
+				self.taken = 0;
+				self.idle = 0;
+				return Result::Ok(true);
+			}
+			if record.kind == ALERT {
+				let body = record.body.as_str();
+				if body.len == 2 && body.data[1] == 0 {
+					self.closed = true;
+					return Result::Ok(false);
+				}
+				return Result::Err(TlsError::Alerted(if body.len == 2 { body.data[1] } else { 0 }));
+			}
+			if record.kind != APPLICATION_DATA
+				&& (record.kind != HANDSHAKE || record.body.len() == 0)
+			{
+				return refuse<bool>(TlsError::Unexpected());
+			}
+			self.idle += 1;
+			if self.idle > IDLE_MOST {
+				return refuse<bool>(TlsError::Idle());
+			}
+			if record.kind == HANDSHAKE {
+				self.records.messages.push_str(record.body.as_str());
+				self.after_handshake()?;
+				self.send_owed();
+			}
+		}
+	}
+
+	/// Takes the handshake messages that come after the handshake: a KeyUpdate, and a
+	/// NewSessionTicket where one may come, which is passed over.
+	mut method& after_handshake() -> Result<(), TlsError> {
+		let taken = self.records.take_message();
+		while taken is Some {
+			let whole = (taken as Some)?;
+			if whole.kind == 24 {
+				let body = whole.body();
+				if body.len != 1 || body.data[0] > 1 || !self.records.between_messages() {
+					return refuse<()>(TlsError::Malformed());
+				}
+				if self.records.incoming is Some {
+					self.records.incoming = Option<Protection>::Some(
+						self.records.incoming.get().updated()
+					);
+				}
+				self.update_owed = self.update_owed || body.data[0] == 1;
+			} else if whole.kind != 4 || !self.tickets {
+				return refuse<()>(TlsError::Unexpected());
+			}
+			taken = self.records.take_message();
+		}
+		Result::Ok(())
+	}
+
+	/// Sends what waits, then the KeyUpdate that answers one asked for.
+	mut method& send_owed() {
+		let ignored = self.records.flush();
+		if !self.update_owed || self.closing || self.records.outbox.len() != 0 {
+			return;
+		}
+		let update: array(u8, 5) = [24, 0, 0, 1, 0];
+		self.records.queue(HANDSHAKE, str { data: &update[0..5], len: 5 });
+		if self.records.outgoing is Some {
+			self.records.outgoing = Option<Protection>::Some(self.records.outgoing.get().updated());
+		}
+		self.update_owed = false;
+		ignored = self.records.flush();
+	}
+
+	/// Sees that `plain` holds bytes not yet taken, reading a record when it holds none:
+	/// `false` once the other end has closed.
+	mut method& supplied() -> Result<bool, IoError> {
+		if self.failure is Some {
+			return Result::Err(IoError { code: PROTOCOL_ERROR });
+		}
+		self.send_owed();
+		if self.taken < self.plain.len() {
+			return Result::Ok(true);
+		}
+		if self.closed {
+			return Result::Ok(false);
+		}
+		match self.fill() {
+			Ok(more) => Result::Ok(more),
+			Err(error) => {
+				if !(error is Io) {
+					self.failure = Option<TlsError>::Some(error);
+					let sent = self.records.fail<()>(error);
+				}
+				Result::Err(io_error(error))
+			}
+		}
+	}
+
+	/// Appends up to `room` of the plain bytes that came to `text`: how many, 0 once the other
+	/// end has closed.
+	mut method& take_onto(text: &mut String, room: usize) -> Result<usize, IoError> {
+		if !self.supplied()? {
+			return Result::Ok(0);
+		}
+		let rest = self.plain.as_str().try_after(self.taken).or("");
+		let piece = rest.slice(0, rest.len.min(room));
+		text.push_str(piece);
+		self.taken += piece.len;
+		Result::Ok(piece.len)
+	}
+
+	/// The name of the cipher suite in use.
+	method& suite() -> str {
+		if self.records.incoming is Some
+			&& self.records.incoming.get().suite == AES_128_GCM_SHA256
+		{
+			return "TLS_AES_128_GCM_SHA256";
+		}
+		"TLS_CHACHA20_POLY1305_SHA256"
+	}
+
+	/// Sends close_notify, telling the other end nothing more will be written; called again
+	/// while the stream would block.
+	mut method& notify_close() -> Result<(), TlsError> {
+		if self.failure is Some {
+			return refuse<()>(TlsError::FailedBefore());
+		}
+		if !self.closing {
+			let body: array(u8, 2) = [1, 0];
+			self.records.queue(ALERT, str { data: &body[0..2], len: 2 });
+			self.closing = true;
+		}
+		self.records.flush()
+	}
+}
+
+impl<S> Read for Session<S> {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		if !self.supplied()? {
+			return Result::Ok(0);
+		}
+		let rest = self.plain.as_str().try_after(self.taken).or("");
+		let count = rest.len.min(room);
+		for at in 0..count {
+			into[at] = rest.data[at];
+		}
+		self.taken += count;
+		Result::Ok(count)
+	}
+}
+
+impl<S> Write for Session<S> {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		if self.failure is Some || self.closing {
+			return Result::Err(IoError { code: PROTOCOL_ERROR });
+		}
+		let flushed = self.records.flush();
+		if flushed is Err {
+			return Result::Err(io_error((flushed as Err)));
+		}
+		self.send_owed();
+		let piece = bytes.slice(0, bytes.len.min(PLAIN_MOST));
+		self.records.queue(APPLICATION_DATA, piece);
+		let ignored = self.records.flush();
+		Result::Ok(piece.len)
+	}
+}

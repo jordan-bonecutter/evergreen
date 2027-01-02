@@ -1,0 +1,165 @@
+use std::{
+	crypto::{hash::Hash, rsa::{RsaPublicKey, mask}},
+	math::big::{
+		limbs::{LIMBS, LIMB_MASK, limbs_of, multiply_into, read_big_endian, to_big_endian},
+		modulus::Modulus,
+	},
+	x509::{algorithm::is, der::{Der, INTEGER, OCTET_STRING, SEQUENCE}},
+};
+
+/// Half of `LIMBS`: the most limbs a prime factor of a modulus has.
+const HALF = LIMBS / 2;
+
+/// An RSA private key of 2048 to 4096 bits whose two primes are of one length, for signing.
+/// It holds the primes and the exponents to raise to modulo each, as PKCS #1 writes a key, so
+/// a signature is two powers of half the size. Nothing it computes from them takes a branch or
+/// reads a place that depends on them.
+type RsaPrivateKey = struct {
+	public: RsaPublicKey;
+	first: Modulus;
+	second: Modulus;
+	first_exponent: array(u64, LIMBS);
+	second_exponent: array(u64, LIMBS);
+	coefficient: array(u64, LIMBS);
+} where {
+	fact halves = self.first.count == self.second.count && self.first.count <= HALF;
+};
+
+/// The content of a DER INTEGER that is not negative, without its leading zero.
+fn natural(der: &mut Der) -> Option<str> {
+	let content = der.expect(INTEGER)?;
+	if content.len == 0 || content.data[0] >= 0x80 {
+		return Option::None();
+	}
+	if content.len > 1 && content.data[0] == 0 {
+		return Option::Some(content.after(1));
+	}
+	Option::Some(content)
+}
+
+impl RsaPrivateKey {
+	/// The key in a PKCS #8 `PrivateKeyInfo` (RFC 5208), DER: what a PEM `PRIVATE KEY` holds.
+	/// `None` for a key that is not RSA, is malformed, or is not of a size this signs with.
+	fn from_pkcs8(der: str) -> Option<Self> {
+		let outer = Der::new(der);
+		let info = Der::new(outer.expect(SEQUENCE)?);
+		natural(&mut info)?;
+		let algorithm = info.expect(SEQUENCE)?;
+		if !is(algorithm, "06092a864886f70d0101010500") {
+			return Option::None();
+		}
+		Self::from_pkcs1(info.expect(OCTET_STRING)?)
+	}
+
+	/// The key in a PKCS #1 `RSAPrivateKey` (RFC 8017 A.1.2), DER: what a PEM
+	/// `RSA PRIVATE KEY` holds.
+	fn from_pkcs1(der: str) -> Option<Self> {
+		let outer = Der::new(der);
+		let key = Der::new(outer.expect(SEQUENCE)?);
+		natural(&mut key)?;
+		let modulus = natural(&mut key)?;
+		let exponent = natural(&mut key)?;
+		natural(&mut key)?;
+		let first = natural(&mut key)?;
+		let second = natural(&mut key)?;
+		let first_exponent = natural(&mut key)?;
+		let second_exponent = natural(&mut key)?;
+		let coefficient = natural(&mut key)?;
+		let public = RsaPublicKey::new(modulus, exponent)?;
+		let p = Modulus::new(first)?;
+		let q = Modulus::new(second)?;
+		if p.count != q.count || p.count > HALF || first.len != second.len {
+			return Option::None();
+		}
+		Option::Some(Self {
+			public: public,
+			first: p,
+			second: q,
+			first_exponent: limbs_of(first_exponent),
+			second_exponent: limbs_of(second_exponent),
+			coefficient: limbs_of(coefficient),
+		})
+	}
+
+	/// `value`, a number below the modulus, raised to the private exponent, as big-endian
+	/// bytes as long as the modulus: by the Chinese remainder theorem, a power modulo each
+	/// prime and Garner's formula to join them.
+	method& raised(value: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let count = self.first.count;
+		let by_first = self.first.power_of(&self.first.residue(value), &self.first_exponent);
+		let by_second = self.second.power_of(&self.second.residue(value), &self.second_exponent);
+		let first = self.first.out(&by_first);
+		let second = self.second.out(&by_second);
+		let lowered = self.first.lowered(second, 0);
+		let difference = self.first.sub(&first, &lowered);
+		let factor = self.first.out(
+			&self.first.mul(&self.first.into(&difference), &self.first.into(&self.coefficient))
+		);
+		let joined: array(u64, LIMBS) = [0; LIMBS];
+		multiply_into(
+			&mut joined[0..LIMBS],
+			&factor[0..count],
+			&self.second.limbs[0..count],
+			LIMBS,
+			count,
+			count,
+		);
+		let carry: u64 = 0;
+		for at in 0..LIMBS {
+			let total = joined[at] + second[at] + carry;
+			joined[at] = total & LIMB_MASK;
+			carry = total >> 32;
+		}
+		joined
+	}
+
+	/// The RSASSA-PSS signature of `message` hashed with `H` (RFC 8017 §8.1), with `salt`,
+	/// fresh random bytes as long as the digest: the scheme `rsa_pss_rsae_*` of TLS 1.3.
+	/// `None` when the power did not come out as the public key reads it, which a fault in the
+	/// machine can cause and would give the key away.
+	method& sign_pss<H: Hash>(message: str, salt: str) -> Option<String> {
+		let digest = H::digest(message);
+		if salt.len != digest.len {
+			return Option::None();
+		}
+		let encoded_bits = self.public.bits - 1;
+		let length = (encoded_bits + 7) / 8;
+		if length < 2 * digest.len + 2 {
+			return Option::None();
+		}
+		let zeros: array(u8, 8) = [0; 8];
+		let hashing = H::new();
+		hashing.update(str { data: &zeros[0..8], len: 8 });
+		hashing.update(digest.as_str());
+		hashing.update(salt);
+		let seed = hashing.finish();
+		let masked_length = length - digest.len - 1;
+		let stream = mask<H>(seed.as_str(), masked_length);
+		let flat = stream.as_str();
+		if flat.len != masked_length {
+			return Option::None();
+		}
+		let padding = masked_length - digest.len - 1;
+		let unused = 8 * length - encoded_bits;
+		let top_mask: u8 = (0xff >> unused.into_u8_trunc()).into_u8_trunc();
+		let encoded = String::new();
+		for at in 0..masked_length {
+			let plain: u8 = if at < padding {
+				0
+			} else if at == padding {
+				1
+			} else {
+				salt.data[at - padding - 1]
+			};
+			let byte = plain ^ flat.data[at];
+			encoded.push(if at == 0 { byte & top_mask } else { byte });
+		}
+		encoded.push_str(seed.as_str());
+		encoded.push(0xbc);
+		let signature = to_big_endian(&self.raised(&limbs_of(encoded.as_str())), self.public.size);
+		if !self.public.verify_pss<H>(message, signature.as_str()) {
+			return Option::None();
+		}
+		Option::Some(signature)
+	}
+}

@@ -1,10 +1,16 @@
-use std::{http::limits::Limits, time::duration::{Nanoseconds, Seconds}};
+use std::{
+	http::{limits::Limits, welcome::{Plain, Welcome}},
+	ops::clone::Clone,
+	time::duration::{Nanoseconds, Seconds},
+};
 
-/// How a server treats each connection: the most a request may take, and how long a connection
-/// may sit without progress before it is closed.
-type Serving = struct {
+/// How a server treats each connection: the most a request may take, how long a connection
+/// may sit without progress before it is closed, and what it speaks HTTP over, the socket
+/// itself unless said with `over`.
+type Serving<W: Welcome = Plain> = struct {
 	limits: Limits;
 	idle: Nanoseconds;
+	welcome: W;
 };
 
 impl Serving {
@@ -13,6 +19,21 @@ impl Serving {
 		Self {
 			limits: Limits { head: 1 << 14, body: 1 << 20 },
 			idle: Seconds { count: 60 }.into_nanos(),
+			welcome: Plain {},
 		}
+	}
+}
+
+impl<W> Serving<W> {
+	/// The same limits with HTTP spoken over what `welcome` makes of each connection, as
+	/// `std::http::threaded::tls::Tls` makes TLS of it.
+	method over<V: Welcome>(welcome: V) -> Serving<V> {
+		Serving<V> { limits: self.limits, idle: self.idle, welcome: welcome }
+	}
+}
+
+impl<W: Clone> Clone for Serving<W> {
+	method& clone() -> Self {
+		Self { limits: self.limits, idle: self.idle, welcome: self.welcome.clone() }
 	}
 }

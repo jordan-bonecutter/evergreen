@@ -1,0 +1,276 @@
+use std::{
+	crypto::{digest::Digest, sha256::Sha256, x25519::{x25519, x25519_public_key}},
+	io::{read::Read, write::Write},
+	random::fill_random,
+	result::Result,
+	tls::{
+		asked::{Asked, RSA_PSS_SHA256},
+		client::{CONTEXT, header, same},
+		client_hello::{X25519, extension, put16, vector16},
+		identity::Identity,
+		key_schedule::{KeySchedule, finished},
+		message::Message,
+		protection::Protection,
+		record::{CHANGE_CIPHER_SPEC, HANDSHAKE},
+		records::Records,
+		server_answer::RETRY_RANDOM,
+		tls_error::{TlsError, refuse},
+		transcript::Transcript,
+	},
+};
+
+/// A server's side of a TLS 1.3 handshake, message by message: it answers a ClientHello with
+/// everything up to its own Finished at once, and is done when the client's Finished holds.
+type Accepting = struct {
+	stage: usize;
+	transcript: Transcript;
+	suite: u16;
+	compatible: bool;
+	master: KeySchedule;
+	client_traffic: Digest;
+	at_finished: Digest;
+};
+
+fn vector24(to: &mut String, body: str) {
+	to.push((body.len >> 16).into_u8_trunc());
+	put16(to, body.len & 0xffff);
+	to.push_str(body);
+}
+
+/// A ServerHello, or with `share` absent the HelloRetryRequest that asks for an X25519 share.
+fn hello(random: str, session: str, suite: u16, share: Option<str>) -> String {
+	let extensions = String::new();
+	let version = String::new();
+	put16(&mut version, 0x0304);
+	extension(&mut extensions, 43, &version);
+	let key = String::new();
+	put16(&mut key, X25519.into_usize());
+	if share is Some {
+		vector16(&mut key, share as Some);
+	}
+	extension(&mut extensions, 51, &key);
+	let body = String::new();
+	put16(&mut body, 0x0303);
+	body.push_str(random);
+	body.push(session.len.into_u8_trunc());
+	body.push_str(session);
+	put16(&mut body, suite.into_usize());
+	body.push(0);
+	vector16(&mut body, extensions.as_str());
+	let message = header(2, body.len());
+	message.push_str(body.as_str());
+	message
+}
+
+impl Accepting {
+	const HELLO = 0;
+	const RETRIED = 1;
+	const FINISHED = 2;
+	const DONE = 3;
+
+	fn new() -> Self {
+		Self {
+			stage: Self::HELLO,
+			transcript: Transcript::new(),
+			suite: 0,
+			compatible: false,
+			master: KeySchedule { secret: Digest::empty() },
+			client_traffic: Digest::empty(),
+			at_finished: Digest::empty(),
+		}
+	}
+
+	method& done() -> bool {
+		self.stage == Self::DONE
+	}
+
+	mut method& take<S: Read + Write>(
+		records: &mut Records<S>,
+		message: Message,
+		identity: &Identity,
+	) -> Result<(), TlsError> {
+		if self.stage == Self::FINISHED {
+			return self.concluded(records, message);
+		}
+		if self.stage == Self::DONE || message.kind != 1 {
+			return refuse<()>(TlsError::Unexpected());
+		}
+		self.answered(records, message, identity)
+	}
+
+	/// The protocol to speak with a client that offers `asked.protocols`: the first of the
+	/// identity's it offers too, none when either names none.
+	fn agreed(asked: &Asked, identity: &Identity) -> Result<Option<str>, TlsError> {
+		if asked.protocols.len() == 0 || identity.protocols.len == 0 {
+			return Result::Ok(Option<str>::None());
+		}
+		for at in 0..identity.protocols.len {
+			if asked.offers(identity.protocols[at].as_str()) {
+				return Result::Ok(Option::Some(identity.protocols[at].as_str()));
+			}
+		}
+		refuse<Option<str>>(TlsError::NoProtocol())
+	}
+
+	/// The change_cipher_spec a client that sent a session id expects once, for the boxes in
+	/// between that take the handshake for TLS 1.2 (RFC 8446 Appendix D.4).
+	mut method& change<S: Read + Write>(records: &mut Records<S>) {
+		if self.compatible {
+			let one: array(u8, 1) = [1];
+			records.queue(CHANGE_CIPHER_SPEC, str { data: &one[0..1], len: 1 });
+			self.compatible = false;
+		}
+	}
+
+	mut method& answered<S: Read + Write>(
+		records: &mut Records<S>,
+		greeting: Message,
+		identity: &Identity,
+	) -> Result<(), TlsError> {
+		let asked = Asked::read(greeting.body())?;
+		if asked.suite is None || !asked.signs {
+			return refuse<()>(TlsError::NoSharedSuite());
+		}
+		let suite = asked.suite as Some;
+		let protocol = Self::agreed(&asked, identity)?;
+		if !records.between_messages() {
+			return refuse<()>(TlsError::Unexpected());
+		}
+		self.transcript.add(greeting.bytes.as_str());
+		if asked.share is None {
+			if self.stage == Self::RETRIED {
+				return refuse<()>(TlsError::BadParameter());
+			}
+			if !asked.group {
+				return refuse<()>(TlsError::NoSharedSuite());
+			}
+			let retry = RETRY_RANDOM;
+			let again = hello(
+				str { data: &retry[0..32], len: 32 },
+				asked.session.as_str(),
+				suite,
+				Option<str>::None(),
+			);
+			self.transcript.restart_for_retry();
+			self.transcript.add(again.as_str());
+			records.queue(HANDSHAKE, again.as_str());
+			self.compatible = asked.session.len() != 0;
+			self.change(records);
+			self.suite = suite;
+			self.stage = Self::RETRIED;
+			return Result::Ok(());
+		}
+		if self.stage == Self::RETRIED && suite != self.suite {
+			return refuse<()>(TlsError::BadParameter());
+		}
+		self.compatible = self.stage == Self::HELLO && asked.session.len() != 0;
+		self.suite = suite;
+		let random: array(u8, 32) = [0; 32];
+		let secret: array(u8, 32) = [0; 32];
+		let salt: array(u8, 32) = [0; 32];
+		if !fill_random(&mut random[0..32], 32)
+			|| !fill_random(&mut secret[0..32], 32)
+			|| !fill_random(&mut salt[0..32], 32)
+		{
+			return refuse<()>(TlsError::NoRandomness());
+		}
+		let public = x25519_public_key(str { data: &secret[0..32], len: 32 });
+		let theirs = asked.share as Some;
+		let shared = x25519(
+			str { data: &secret[0..32], len: 32 },
+			str { data: &theirs[0..32], len: 32 },
+		);
+		let any: u8 = 0;
+		for at in 0..32 {
+			any = any | shared[at];
+		}
+		if any == 0 {
+			return refuse<()>(TlsError::BadParameter());
+		}
+		let greeted = hello(
+			str { data: &random[0..32], len: 32 },
+			asked.session.as_str(),
+			suite,
+			Option::Some(str { data: &public[0..32], len: 32 }),
+		);
+		self.transcript.add(greeted.as_str());
+		records.queue(HANDSHAKE, greeted.as_str());
+		self.change(records);
+		let schedule = KeySchedule::handshake(str { data: &shared[0..32], len: 32 });
+		let at_hello = self.transcript.current();
+		self.client_traffic = schedule.derive("c hs traffic", &at_hello);
+		let server_traffic = schedule.derive("s hs traffic", &at_hello);
+		records.incoming = Option<Protection>::Some(Protection::new(suite, self.client_traffic));
+		records.outgoing = Option<Protection>::Some(Protection::new(suite, server_traffic));
+		let flight = String::new();
+		let extensions = String::new();
+		if protocol is Some {
+			let named = String::new();
+			named.push((protocol as Some).len.into_u8_trunc());
+			named.push_str(protocol as Some);
+			let list = String::new();
+			vector16(&mut list, named.as_str());
+			extension(&mut extensions, 16, &list);
+		}
+		let encrypted = header(8, extensions.len() + 2);
+		vector16(&mut encrypted, extensions.as_str());
+		self.transcript.add(encrypted.as_str());
+		flight.push_str(encrypted.as_str());
+		let entries = String::new();
+		for at in 0..identity.chain.len {
+			vector24(&mut entries, identity.chain[at].as_str());
+			put16(&mut entries, 0);
+		}
+		let certificate = header(11, entries.len() + 4);
+		certificate.push(0);
+		vector24(&mut certificate, entries.as_str());
+		self.transcript.add(certificate.as_str());
+		flight.push_str(certificate.as_str());
+		let content = String::new();
+		content.push_str(CONTEXT);
+		content.push(0);
+		content.push_str(self.transcript.current().as_str());
+		let signature = identity.key
+			.sign_pss<Sha256>(content.as_str(), str { data: &salt[0..32], len: 32 })
+			.ok_or(TlsError::NoSignature())?;
+		let verify = header(15, signature.len() + 4);
+		put16(&mut verify, RSA_PSS_SHA256);
+		vector16(&mut verify, signature.as_str());
+		self.transcript.add(verify.as_str());
+		flight.push_str(verify.as_str());
+		let verify_data = finished(&server_traffic, &self.transcript.current());
+		let ours = header(20, verify_data.len);
+		ours.push_str(verify_data.as_str());
+		self.transcript.add(ours.as_str());
+		flight.push_str(ours.as_str());
+		records.queue(HANDSHAKE, flight.as_str());
+		self.at_finished = self.transcript.current();
+		self.master = schedule.master();
+		records.outgoing = Option<Protection>::Some(
+			Protection::new(suite, self.master.derive("s ap traffic", &self.at_finished))
+		);
+		self.stage = Self::FINISHED;
+		Result::Ok(())
+	}
+
+	mut method& concluded<S: Read + Write>(
+		records: &mut Records<S>,
+		finish: Message,
+	) -> Result<(), TlsError> {
+		if finish.kind != 20 {
+			return refuse<()>(TlsError::Unexpected());
+		}
+		let wanted = finished(&self.client_traffic, &self.at_finished);
+		if !same(finish.body(), wanted.as_str()) {
+			return refuse<()>(TlsError::BadFinished());
+		}
+		if !records.between_messages() {
+			return refuse<()>(TlsError::Unexpected());
+		}
+		records.incoming = Option<Protection>::Some(
+			Protection::new(self.suite, self.master.derive("c ap traffic", &self.at_finished))
+		);
+		self.stage = Self::DONE;
+		Result::Ok(())
+	}
+}

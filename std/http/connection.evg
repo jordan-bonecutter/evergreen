@@ -1,14 +1,13 @@
 use std::{
-	async::{context::Context, future::Future, source::Source},
-	epoll::stream::Stream,
-	http::{response::Response, turn::Turn},
+	async::{context::Context, future::Future},
+	http::{response::Response, transport::transport::Transport, turn::Turn},
 	time::{duration::Nanoseconds, instant::Instant},
 };
 
 const BUFFER = 1 << 14;
 const UNREAD = 1 << 20;
 
-/// One connection of a server, as a task of its worker. Each poll takes it as far as it can go
+/// One connection of a server over the transport `T`, as a task of its worker. Each poll takes it as far as it can go
 /// alone and says what it needs next: with bytes `Received`, the worker reads a request from
 /// those `waiting` and hands back the service's answer (`answer`), or says how many bytes the
 /// request still `needs`; that answer's response is `Answered`, and the worker hands it back
@@ -18,8 +17,8 @@ const UNREAD = 1 << 20;
 /// Both are given back when the connection has nothing to do, so an idle connection costs its
 /// socket and this struct. It closes after `idle` without progress, not counting the time an
 /// answer takes, and a connection it refused it closes once the peer has.
-type Connection<A: Future> = struct {
-	stream: Stream;
+type Connection<A: Future, T: Transport> = struct {
+	stream: T;
 	idle: Nanoseconds;
 	unread: String;
 	read: usize;
@@ -36,8 +35,8 @@ type Connection<A: Future> = struct {
 	deadline: Option<Instant>;
 } where A::Out == Response;
 
-impl<A> Connection<A> {
-	fn new(stream: Stream, idle: Nanoseconds) -> Self {
+impl<A, T> Connection<A, T> {
+	fn new(stream: T, idle: Nanoseconds) -> Self {
 		Self {
 			stream: stream,
 			idle: idle,
@@ -121,11 +120,11 @@ impl<A> Connection<A> {
 	mut method& part(context: &mut Context) -> Option<Turn> {
 		if !self.parting {
 			self.parting = true;
-			self.stream.stop_writing();
+			self.stream.end_writing();
 		}
 		while true {
 			self.unread.clear();
-			let received = self.stream.receive_onto(context, &mut self.unread, BUFFER);
+			let received = self.stream.read_onto(context, &mut self.unread, BUFFER);
 			if received is None {
 				return self.rest(context);
 			}
@@ -140,15 +139,20 @@ impl<A> Connection<A> {
 	mut method& flush(context: &mut Context) -> Option<bool> {
 		while self.sent < self.unsent.len() {
 			let rest = self.unsent.as_str().after(self.sent);
-			let sent = self.stream.send(context, rest)?;
+			let sent = self.stream.write_some(context, rest)?;
 			if sent is Err {
 				return Option::Some(false);
 			}
 			self.sent += sent as Ok;
 			self.deadline = Option<Instant>::None();
 		}
-		self.unsent = String::new();
-		self.sent = 0;
+		if self.unsent.len() != 0 {
+			self.unsent = String::new();
+			self.sent = 0;
+		}
+		if self.stream.finish(context)? is Err {
+			return Option::Some(false);
+		}
 		Option::Some(true)
 	}
 
@@ -161,13 +165,10 @@ impl<A> Connection<A> {
 			self.read = 0;
 		}
 		if self.drained {
-			context.wake_on(
-				Source(self.stream.watched.socket.descriptor),
-				&mut self.stream.watched.watcher,
-			);
+			self.stream.await_bytes(context);
 			return Option::None();
 		}
-		let waited = self.stream.receive_onto(context, &mut self.unread, BUFFER);
+		let waited = self.stream.read_onto(context, &mut self.unread, BUFFER);
 		if waited is None {
 			self.drained = true;
 			if self.unread.len() == 0 {
@@ -179,13 +180,13 @@ impl<A> Connection<A> {
 		if received is Err || (received as Ok) == 0 {
 			return Option::Some(false);
 		}
-		self.drained = (received as Ok) < BUFFER;
+		self.drained = self.stream.emptied(received as Ok, BUFFER);
 		self.deadline = Option<Instant>::None();
 		Option::Some(true)
 	}
 }
 
-impl<A> Future for Connection<A> {
+impl<A, T> Future for Connection<A, T> {
 	type Out = Turn;
 
 	mut method& poll(context: &mut Context) -> Option<Turn> {

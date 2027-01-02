@@ -1,0 +1,47 @@
+use std::{
+	crypto::rsa_key::RsaPrivateKey,
+	result::Result,
+	tls::identity_error::IdentityError,
+	x509::pem::blocks,
+};
+
+/// What a TLS server proves itself with: its certificate chain, the server's own certificate
+/// first, each as DER; the private key of that certificate; and the protocols it speaks in
+/// the order it prefers them, of which a client that asks with ALPN is given the first it
+/// offers too.
+type Identity = struct {
+	chain: Vec<String>;
+	key: RsaPrivateKey;
+	protocols: Vec<String>;
+};
+
+impl Identity {
+	/// The identity in PEM text: `certificates` holds the chain as `CERTIFICATE` blocks, and
+	/// `key` the RSA key as a `PRIVATE KEY` (PKCS #8) or `RSA PRIVATE KEY` (PKCS #1) block.
+	fn from_pem(certificates: str, key: str) -> Result<Self, IdentityError> {
+		let chain = blocks(certificates, "CERTIFICATE");
+		if chain.len == 0 {
+			return Result::Err(IdentityError::NoCertificate());
+		}
+		let wrapped = blocks(key, "PRIVATE KEY");
+		let bare = blocks(key, "RSA PRIVATE KEY");
+		let read = if wrapped.len != 0 {
+			RsaPrivateKey::from_pkcs8(wrapped[0].as_str())
+		} else if bare.len != 0 {
+			RsaPrivateKey::from_pkcs1(bare[0].as_str())
+		} else {
+			return Result::Err(IdentityError::NoKey());
+		};
+		Result::Ok(Self {
+			chain: chain,
+			key: read.ok_or(IdentityError::BadKey())?,
+			protocols: Vec<String>::new(),
+		})
+	}
+
+	/// This identity also speaking `protocol`, after those it already speaks.
+	method speaking(protocol: str) -> Self {
+		self.protocols.push("{protocol}".into());
+		self
+	}
+}

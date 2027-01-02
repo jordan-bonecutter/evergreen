@@ -1,0 +1,96 @@
+use std::{
+	io::{io_error::IoError, read::Read, write::Write},
+	result::Result,
+	tls::{
+		accepting::Accepting,
+		identity::Identity,
+		records::Records,
+		session::{PROTOCOL_ERROR, Session},
+		tls_error::{TlsError, refuse},
+	},
+};
+
+/// The server's end of a TLS 1.3 connection over the stream `S` (RFC 8446):
+/// TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256 with X25519, an RSA certificate
+/// signing with RSA-PSS, ALPN, and a HelloRetryRequest for a client that lists X25519 and
+/// sent no share of it. No resumption, 0-RTT or client certificates. Once `advance` has taken
+/// the handshake through, it is `Read` and `Write`, carrying the plain bytes.
+type Server<S: Read + Write> = struct {
+	session: Session<S>;
+	handshake: Option<Accepting>;
+};
+
+impl<S> Server<S> {
+	/// A server that has yet to read the client's first message from `stream`.
+	fn begin(stream: S) -> Self {
+		let records = Records<S>::new(stream);
+		records.greeting = 3;
+		Self {
+			session: Session<S>::over(records, false),
+			handshake: Option<Accepting>::Some(Accepting::new()),
+		}
+	}
+
+	/// Takes the handshake as far as the stream allows, proving the server is `identity`: an
+	/// `Io` error, as a stream that would block gives, leaves it whole to advance again, and
+	/// any other ends the connection with its alert.
+	mut method& advance(identity: &Identity) -> Result<(), TlsError> {
+		if self.session.failure is Some {
+			return refuse<()>(TlsError::FailedBefore());
+		}
+		while self.handshake is Some {
+			self.session.records.flush()?;
+			if (&self.handshake as Some).done() {
+				self.handshake = Option<Accepting>::None();
+			} else {
+				let next = self.session.records.message();
+				if next is Err {
+					let error = (next as Err);
+					if error is Io {
+						return Result::Err(error);
+					}
+					return self.session.abandon(error);
+				}
+				let taken = (&mut self.handshake as Some).take(
+					&mut self.session.records,
+					next as Ok,
+					identity,
+				);
+				if taken is Err {
+					return self.session.abandon((taken as Err));
+				}
+			}
+		}
+		Result::Ok(())
+	}
+
+	/// Whether the handshake is done, so bytes can be read and written.
+	method& ready() -> bool {
+		self.handshake is None && self.session.failure is None
+	}
+
+	mut method& stream() -> &mut S {
+		&mut self.session.records.reader.source
+	}
+}
+
+impl<S> Read for Server<S> {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		if self.handshake is Some {
+			return Result::Err(IoError { code: PROTOCOL_ERROR });
+		}
+		self.session.read(into, room)
+	}
+}
+
+impl<S> Write for Server<S> {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		if self.handshake is Some {
+			return Result::Err(IoError { code: PROTOCOL_ERROR });
+		}
+		self.session.write(bytes)
+	}
+}

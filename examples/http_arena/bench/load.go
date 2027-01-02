@@ -4,25 +4,55 @@
 //
 // PROFILE is baseline (GET, POST with Content-Length and chunked POST in turn, kept alive),
 // limited (the same, ten requests to a connection), delay (GET /delay/10),
-// json (GET /json/50?m=3), gzip (the same asking for gzip), or a path starting with "/".
+// json (GET /json/50?m=3), gzip (the same asking for gzip), round (POST /json?k= with documents
+// of several shapes), echo (POST /echo with 100 KB), or a path starting with "/".
 // RATE, when given, paces the whole run to that many requests a second and reports latency.
+// An ADDRESS that starts with "tls:" is spoken to over TLS 1.3, its certificate unchecked.
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 var served, failed, received atomic.Int64
+
+func document(seed int) string {
+	var text strings.Builder
+	text.WriteString(`{"version":4,"tags":["a","b","c","d"],"orders":[`)
+	for order := range 8 + seed%5 {
+		if order > 0 {
+			text.WriteString(",")
+		}
+		fmt.Fprintf(&text, `{"uid":%d,"name":"order \"%d\" of caf\u00e9","paid":%v,"note":null,"total":%d.25,"lines":[`,
+			482913077+order*seed, order, order%2 == 0, order*17)
+		for line := range 3 + (order+seed)%7 {
+			if line > 0 {
+				text.WriteString(",")
+			}
+			fmt.Fprintf(&text, `{"sku":"SKU-%05d","count":%d,"price":%d.5}`, line*seed, line, line*3)
+		}
+		text.WriteString("]}")
+	}
+	text.WriteString("]}")
+	return text.String()
+}
+
+func posted(path string, body string) []byte {
+	return []byte("POST " + path + " HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: application/json\r\nContent-Length: " +
+		strconv.Itoa(len(body)) + "\r\n\r\n" + body)
+}
 
 func requests(profile string) ([][]byte, int) {
 	get := "GET /baseline11?a=13&b=42 HTTP/1.1\r\nHost: localhost:8080\r\n\r\n"
@@ -40,6 +70,14 @@ func requests(profile string) ([][]byte, int) {
 		return one("/delay/10", ""), 0
 	case "json":
 		return one("/json/50?m=3", ""), 0
+	case "round":
+		var wire [][]byte
+		for seed := range 16 {
+			wire = append(wire, posted("/json?k="+strconv.Itoa(seed*7919), document(seed+1)))
+		}
+		return wire, 25
+	case "echo":
+		return [][]byte{posted("/echo", strings.Repeat("0123456789", 10000))}, 0
 	case "gzip":
 		return one("/json/50?m=3", "Accept-Encoding: gzip, br\r\n"), 25
 	}
@@ -73,7 +111,7 @@ func answer(reader *bufio.Reader) error {
 }
 
 func main() {
-	address := os.Args[1]
+	address, secure := strings.CutPrefix(os.Args[1], "tls:")
 	connections, _ := strconv.Atoi(os.Args[2])
 	seconds, _ := strconv.Atoi(os.Args[3])
 	wire, each := requests(os.Args[4])
@@ -98,7 +136,13 @@ func main() {
 			next := time.Now()
 			sent := index
 			for time.Now().Before(deadline) {
-				link, err := net.Dial("tcp", address)
+				var link net.Conn
+				var err error
+				if secure {
+					link, err = tls.Dial("tcp", address, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})
+				} else {
+					link, err = net.Dial("tcp", address)
+				}
 				if err != nil {
 					failed.Add(1)
 					return

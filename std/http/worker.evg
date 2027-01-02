@@ -7,6 +7,7 @@ use std::{
 		connection::Connection,
 		date::Dated,
 		exchange::refusal,
+		limits::Limits,
 		request_reader::{Framed, dechunk, read_request},
 		response::Response,
 		server_task::ServerTask,
@@ -14,6 +15,7 @@ use std::{
 		serving::Serving,
 		transfer_error::TransferError,
 		turn::Turn,
+		welcome::Welcome,
 	},
 	io::io_error::IoError,
 	result::Result,
@@ -21,19 +23,19 @@ use std::{
 
 /// One thread of a server: a listener, the connections it accepted and the service answering
 /// them, all on a reactor of its own, so nothing is shared with the other workers.
-type Worker<S: Service> = struct {
-	executor: Executor<ServerTask<S::Answer>, Epoll>;
+type Worker<S: Service, W: Welcome> = struct {
+	executor: Executor<ServerTask<S::Answer, W::Carried>, Epoll>;
 	service: S;
-	serving: Serving;
+	serving: Serving<W>;
 	dated: Dated;
 	chunks: String;
 } where S::Answer::Out == Response;
 
-impl<S> Worker<S> {
-	fn new(listener: Listener, service: S, serving: Serving) -> Result<Self, IoError> {
-		let executor = Executor<ServerTask<S::Answer>, Epoll>::new(Epoll::new()?);
+impl<S, W> Worker<S, W> {
+	fn new(listener: Listener, service: S, serving: Serving<W>) -> Result<Self, IoError> {
+		let executor = Executor<ServerTask<S::Answer, W::Carried>, Epoll>::new(Epoll::new()?);
 		let dated = Dated::at(executor.context.now);
-		executor.spawn(ServerTask<S::Answer>::Accepting(Accepting::on(listener)));
+		executor.spawn(ServerTask<S::Answer, W::Carried>::Accepting(Accepting::on(listener)));
 		Result::Ok(Self {
 			executor: executor,
 			service: service,
@@ -47,8 +49,11 @@ impl<S> Worker<S> {
 	mut method& take(task: Task, turn: Turn) {
 		match turn {
 			Accepted(stream) => {
-				let connection = Connection<S::Answer>::new(stream, self.serving.idle);
-				self.executor.spawn(ServerTask<S::Answer>::Serving(connection));
+				let connection = Connection<S::Answer, W::Carried>::new(
+					self.serving.welcome.welcome(stream),
+					self.serving.idle,
+				);
+				self.executor.spawn(ServerTask<S::Answer, W::Carried>::Serving(connection));
 			}
 			Refused(error) => {}
 			Received => self.serve(task, Option<Response>::None()),
@@ -69,17 +74,18 @@ impl<S> Worker<S> {
 			return;
 		}
 		let date = self.dated.stamp(self.executor.context.now);
+		let limits = self.serving.limits;
 		match &mut (spawned as Some).future {
 			Accepting(accepting) => {}
 			Serving(connection) => {
 				if answered is Some {
 					connection.send(&answered as Some, date);
 				} else {
-					answer_next<S>(
+					answer_next<S, W>(
 						connection,
 						&mut self.service,
 						&mut self.chunks,
-						&self.serving,
+						limits,
 						date,
 					);
 				}
@@ -100,16 +106,16 @@ impl<S> Worker<S> {
 
 /// Reads the request at the front of what `connection` received and has `service` answer it;
 /// one that is not all there waits for the rest, and bytes that are no request are refused.
-fn answer_next<S: Service>(
-	connection: &mut Connection<S::Answer>,
+fn answer_next<S: Service, W: Welcome>(
+	connection: &mut Connection<S::Answer, W::Carried>,
 	service: &mut S,
 	chunks: &mut String,
-	serving: &Serving,
+	limits: Limits,
 	date: str,
 )
 	where S::Answer::Out == Response
 {
-	match read_request(connection.waiting(), serving.limits) {
+	match read_request(connection.waiting(), limits) {
 		Partial(needed) => connection.needs(needed),
 		Refused(error) => connection.refuse(&refusal(TransferError::Http(error)), date),
 		Whole(read) => {

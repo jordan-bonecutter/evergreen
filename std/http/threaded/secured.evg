@@ -1,0 +1,67 @@
+use std::{
+	async::{context::Context, source::Source},
+	epoll::stream::Stream,
+	http::transport::transport::Transport,
+	io::{io_error::IoError, write::Write},
+	result::Result,
+	sync::arc::Arc,
+	tls::{identity::Identity, server::Server, session::PROTOCOL_ERROR},
+};
+
+/// A server's connection over TLS: the handshake is taken as far as it goes whenever bytes are
+/// asked for, and no request is read before it is done.
+type Secured = struct {
+	server: Server<Stream>;
+	identity: Arc<Identity>;
+};
+
+impl Transport for Secured {
+	mut method& read_onto(
+		context: &mut Context,
+		text: &mut String,
+		room: usize,
+	) -> Option<Result<usize, IoError>>
+		where room > 0
+	{
+		if !self.server.ready() {
+			let advanced = self.server.advance(self.identity.get());
+			if advanced is Err {
+				let error = advanced as Err;
+				let stalled = if error is Io {
+					error as Io
+				} else {
+					IoError { code: PROTOCOL_ERROR }
+				};
+				return self.server
+					.stream().watched
+					.settle<usize>(context, Result<usize, IoError>::Err(stalled));
+			}
+		}
+		let taken = self.server.session.take_onto(text, room);
+		self.server.stream().watched.settle<usize>(context, taken)
+	}
+
+	mut method& write_some(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>> {
+		let sent = self.server.write(bytes);
+		self.server.stream().watched.settle<usize>(context, sent)
+	}
+
+	mut method& finish(context: &mut Context) -> Option<Result<(), IoError>> {
+		let flushed = self.server.session.flush();
+		self.server.stream().watched.settle<()>(context, flushed)
+	}
+
+	mut method& await_bytes(context: &mut Context) {
+		let stream = self.server.stream();
+		context.wake_on(Source(stream.watched.socket.descriptor), &mut stream.watched.watcher);
+	}
+
+	method& emptied(received: usize, room: usize) -> bool {
+		false
+	}
+
+	mut method& end_writing() {
+		let notified = self.server.session.notify_close();
+		self.server.stream().stop_writing();
+	}
+}

@@ -1,6 +1,3 @@
-const BEGIN = "-----BEGIN CERTIFICATE-----";
-const END = "-----END CERTIFICATE-----";
-
 fn sextet(byte: u8) -> Option<u32> {
 	if byte >= 'A' && byte <= 'Z' {
 		return Option::Some((byte - 'A').into_u32());
@@ -66,23 +63,32 @@ fn base64(text: str) -> Option<String> {
 	Option::Some(bytes)
 }
 
-fn certificates(text: str) -> Vec<String> {
+/// The bytes of each PEM block labelled `label` in `text` (`-----BEGIN label-----` to
+/// `-----END label-----`), in order; a block whose base64 is malformed is left out.
+fn blocks(text: str, label: str) -> Vec<String> {
+	let begin: String = "-----BEGIN {label}-----".into();
+	let end: String = "-----END {label}-----".into();
 	let found = Vec<String>::new();
 	let rest = text;
 	while true {
-		let start = rest.find_str(BEGIN);
+		let start = rest.find_str(begin.as_str());
 		if start is None {
 			return found;
 		}
-		let after = rest.try_after((start as Some) + BEGIN.len).or("");
-		let end = after.find_str(END);
-		if end is None {
+		let after = rest.try_after((start as Some) + begin.len()).or("");
+		let stop = after.find_str(end.as_str());
+		if stop is None {
 			return found;
 		}
-		let decoded = base64(after.try_slice(0, end as Some).or(""));
+		let decoded = base64(after.try_slice(0, stop as Some).or(""));
 		if decoded is Some {
 			found.push(decoded as Some);
 		}
-		rest = after.try_after((end as Some) + END.len).or("");
+		rest = after.try_after((stop as Some) + end.len()).or("");
 	}
+}
+
+/// The DER of each certificate in PEM `text`.
+fn certificates(text: str) -> Vec<String> {
+	blocks(text, "CERTIFICATE")
 }
