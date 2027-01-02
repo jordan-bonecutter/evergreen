@@ -1,0 +1,102 @@
+use machine::{asm::*, register::*};
+
+const LOAD_EXCLUSIVE: Integer = 0xC85FFC00;
+const STORE_EXCLUSIVE: Integer = 0xC800FC00;
+const LOAD_ACQUIRE: Integer = 0xC8DFFC00;
+const STORE_RELEASE: Integer = 0xC89FFC00;
+
+ideal fn store_exclusive(failed: Register, value: Register, at: Register) -> list(Byte) {
+	word(STORE_EXCLUSIVE | (failed.code << 16) | (at.code << 5) | value.code)
+}
+
+fn raw_compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
+	= register_op(
+		two(LOAD_EXCLUSIVE, X16, X0)
+			++ compare(X16, X1, 8)
+			++ jump_on(UNEQUAL, 8)
+			++ store_exclusive(X17, X2, X0)
+			++ jump_on_set(X17, -20)
+			++ mov_rr(X0, X16),
+		operands: [X0, X1, X2],
+		result: X0,
+	);
+
+/// Writes `new_value` where `x` holds `old_value`, in one instant, and gives what `x` held.
+/// Ordered as every atomic operation is, sequentially consistent: every write this thread made
+/// before the call is readable by any thread whose later atomic operation on the same word sees
+/// this call's effect, and every write made before an operation whose effect this call sees is
+/// readable here after it; and all of them, on every word, fall in one order that every thread
+/// agrees on. On aarch64 the pair `ldaxr`/`stlxr` gives this: the load acquires, the store
+/// releases, and the store lands only when no other write came between the two, the pair being
+/// tried again until it does.
+fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
+	ensures atomic(
+		result == old(*x)
+			&& (old(*x) == old_value => *x == new_value)
+			&& (old(*x) != old_value => *x == old(*x))
+	)
+	by {trustme}
+{
+	raw_compare_and_swap(x, old_value, new_value)
+}
+
+fn raw_atomic_store(x: &volatile usize, value: usize)
+	= register_op(two(STORE_RELEASE, X1, X0), operands: [X0, X1]);
+
+/// Writes `value` in one instant, ordered as `compare_and_swap` is: `stlr` releases.
+fn atomic_store(x: &volatile usize, value: usize) ensures atomic(*x == value) by {trustme} {
+	raw_atomic_store(x, value);
+}
+
+fn raw_atomic_load(x: &volatile usize) -> usize
+	= register_op(two(LOAD_ACQUIRE, X0, X0), operands: [X0], result: X0);
+
+/// Reads `x` in one instant, ordered as `compare_and_swap` is: `ldar` acquires.
+fn atomic_load(x: &volatile usize) -> usize
+	ensures atomic(result == old(*x) && *x == old(*x))
+	by {trustme}
+{
+	raw_atomic_load(x)
+}
+
+fn raw_fetch_add(x: &volatile usize, value: usize) -> usize
+	= register_op(
+		two(LOAD_EXCLUSIVE, X16, X0)
+			++ three(ADD, X17, X16, X1)
+			++ store_exclusive(X2, X17, X0)
+			++ jump_on_set(X2, -16)
+			++ mov_rr(X0, X16),
+		operands: [X0, X1],
+		result: X0,
+		clobbers: [X2],
+	);
+
+/// Adds `value` in one instant and gives what `x` held; the sum is promised only where it fits.
+/// Ordered as `compare_and_swap` is.
+fn fetch_add(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (old(*x) + value <= usize::MAX => *x == old(*x) + value))
+	by {trustme}
+{
+	raw_fetch_add(x, value)
+}
+
+fn raw_fetch_sub(x: &volatile usize, value: usize) -> usize
+	= register_op(
+		two(LOAD_EXCLUSIVE, X16, X0)
+			++ three(SUB, X17, X16, X1)
+			++ store_exclusive(X2, X17, X0)
+			++ jump_on_set(X2, -16)
+			++ mov_rr(X0, X16),
+		operands: [X0, X1],
+		result: X0,
+		clobbers: [X2],
+	);
+
+/// Takes `value` away in one instant and gives what `x` held; the difference is promised only
+/// where it is not negative. Ordered as `compare_and_swap` is.
+fn fetch_sub(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (value <= old(*x) => *x == old(*x) - value))
+	by {trustme}
+{
+	raw_fetch_sub(x, value)
+}

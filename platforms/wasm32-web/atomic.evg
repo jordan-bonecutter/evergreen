@@ -1,0 +1,59 @@
+/// Writes `new_value` where `x` holds `old_value` and gives what `x` held. A page runs on one
+/// thread and shares its memory with no other, so every step of it is one instant to all the
+/// threads there are, and the order they agree on is the order it runs in.
+fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
+	ensures atomic(
+		result == old(*x)
+			&& (old(*x) == old_value => *x == new_value)
+			&& (old(*x) != old_value => *x == old(*x))
+	)
+	by {trustme}
+{
+	let word = forge(&mut usize, address(x));
+	let held = *word;
+	if held == old_value {
+		*word = new_value;
+	}
+	held
+}
+
+/// Writes `value`, in one instant as `compare_and_swap` is.
+fn atomic_store(x: &volatile usize, value: usize) ensures atomic(*x == value) by {trustme} {
+	*forge(&mut usize, address(x)) = value;
+}
+
+/// Reads `x`, in one instant as `compare_and_swap` is.
+fn atomic_load(x: &volatile usize) -> usize
+	ensures atomic(result == old(*x) && *x == old(*x))
+	by {trustme}
+{
+	*x
+}
+
+/// Adds `value` and gives what `x` held, in one instant as `compare_and_swap` is; the sum is
+/// promised only where it fits.
+fn fetch_add(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (old(*x) + value <= usize::MAX => *x == old(*x) + value))
+	by {trustme}
+{
+	let word = forge(&mut usize, address(x));
+	let held = *word;
+	if held <= usize::MAX - value {
+		*word = held + value;
+	}
+	held
+}
+
+/// Takes `value` away and gives what `x` held, in one instant as `compare_and_swap` is; the
+/// difference is promised only where it is not negative.
+fn fetch_sub(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (value <= old(*x) => *x == old(*x) - value))
+	by {trustme}
+{
+	let word = forge(&mut usize, address(x));
+	let held = *word;
+	if value <= held {
+		*word = held - value;
+	}
+	held
+}
