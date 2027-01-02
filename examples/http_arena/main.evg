@@ -1,0 +1,97 @@
+use std::{
+	async::{one_of::OneOf, ready::{Ready, ready}, sleep::sleep},
+	env::try_argument,
+	fs::read_file,
+	http::{
+		asked::Asked, compressed::compressed, response::Response, service::Service,
+		serving::Serving, workers::serve_async,
+	},
+	json::serde::{decode, encode},
+	net::socket_addr_v4::SocketAddrV4,
+	thread::available::available_threads,
+	time::{duration::Milliseconds, instant::Instant},
+};
+use {item::Item, listing::listing};
+
+/// The HttpArena entry: the routes of the plain HTTP/1.1 profiles, over the dataset each worker
+/// holds its own copy of.
+type Arena = derive(Clone) struct {
+	items: Vec<Item>;
+};
+
+/// `a + b` of the query, plus the number a body holds.
+fn sum(request: &Asked) -> Option<u64> {
+	let a = u64::parse(request.parameter("a")?)?;
+	let b = u64::parse(request.parameter("b")?)?;
+	if request.body.len == 0 {
+		return Option::Some(a + b);
+	}
+	Option::Some(a + b + u64::parse(request.body.trim())?)
+}
+
+/// `/baseline11?a=1&b=2`: the sum as text.
+fn baseline(request: &Asked) -> Response {
+	let total = sum(request);
+	if total is None {
+		return Response::text(400, "a, b and the body are numbers\n");
+	}
+	Response::text(200, String::from("{total as Some}").as_str())
+}
+
+/// `/delay/{ms}`: the number, once that many milliseconds have passed.
+fn waited(ms: i64) -> infer {
+	sleep(Milliseconds { count: ms }.into_nanos()).map(fn(woke: Instant) -> Response {
+		Response::text(200, String::from("{ms}").as_str())
+	})
+}
+
+/// `/json/{count}?m={multiplier}`: the first `count` items priced with the multiplier, as JSON,
+/// gzipped for a client that takes it.
+fn listed(items: &Vec<Item>, request: &Asked, count: str) -> Response {
+	let count = usize::parse(count);
+	let multiplier = u64::parse(request.parameter("m").or("1"));
+	if count is None || multiplier is None {
+		return Response::text(400, "the count and m are numbers\n");
+	}
+	let response = Response::new(200);
+	response.headers.add("Content-Type", "application/json");
+	response.body = encode(&listing(items, count as Some, multiplier as Some).serialize());
+	compressed(request, response)
+}
+
+impl Service for Arena {
+	type Answer = OneOf<Ready<Response>, returnof(waited)>;
+
+	mut method& call(request: &Asked) -> Self::Answer {
+		let path = request.path();
+		if path == "/baseline11" {
+			return Self::Answer::Left(ready(baseline(request)));
+		}
+		if path.starts_with("/json/") {
+			return Self::Answer::Left(ready(listed(&self.items, request, path.after(6))));
+		}
+		if path.starts_with("/delay/") {
+			let ms = i64::parse(path.after(7));
+			if ms is Some && (ms as Some) >= 0 {
+				return Self::Answer::Right(waited(ms as Some));
+			}
+		}
+		Self::Answer::Left(ready(Response::text(404, "no such page\n")))
+	}
+}
+
+/// The items of the dataset at `path`.
+fn dataset(path: str) -> Result<Vec<Item>, String> {
+	let text = read_file(path).context("cannot read {path}")?;
+	let data = decode(text.as_str()).context("{path} is not JSON")?;
+	Vec<Item>::deserialize(&data).context("{path} is not a list of items")
+}
+
+/// `http_arena [address [workers [dataset]]]`: serves `address`, 0.0.0.0:8080 unless said, on
+/// `workers` threads, one for each processor the process may use unless said.
+fn main() -> Result<(), String> {
+	let address = SocketAddrV4::parse(try_argument(1).or("0.0.0.0:8080")).context("the address")?;
+	let workers = usize::parse(try_argument(2).or("")).or(available_threads());
+	let arena = Arena { items: dataset(try_argument(3).or("/data/dataset.json"))? };
+	serve_async(address, workers, arena, Serving::usual()).context("cannot serve {address}")
+}
