@@ -1,0 +1,155 @@
+use std::video::{h264::contexts::{FALLS, RANGES}, h265::contexts::INITIAL};
+
+/// The arithmetic decoder of clause 9.3. `value` holds the nine bits of the standard's offset
+/// above `spare` bits read ahead of it.
+type Cabac = struct {
+	data: String;
+	next: usize;
+	value: u64;
+	spare: u64;
+	range: u64;
+	past: u64;
+	states: array(u8, 256);
+	ranges: array(u8, 256);
+	falls: array(u8, 64);
+};
+
+impl Cabac {
+	fn over(data: String) -> Cabac {
+		Cabac {
+			data: data,
+			next: 0,
+			value: 0,
+			spare: 0,
+			range: 510,
+			past: 0,
+			states: [0; 256],
+			ranges: RANGES,
+			falls: FALLS,
+		}
+	}
+
+	/// Begins a run of coded bins at byte `at`, keeping the contexts.
+	mut method& restart(at: usize) {
+		self.next = at.min(self.data.bytes.len);
+		self.past = 0;
+		self.value = 0;
+		self.spare = 0;
+		self.range = 510;
+		self.refill();
+		self.spare = 23;
+	}
+
+	/// Every context as a slice of quantization parameter `qp` begins with it.
+	mut method& reset(qp: i32) {
+		let initial = INITIAL;
+		let clipped = qp.max(0).min(51);
+		for context in 0..137 {
+			let value = initial[context].into_i32();
+			let slope = (value >> 4) * 5 - 45;
+			let offset = ((value & 15) << 3) - 16;
+			let state = (((slope * clipped) >> 4) + offset).max(1).min(126);
+			self.states[context] = if state <= 63 {
+				((63 - state) * 2).into_u8_trunc()
+			} else {
+				((state - 64) * 2 + 1).into_u8_trunc()
+			};
+		}
+	}
+
+	mut method& refill() {
+		let word: u64 = 0;
+		for step in 0..4 {
+			word = word << 8;
+			if self.next < self.data.bytes.len {
+				word = word | self.data.bytes[self.next].into_u64();
+				self.next += 1;
+			} else {
+				self.past += 8;
+			}
+		}
+		self.value = (self.value << 32) | word;
+		self.spare += 32;
+	}
+
+	mut method& decision(context: usize) -> bool {
+		if self.spare < 16 {
+			self.refill();
+		}
+		let index = context & 255;
+		let state = self.states[index];
+		let probability = (state >> 1).into_usize() & 63;
+		let lps = self.ranges[(probability * 4 + ((self.range >> 6) & 3).into_usize())
+			& 255].into_u64();
+		let range = self.range - lps;
+		let scaled = range << (self.spare & 63);
+		if self.value < scaled {
+			if probability < 62 {
+				self.states[index] = state + 2;
+			}
+			if range < 256 {
+				self.range = range << 1;
+				self.spare -= 1;
+			} else {
+				self.range = range;
+			}
+			return state & 1 == 1;
+		}
+		self.value -= scaled;
+		let shift = (lps.leading_zeros() - 55) & 7;
+		self.range = lps << shift;
+		self.spare -= shift;
+		let most = if probability == 0 { 1 - (state & 1) } else { state & 1 };
+		self.states[index] = (self.falls[probability] & 63) * 2 + most;
+		state & 1 == 0
+	}
+
+	mut method& bypass() -> bool {
+		if self.spare < 16 {
+			self.refill();
+		}
+		self.spare -= 1;
+		let scaled = self.range << (self.spare & 63);
+		if self.value >= scaled {
+			self.value -= scaled;
+			return true;
+		}
+		false
+	}
+
+	/// `count` bypass bins as a number, the first the most significant.
+	mut method& bits(count: usize) -> u32 {
+		let value: u32 = 0;
+		for step in 0..count.min(32) {
+			value = (value << 1) | self.bypass().into_u32();
+		}
+		value
+	}
+
+	mut method& terminate() -> bool {
+		if self.spare < 16 {
+			self.refill();
+		}
+		self.range = self.range - 2;
+		if self.value >= self.range << (self.spare & 63) {
+			return true;
+		}
+		if self.range < 256 {
+			self.range = self.range << 1;
+			self.spare -= 1;
+		}
+		false
+	}
+
+	/// The byte where raw samples or the next run of bins begin, right after `terminate` gave
+	/// true: the decoder has by then read the one bit that ends the run, and zero bits fill its
+	/// byte.
+	method& resumes() -> usize {
+		let consumed = self.next.into_u64() * 8 + self.past - self.spare;
+		((consumed + 7) / 8).into_usize_trunc()
+	}
+
+	method& failed() -> bool {
+		self.past > self.spare
+	}
+}

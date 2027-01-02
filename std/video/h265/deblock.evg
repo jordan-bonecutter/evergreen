@@ -1,0 +1,231 @@
+use std::video::{
+	depth::Depth,
+	h265::{
+		coder::{chroma_qp, put},
+		intra::sample,
+		picture::{EDGE_LEFT, EDGE_TOP, EXEMPT, Picture},
+		pps::Pps,
+		sps::Sps,
+	},
+	plane::Plane,
+};
+
+const BETAS: array(u8, 52) = [
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+	20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
+];
+const CLIPS: array(u8, 54) = [
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3,
+	3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24,
+];
+
+/// The eight samples across an edge on its line `line`: four before it, then four after.
+fn across<D: Depth>(plane: &Plane<D>, x: usize, y: usize, upright: bool, line: usize) -> array(
+	i32,
+	8,
+) {
+	let found: array(i32, 8) = [0; 8];
+	if (upright && x < 4) || (!upright && y < 4) {
+		return found;
+	}
+	for at in 0..8 {
+		found[at] = if upright {
+			sample(plane, x + at - 4, y + line)
+		} else {
+			sample(plane, x + line, y + at - 4)
+		};
+	}
+	found
+}
+
+fn keep<D: Depth>(
+	plane: &mut Plane<D>,
+	x: usize,
+	y: usize,
+	upright: bool,
+	line: usize,
+	at: usize,
+	value: i32,
+) {
+	if upright && x >= 4 {
+		put(plane, x + at - 4, y + line, value);
+	} else if !upright && y >= 4 {
+		put(plane, x + line, y + at - 4, value);
+	}
+}
+
+fn bent(s: &array(i32, 8), before: bool) -> i32 {
+	if before { (s[1] - 2 * s[2] + s[3]).abs() } else { (s[6] - 2 * s[5] + s[4]).abs() }
+}
+
+fn is_flat(s: &array(i32, 8), bend: i32, beta: i32, tc: i32) -> bool {
+	2 * bend < (beta >> 2)
+		&& (s[0] - s[3]).abs() + (s[4] - s[7]).abs() < (beta >> 3)
+		&& (s[3] - s[4]).abs() < ((5 * tc + 1) >> 1)
+}
+
+fn near(value: i32, centre: i32, reach: i32) -> i32 {
+	value.max(centre - reach).min(centre + reach)
+}
+
+/// Clauses 8.7.2.5.3 to 8.7.2.5.7: one four sample long piece of a luma edge at `x`, `y`.
+fn luma_edge<D: Depth>(
+	plane: &mut Plane<D>,
+	x: usize,
+	y: usize,
+	upright: bool,
+	beta: i32,
+	tc: i32,
+	fixed_before: bool,
+	fixed_after: bool,
+) {
+	let top = across(plane, x, y, upright, 0);
+	let bottom = across(plane, x, y, upright, 3);
+	let before = bent(&top, true) + bent(&bottom, true);
+	let after = bent(&top, false) + bent(&bottom, false);
+	let first = bent(&top, true) + bent(&top, false);
+	let last = bent(&bottom, true) + bent(&bottom, false);
+	if first + last >= beta {
+		return;
+	}
+	let strong = is_flat(&top, first, beta, tc) && is_flat(&bottom, last, beta, tc);
+	let side = (beta + (beta >> 1)) >> 3;
+	let most = plane.most();
+	for line in 0..4 {
+		let s = across(plane, x, y, upright, line);
+		let made = s;
+		if strong {
+			made[3] = near((s[1] + 2 * s[2] + 2 * s[3] + 2 * s[4] + s[5] + 4) >> 3, s[3], 2 * tc);
+			made[2] = near((s[1] + s[2] + s[3] + s[4] + 2) >> 2, s[2], 2 * tc);
+			made[1] = near((2 * s[0] + 3 * s[1] + s[2] + s[3] + s[4] + 4) >> 3, s[1], 2 * tc);
+			made[4] = near((s[2] + 2 * s[3] + 2 * s[4] + 2 * s[5] + s[6] + 4) >> 3, s[4], 2 * tc);
+			made[5] = near((s[3] + s[4] + s[5] + s[6] + 2) >> 2, s[5], 2 * tc);
+			made[6] = near((s[3] + s[4] + s[5] + 3 * s[6] + 2 * s[7] + 4) >> 3, s[6], 2 * tc);
+		} else {
+			let step = (9 * (s[4] - s[3]) - 3 * (s[5] - s[2]) + 8) >> 4;
+			if step.abs() < tc * 10 {
+				let change = step.max(0 - tc).min(tc);
+				made[3] = (s[3] + change).max(0).min(most);
+				made[4] = (s[4] - change).max(0).min(most);
+				if before < side {
+					let inner = near((((s[1] + s[3] + 1) >> 1) - s[2] + change) >> 1, 0, tc >> 1);
+					made[2] = (s[2] + inner).max(0).min(most);
+				}
+				if after < side {
+					let inner = near((((s[6] + s[4] + 1) >> 1) - s[5] - change) >> 1, 0, tc >> 1);
+					made[5] = (s[5] + inner).max(0).min(most);
+				}
+			}
+		}
+		for at in 1..7 {
+			let fixed = if at < 4 { fixed_before } else { fixed_after };
+			if !fixed && made[at] != s[at] {
+				keep(plane, x, y, upright, line, at, made[at]);
+			}
+		}
+	}
+}
+
+/// Clause 8.7.2.5.5 and 8.7.2.5.8: one four sample long piece of a chroma edge.
+fn chroma_edge<D: Depth>(
+	plane: &mut Plane<D>,
+	x: usize,
+	y: usize,
+	upright: bool,
+	tc: i32,
+	fixed_before: bool,
+	fixed_after: bool,
+) {
+	let most = plane.most();
+	for line in 0..4 {
+		let s = across(plane, x, y, upright, line);
+		let change = ((((s[4] - s[3]) << 2) + s[2] - s[5] + 4) >> 3).max(0 - tc).min(tc);
+		if !fixed_before {
+			keep(plane, x, y, upright, line, 3, (s[3] + change).max(0).min(most));
+		}
+		if !fixed_after {
+			keep(plane, x, y, upright, line, 4, (s[4] - change).max(0).min(most));
+		}
+	}
+}
+
+fn clip_of(qp: i32, offset: i32, depth: u8) -> i32 {
+	let clips = CLIPS;
+	clips[(qp + 2 + offset).max(0).min(53).into_usize_trunc() % 54].into_i32()
+		<< (depth.into_i32() - 8).max(0).min(8)
+}
+
+/// Clause 8.7.2: the deblocking filter over the whole picture, every upright edge and then
+/// every level one.
+fn deblock<D: Depth>(picture: &mut Picture<D>, sps: &Sps, pps: &Pps) {
+	let betas = BETAS;
+	for pass in 0..2 {
+		let upright = pass == 0;
+		for row in 0..picture.high {
+			for column in 0..picture.wide {
+				let x = column * 4;
+				let y = row * 4;
+				let along = if upright { column } else { row };
+				let mark = if upright { EDGE_LEFT } else { EDGE_TOP };
+				if along % 2 == 0 && along > 0 && picture.flag(x, y) & mark != 0 {
+					let px = if upright { x - 1 } else { x };
+					let py = if upright { y } else { y - 1 };
+					let found = picture.blocks.try_index(picture.block_at(x, y));
+					if found is Some {
+						let block = *(found as Some);
+						if !block.unfiltered
+							&& (block.across || picture.slice_at(px, py) == block.slice)
+						{
+							let qp = (picture.qp(px, py) + picture.qp(x, y) + 1) >> 1;
+							let fixed_before = picture.flag(px, py) & EXEMPT != 0;
+							let fixed_after = picture.flag(x, y) & EXEMPT != 0;
+							let beta = betas[(qp + block.beta).max(0).min(51).into_usize_trunc()
+								% 52].into_i32()
+								<< (sps.depth.into_i32() - 8);
+							luma_edge(
+								&mut picture.frame.luma,
+								x,
+								y,
+								upright,
+								beta,
+								clip_of(qp, block.tc, sps.depth),
+								fixed_before,
+								fixed_after,
+							);
+							let other = if upright { row } else { column };
+							if sps.chroma != 0 && along % 4 == 0 && other % 2 == 0 {
+								let lowest = 0 - 6 * (sps.chroma_depth.into_i32() - 8);
+								chroma_edge(
+									&mut picture.frame.cb,
+									x / 2,
+									y / 2,
+									upright,
+									clip_of(
+										chroma_qp(qp, pps.cb_offset, -64),
+										block.tc,
+										sps.chroma_depth,
+									),
+									fixed_before,
+									fixed_after,
+								);
+								chroma_edge(
+									&mut picture.frame.cr,
+									x / 2,
+									y / 2,
+									upright,
+									clip_of(
+										chroma_qp(qp, pps.cr_offset, -64),
+										block.tc,
+										sps.chroma_depth,
+									),
+									fixed_before,
+									fixed_after,
+								);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

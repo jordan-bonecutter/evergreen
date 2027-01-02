@@ -1,0 +1,162 @@
+use std::video::{depth::Depth, eight::Eight, frame::Frame, h265::{block::Block, sps::Sps}};
+
+const EDGE_LEFT: u8 = 1;
+const EDGE_TOP: u8 = 2;
+const EXEMPT: u8 = 4;
+
+/// A picture being decoded: its samples, and for each 4x4 luma unit the intra mode, the
+/// quantization parameter, the depth of its coding unit in the quadtree (in the two high bits of
+/// `flags`) and which of its edges the deblocking filter looks at.
+type Picture<D: Depth = Eight> = struct {
+	frame: Frame<D>;
+	width: usize;
+	height: usize;
+	shift: usize;
+	columns: usize;
+	rows: usize;
+	wide: usize;
+	high: usize;
+	modes: Vec<u8>;
+	flags: Vec<u8>;
+	qps: Vec<i8>;
+	blocks: Vec<Block>;
+	order: array(u8, 256);
+};
+
+fn interleaved(x: usize, y: usize) -> u8 {
+	let code: usize = 0;
+	for bit in 0..4 {
+		code = code | (((x >> bit) & 1) << (2 * bit)) | (((y >> bit) & 1) << (2 * bit + 1));
+	}
+	code.into_u8_trunc()
+}
+
+impl<D> Picture<D> {
+	fn new(sps: &Sps) -> Option<Picture<D>> {
+		let frame = Frame<D>::cropped(
+			(sps.width + 15) / 16,
+			(sps.height + 15) / 16,
+			sps.left,
+			sps.top,
+			sps.shown_width,
+			sps.shown_height,
+			sps.depth,
+			sps.chroma_depth,
+			sps.chroma,
+		)?;
+		let wide = sps.width / 4;
+		let high = sps.height / 4;
+		let columns = sps.columns();
+		let rows = sps.rows();
+		let blocks = Vec<Block>::new();
+		for at in 0..columns * rows {
+			blocks.push(Block::empty());
+		}
+		let order: array(u8, 256) = [0; 256];
+		for y in 0..16 {
+			for x in 0..16 {
+				order[y * 16 + x] = interleaved(x, y);
+			}
+		}
+		Option::Some(Picture<D> {
+			frame: frame,
+			width: sps.width,
+			height: sps.height,
+			shift: sps.ctb,
+			columns: columns,
+			rows: rows,
+			wide: wide,
+			high: high,
+			modes: Vec<u8>::filled(1, wide * high),
+			flags: Vec<u8>::filled(0, wide * high),
+			qps: Vec<i8>::filled(0, wide * high),
+			blocks: blocks,
+			order: order,
+		})
+	}
+
+	/// The coding tree block holding the luma sample `x`, `y`.
+	method& block_at(x: usize, y: usize) -> usize {
+		(y >> self.shift) * self.columns + (x >> self.shift)
+	}
+
+	method& slice_at(x: usize, y: usize) -> u32 {
+		let found = self.blocks.try_index(self.block_at(x, y));
+		if found is Some { (found as Some).slice } else { 0 }
+	}
+
+	/// Whether the luma sample `nx`, `ny` is decoded, and in the same slice, when the block at
+	/// `x`, `y` is being decoded (clause 6.4.1).
+	method& available(x: usize, y: usize, nx: usize, ny: usize) -> bool {
+		if nx >= self.width || ny >= self.height {
+			return false;
+		}
+		let here = self.block_at(x, y);
+		let there = self.block_at(nx, ny);
+		if here == there {
+			let mask = (1 << self.shift) - 1;
+			let a = self.order[(((ny & mask) >> 2) * 16 + ((nx & mask) >> 2)) & 255];
+			let b = self.order[(((y & mask) >> 2) * 16 + ((x & mask) >> 2)) & 255];
+			return a < b;
+		}
+		let slice = self.slice_at(nx, ny);
+		slice != 0 && slice == self.slice_at(x, y)
+	}
+
+	method& unit(x: usize, y: usize) -> usize {
+		(y >> 2) * self.wide + (x >> 2)
+	}
+
+	method& mode(x: usize, y: usize) -> u8 {
+		let found = self.modes.try_index(self.unit(x, y));
+		if found is Some { *(found as Some) } else { 1 }
+	}
+
+	method& flag(x: usize, y: usize) -> u8 {
+		let found = self.flags.try_index(self.unit(x, y));
+		if found is Some { *(found as Some) } else { 0 }
+	}
+
+	method& qp(x: usize, y: usize) -> i32 {
+		let found = self.qps.try_index(self.unit(x, y));
+		if found is Some { (*(found as Some)).into_i32() } else { 0 }
+	}
+
+	/// Gives every unit of the square `side` samples wide at `x`, `y` the mode `mode`.
+	mut method& set_modes(x: usize, y: usize, side: usize, mode: u8) {
+		for row in (y >> 2)..((y + side) >> 2).min(self.high) {
+			for column in (x >> 2)..((x + side) >> 2).min(self.wide) {
+				let at = row * self.wide + column;
+				if at < self.modes.len {
+					self.modes[at] = mode;
+				}
+			}
+		}
+	}
+
+	mut method& set_qps(x: usize, y: usize, side: usize, qp: i32) {
+		for row in (y >> 2)..((y + side) >> 2).min(self.high) {
+			for column in (x >> 2)..((x + side) >> 2).min(self.wide) {
+				let at = row * self.wide + column;
+				if at < self.qps.len {
+					self.qps[at] = qp.max(-128).min(127).into_i8_trunc();
+				}
+			}
+		}
+	}
+
+	/// Marks the square at `x`, `y` as one block: `bits` on every unit, and the left and top
+	/// edge marks on the units along those edges.
+	mut method& outline(x: usize, y: usize, side: usize, bits: u8) {
+		for row in (y >> 2)..((y + side) >> 2).min(self.high) {
+			for column in (x >> 2)..((x + side) >> 2).min(self.wide) {
+				let at = row * self.wide + column;
+				if at < self.flags.len {
+					let edges = (if column == x >> 2 { EDGE_LEFT } else { 0 })
+						| (if row == y >> 2 { EDGE_TOP } else { 0 });
+					self.flags[at] = self.flags[at] | bits | edges;
+				}
+			}
+		}
+	}
+}
