@@ -1,0 +1,230 @@
+use std::{
+	alloc::exhausted::OutOfMemory,
+	heic::{colour::{paint, veil, Weights}, error::Error, planes::{Planes, Signal}, view::View},
+	image::Image,
+	result::Result,
+	video::{
+		deep::Deep,
+		h264::shown::Shown,
+		h265::{decoder::Decoder, error::Error as Coded},
+		mp4::{nals::Nals, reader::Reader},
+	},
+};
+
+/// The samples of an image, of 8 bits or of more.
+type Canvas = pattern { Eight(Planes), Deep(Planes<Deep>) };
+
+fn coded(inner: Coded) -> Error {
+	Error::coded(inner)
+}
+
+fn too_large(full: OutOfMemory) -> Error {
+	Error::TOO_LARGE
+}
+
+/// Decodes the HEVC picture whose parameter sets are in the `hvcC` box `config` and whose
+/// slices are `data`, each behind its length.
+fn pictured(config: str, data: str) -> Result<Canvas, Error> {
+	let reader = Reader::over(config);
+	reader.skip(21);
+	let length_size = (reader.byte() & 3).into_usize() + 1;
+	let arrays = reader.byte();
+	let decoder = Decoder::new();
+	for array in 0..arrays.into_usize() {
+		reader.skip(1);
+		let count = reader.u16();
+		for at in 0..count.into_usize() {
+			let length = reader.u16().into_usize();
+			let nal = reader.take(length);
+			if reader.short {
+				return Result::Err(Error::BOX);
+			}
+			decoder.unit(nal).map_error(coded)?;
+		}
+	}
+	if reader.short {
+		return Result::Err(Error::BOX);
+	}
+	for nal in Nals::over(data, length_size) {
+		decoder.unit(nal).map_error(coded)?;
+	}
+	let signalled = false;
+	let matrix: u8 = 2;
+	let full = false;
+	let sequence = decoder.sequence();
+	if sequence is Some {
+		signalled = (sequence as Some).described;
+		matrix = (sequence as Some).matrix;
+		full = (sequence as Some).full;
+	}
+	let shown = decoder.finish().map_error(coded)?;
+	match shown {
+		Eight(frame) => {
+			let planes = Planes::new(
+				frame.width,
+				frame.height,
+				frame.luma.depth,
+				frame.cb.depth,
+				frame.chroma == 0,
+			).ok_or(Error::TOO_LARGE)?;
+			planes.paste(&frame, 0, 0);
+			planes.signalled = signalled;
+			planes.matrix = matrix;
+			planes.full = full;
+			Result::Ok(Canvas::Eight(planes))
+		}
+		Deep(frame) => {
+			let planes = Planes<Deep>::new(
+				frame.width,
+				frame.height,
+				frame.luma.depth,
+				frame.cb.depth,
+				frame.chroma == 0,
+			).ok_or(Error::TOO_LARGE)?;
+			planes.paste(&frame, 0, 0);
+			planes.signalled = signalled;
+			planes.matrix = matrix;
+			planes.full = full;
+			Result::Ok(Canvas::Deep(planes))
+		}
+	}
+}
+
+impl Canvas {
+	method& width() -> usize {
+		match self {
+			Eight(planes) => planes.luma.width,
+			Deep(planes) => planes.luma.width,
+		}
+	}
+
+	method& height() -> usize {
+		match self {
+			Eight(planes) => planes.luma.height,
+			Deep(planes) => planes.luma.height,
+		}
+	}
+
+	method& is_grey() -> bool {
+		match self {
+			Eight(planes) => planes.grey,
+			Deep(planes) => planes.grey,
+		}
+	}
+
+	/// A canvas of `width` by `height` whose samples are of the kind of this one's.
+	method& sized(width: usize, height: usize) -> Option<Canvas> {
+		match self {
+			Eight(planes) => Option::Some(
+				Canvas::Eight(
+					Planes::new(width, height, planes.luma.depth, planes.cb.depth, planes.grey)?
+				)
+			),
+			Deep(planes) => Option::Some(
+				Canvas::Deep(
+					Planes<Deep>::new(
+						width,
+						height,
+						planes.luma.depth,
+						planes.cb.depth,
+						planes.grey,
+					)?
+				)
+			),
+		}
+	}
+
+	/// Puts `tile` with its top left at `x`, `y`, and is false when its samples are of another
+	/// kind than this canvas's.
+	mut method& lay(tile: &Canvas, x: usize, y: usize) -> bool {
+		if *self is Eight && *tile is Eight {
+			let into = self as Eight;
+			let from = tile as Eight;
+			if into.luma.depth != from.luma.depth
+				|| into.cb.depth != from.cb.depth
+				|| into.grey != from.grey
+			{
+				return false;
+			}
+			into.lay(from, x, y);
+			return true;
+		}
+		if *self is Deep && *tile is Deep {
+			let into = self as Deep;
+			let from = tile as Deep;
+			if into.luma.depth != from.luma.depth
+				|| into.cb.depth != from.cb.depth
+				|| into.grey != from.grey
+			{
+				return false;
+			}
+			into.lay(from, x, y);
+			return true;
+		}
+		false
+	}
+
+	/// Takes what the coded picture of `other` says of its colours.
+	mut method& signal(other: &Canvas) {
+		let signalled = false;
+		let matrix: u8 = 2;
+		let full = false;
+		match other {
+			Eight(planes) => {
+				signalled = planes.signalled;
+				matrix = planes.matrix;
+				full = planes.full;
+			}
+			Deep(planes) => {
+				signalled = planes.signalled;
+				matrix = planes.matrix;
+				full = planes.full;
+			}
+		}
+		if *self is Eight {
+			let into = self as Eight;
+			into.signalled = signalled;
+			into.matrix = matrix;
+			into.full = full;
+		} else {
+			let into = self as Deep;
+			into.signalled = signalled;
+			into.matrix = matrix;
+			into.full = full;
+		}
+	}
+
+	/// The colours `view` shows, into `image`, by what `given` says of them and else what the
+	/// picture itself does.
+	method& paint(given: Option<Signal>, view: &View, image: &mut Image) -> Result<(), Error> {
+		match self {
+			Eight(planes) => {
+				let signal = given.or(planes.signal());
+				let weights = Weights::of(
+					signal.matrix,
+					signal.full,
+					planes.luma.depth,
+					planes.cb.depth,
+				).ok_or(Error::MATRIX)?;
+				paint(planes, &weights, view, image).map_error(too_large)
+			}
+			Deep(planes) => {
+				let signal = given.or(planes.signal());
+				let weights = Weights::of(
+					signal.matrix,
+					signal.full,
+					planes.luma.depth,
+					planes.cb.depth,
+				).ok_or(Error::MATRIX)?;
+				paint(planes, &weights, view, image).map_error(too_large)
+			}
+		}
+	}
+
+	method& veil(view: &View, image: &mut Image) {
+		match self {
+			Eight(planes) => veil(planes, view, image),
+			Deep(planes) => veil(planes, view, image),
+		}
+	}
+}

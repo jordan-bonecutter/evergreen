@@ -106,6 +106,14 @@ fn terminated(reader: &mut Reader) -> str {
 	text
 }
 
+fn is_turning(kind: u32) -> bool {
+	kind == CLAP || kind == IROT || kind == IMIR
+}
+
+fn is_known(kind: u32) -> bool {
+	kind == HVCC || kind == ISPE || kind == COLR || kind == PIXI || kind == AUXC || is_turning(kind)
+}
+
 impl Container {
 	fn parse(file: str) -> Result<Container, Error> {
 		let claimed = brands(file);
@@ -385,5 +393,169 @@ impl Container {
 			return Result::Err(Error::MISSING);
 		}
 		Result::Ok(bytes)
+	}
+
+	/// The width and height an `ispe` property gives `item`.
+	method& extent(item: u32) -> Result<array(usize, 2), Error> {
+		let reader = Reader::over(self.property(item, ISPE).ok_or(Error::MISSING)?);
+		reader.skip(4);
+		let width = reader.u32();
+		let height = reader.u32();
+		if reader.short {
+			return Result::Err(Error::BOX);
+		}
+		if width == 0 || height == 0 {
+			return Result::Err(Error::SIZE);
+		}
+		if width > 65536 || height > 65536 {
+			return Result::Err(Error::TOO_LARGE);
+		}
+		Result::Ok([width.into_usize(), height.into_usize()])
+	}
+
+	/// The pixels of the picture of `item` that its image shows: all of them, then what each of
+	/// its `clap`, `irot` and `imir` properties does in the order the file lists them.
+	method& view(item: u32) -> Result<View, Error> {
+		let size = self.extent(item)?;
+		let view = View::all(size[0], size[1]);
+		for at in 0..self.joins.len {
+			let join = &self.joins[at];
+			if join.item == item && join.index >= 1 {
+				let found = self.properties.try_index(join.index - 1).ok_or(Error::MISSING)?;
+				let reader = Reader::over(found.body);
+				if found.kind == IROT {
+					for turn in 0..(reader.byte() & 3).into_usize() {
+						view.turn();
+					}
+				} else if found.kind == IMIR {
+					view.mirror(reader.byte() & 1 == 1);
+				} else if found.kind == CLAP {
+					let numbers: array(i64, 8) = [0; 8];
+					for part in 0..8 {
+						let word = reader.u32();
+						numbers[part] = if part == 4 || part == 6 {
+							word.into_i32_bits().into_i64()
+						} else {
+							word.into_i64()
+						};
+					}
+					if reader.short {
+						return Result::Err(Error::BOX);
+					}
+					if !view.aperture(&numbers) {
+						return Result::Err(Error::APERTURE);
+					}
+				} else if join.essential && !is_known(found.kind) {
+					return Result::Err(Error::PROPERTY);
+				}
+				if reader.short {
+					return Result::Err(Error::BOX);
+				}
+			}
+		}
+		Result::Ok(view)
+	}
+
+	/// The kind of `item` when it is one this decoder makes a picture of.
+	method& kind(item: u32) -> Result<u32, Error> {
+		let info = self.info(item).ok_or(Error::MISSING)?;
+		if info.protected {
+			return Result::Err(Error::PROTECTED);
+		}
+		if info.kind == HVC1 || info.kind == GRID || info.kind == IDEN {
+			return Result::Ok(info.kind);
+		}
+		if info.kind == AV01 {
+			return Result::Err(Error::AV1);
+		}
+		if info.kind == IOVL {
+			return Result::Err(Error::OVERLAY);
+		}
+		Result::Err(Error::CODEC)
+	}
+
+	/// The samples of `item`, which is `depth` steps of derivation below the image asked for.
+	method& canvas(item: u32, depth: usize) -> Result<Canvas, Error> {
+		if depth > 4 {
+			return Result::Err(Error::NESTED);
+		}
+		let kind = self.kind(item)?;
+		for at in 0..self.joins.len {
+			let join = &self.joins[at];
+			if join.item == item && join.index >= 1 {
+				let found = self.properties.try_index(join.index - 1).ok_or(Error::MISSING)?;
+				if depth > 0 && is_turning(found.kind) {
+					return Result::Err(Error::TURNED_INPUT);
+				}
+				if join.essential && !is_known(found.kind) {
+					return Result::Err(Error::PROPERTY);
+				}
+			}
+		}
+		let inputs = self.targets(item, DIMG);
+		if kind == HVC1 {
+			let config = self.property(item, HVCC).ok_or(Error::MISSING)?;
+			let data = self.data(item)?;
+			let made = pictured(config, data.as_str())?;
+			if self.property(item, ISPE) is Some {
+				let size = self.extent(item)?;
+				if made.width() != size[0] || made.height() != size[1] {
+					return Result::Err(Error::SIZE);
+				}
+			}
+			return Result::Ok(made);
+		}
+		if kind == IDEN {
+			if inputs.len != 1 {
+				return Result::Err(Error::MISSING);
+			}
+			return self.canvas(inputs[0], depth + 1);
+		}
+		let data = self.data(item)?;
+		let reader = Reader::over(data.as_str());
+		let version = reader.byte();
+		let flags = reader.byte();
+		let rows = reader.byte().into_usize() + 1;
+		let columns = reader.byte().into_usize() + 1;
+		let field: usize = if flags & 1 != 0 { 4 } else { 2 };
+		let width = reader.sized(field);
+		let height = reader.sized(field);
+		if reader.short
+			|| version != 0
+			|| width == 0
+			|| height == 0
+			|| inputs.len != rows * columns
+		{
+			return Result::Err(Error::GRID);
+		}
+		if width > 65536 || height > 65536 {
+			return Result::Err(Error::TOO_LARGE);
+		}
+		let first = self.canvas(*inputs.try_index(0).ok_or(Error::GRID)?, depth + 1)?;
+		let wide = first.width();
+		let high = first.height();
+		if wide * columns < width.into_usize_trunc() || high * rows < height.into_usize_trunc() {
+			return Result::Err(Error::GRID);
+		}
+		if !first.is_grey() && ((columns > 1 && wide % 2 != 0) || (rows > 1 && high % 2 != 0)) {
+			return Result::Err(Error::GRID);
+		}
+		let whole = first
+			.sized(width.into_usize_trunc(), height.into_usize_trunc())
+			.ok_or(Error::TOO_LARGE)?;
+		whole.signal(&first);
+		if !whole.lay(&first, 0, 0) {
+			return Result::Err(Error::GRID);
+		}
+		for at in 1..inputs.len {
+			let tile = self.canvas(*inputs.try_index(at).ok_or(Error::GRID)?, depth + 1)?;
+			if tile.width() != wide
+				|| tile.height() != high
+				|| !whole.lay(&tile, (at % columns) * wide, (at / columns) * high)
+			{
+				return Result::Err(Error::GRID);
+			}
+		}
+		Result::Ok(whole)
 	}
 }
