@@ -1,4 +1,6 @@
-use {held::held, evaluator::Evaluator, lowering::Lowering, options::stop, value::Value};
+use {
+	held::held, evaluator::Evaluator, lowering::Lowering, options::stop, types::Types, value::Value,
+};
 
 fn entered(lowering: &mut Lowering, main: usize) -> usize {
 	let at = lowering.typing.evaluator.tree.declarations
@@ -22,10 +24,19 @@ fn entered(lowering: &mut Lowering, main: usize) -> usize {
 	lowering.typing.evaluator.call(finish.or_panic(), 1, at).id()
 }
 
-fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {
+/// Sets the sizes the target's machine gives: its pointer's, and the widest number it holds in one place, a
+/// register of a machine that has them and eight bytes of one that has a stack. The machine's module.
+fn sized(evaluator: &mut Evaluator) -> usize {
+	let machine = evaluator.target_module("machine");
 	let size = evaluator.call(evaluator.target_function(machine, "pointer_size"), 0, 0);
 	if !(size is Integer) {
 		stop("`pointer_size` must return an Integer");
 	}
-	held(size.number().low, "the target's `pointer_size`")
+	evaluator.types.pointer_size = held(size.number().low, "the target's `pointer_size`");
+	evaluator.types.word = if evaluator.member(machine, "registers", 0) is Some {
+		evaluator.types.pointer_size
+	} else {
+		Types::WIDEST
+	};
+	machine
 }

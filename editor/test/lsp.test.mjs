@@ -283,7 +283,7 @@ await check('a renamed import leads to the item, and renaming it renames only th
   assert.equal(found[0].uri, uri(image));
   assert.equal(found[0].range.start.line, at(readFileSync(image, 'utf8'), 'type Image').line);
   const hover = await request(client, 'textDocument/hover', renamed, text, '&Bitmap', 2);
-  assert.match(hover.contents.value, /type Image = struct/);
+  assert.match(hover.contents.value, /type Image<F: Layout = Rgba> = struct/);
   assert.match(hover.contents.value, /imported here as `Bitmap`/);
   const edit = await request(client, 'textDocument/rename', renamed, text, '&Bitmap', 2, { newName: 'Picture' });
   assert.deepEqual(Object.keys(edit.changes), [uri(renamed)]);
