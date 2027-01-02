@@ -1,0 +1,151 @@
+use std::protobuf::field::{Field, little_endian, varint};
+
+/// A protobuf message taken apart by ideal code: its fields in the order they were written. It
+/// is read while the program is compiled, from bytes `read_file` gave or a literal, and ideal
+/// code builds types, constants and functions from what it holds. A message says nothing of what
+/// its fields mean, so the reader asks by number, as the `.proto` file numbers them.
+type Message = struct {
+	fields: list(Field);
+};
+
+impl Message {
+	/// The message `bytes` hold. Bytes that are no message are a compile error that says where
+	/// they stop being one.
+	ideal fn read(bytes: list(Byte)) -> Message {
+		let fields: list(Field) = [];
+		let at = 0;
+		while at < bytes.len {
+			let key = varint(bytes, at);
+			let number = key.value >> 3;
+			let wire = key.value & 7;
+			at = key.next;
+			if number == 0 {
+				fail("this is not a protobuf message: the field at byte ", at, " has number 0");
+			}
+			if wire == Field::VARINT {
+				let read = varint(bytes, at);
+				fields = fields
+					++ [Field { number: number, wire: wire, value: read.value, bytes: [] }];
+				at = read.next;
+			} else if wire == Field::DELIMITED {
+				let size = varint(bytes, at);
+				if size.next + size.value > bytes.len {
+					fail(
+						"this is not a protobuf message: field ",
+						number,
+						" at byte ",
+						at,
+						" says it is ",
+						size.value,
+						" bytes long, which runs past the end",
+					);
+				}
+				fields = fields
+					++ [Field {
+						number: number,
+						wire: wire,
+						value: 0,
+						bytes: bytes[size.next..size.next + size.value],
+					}];
+				at = size.next + size.value;
+			} else if wire == Field::FIXED64 || wire == Field::FIXED32 {
+				let count = if wire == Field::FIXED64 { 8 } else { 4 };
+				if at + count > bytes.len {
+					fail(
+						"this is not a protobuf message: field ",
+						number,
+						" at byte ",
+						at,
+						" runs past the end",
+					);
+				}
+				fields = fields
+					++ [Field {
+						number: number,
+						wire: wire,
+						value: little_endian(bytes, at, count),
+						bytes: [],
+					}];
+				at = at + count;
+			} else {
+				fail(
+					"field ",
+					number,
+					" at byte ",
+					at,
+					" has wire type ",
+					wire,
+					": groups (3 and 4) are not read, and 6 and 7 are not protobuf",
+				);
+			}
+		}
+		Message { fields: fields }
+	}
+
+	/// Every field numbered `number`, in order: the items of a repeated field.
+	ideal fn every(self: Self, number: Integer) -> list(Field) {
+		let found: list(Field) = [];
+		for field in self.fields {
+			if field.number == number {
+				found = found ++ [field];
+			}
+		}
+		found
+	}
+
+	/// Whether a field numbered `number` was written.
+	ideal fn has(self: Self, number: Integer) -> Boolean {
+		self.every(number).len != 0
+	}
+
+	/// The number in field `number`, unsigned, or `otherwise` when it was not written. The last
+	/// one written counts, as protobuf says.
+	ideal fn number(self: Self, number: Integer, otherwise: Integer) -> Integer {
+		let found = self.every(number);
+		if found.len == 0 { otherwise } else { found[found.len - 1].value }
+	}
+
+	/// The number in the `int32` or `int64` field `number`, or `otherwise` when it was not written.
+	ideal fn signed(self: Self, number: Integer, otherwise: Integer) -> Integer {
+		let found = self.every(number);
+		if found.len == 0 { otherwise } else { found[found.len - 1].signed() }
+	}
+
+	/// The bytes or text in field `number`, empty when it was not written.
+	ideal fn bytes(self: Self, number: Integer) -> list(Byte) {
+		let found = self.every(number);
+		if found.len == 0 { [] } else { found[found.len - 1].bytes }
+	}
+
+	/// The message in field `number`, empty when it was not written.
+	ideal fn message(self: Self, number: Integer) -> Message {
+		Message::read(self.bytes(number))
+	}
+
+	/// Each message of the repeated field `number`.
+	ideal fn messages(self: Self, number: Integer) -> list(Message) {
+		let found: list(Message) = [];
+		for field in self.every(number) {
+			found = found ++ [Message::read(field.bytes)];
+		}
+		found
+	}
+
+	/// The text of each item of the repeated field `number`.
+	ideal fn texts(self: Self, number: Integer) -> list(list(Byte)) {
+		let found: list(list(Byte)) = [];
+		for field in self.every(number) {
+			found = found ++ [field.bytes];
+		}
+		found
+	}
+
+	/// The numbers of the repeated `int32` or `int64` field `number`, packed or one to a field.
+	ideal fn signed_run(self: Self, number: Integer) -> list(Integer) {
+		let found: list(Integer) = [];
+		for field in self.every(number) {
+			found = found ++ field.signed_run();
+		}
+		found
+	}
+}

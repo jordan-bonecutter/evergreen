@@ -1,0 +1,59 @@
+use std::protobuf::{field::Field, message::Message};
+
+const BYTES: list(Byte) = [
+	8, 172, 2, 16, 251, 255, 255, 255, 255, 255, 255, 255, 255, 1, 24, 9, 37, 0, 0, 128, 63, 41, 1,
+	2, 3, 4, 5, 6, 7, 8, 50, 9, 101, 118, 101, 114, 103, 114, 101, 101, 110, 58, 8, 8, 7, 18, 4,
+	108, 101, 97, 102, 66, 13, 1, 150, 1, 254, 255, 255, 255, 255, 255, 255, 255, 255, 1, 72, 4, 72,
+	5, 58, 2, 8, 8, 8, 173, 2, 192, 12, 1,
+];
+
+ideal fn spaced(numbers: list(Integer), from: Integer) -> list(Byte) {
+	if from == numbers.len { "" } else { shown(numbers[from]) ++ " " ++ spaced(numbers, from + 1) }
+}
+
+ideal fn shown(number: Integer) -> list(Byte) {
+	if number < 0 {
+		"-" ++ shown(0 - number)
+	} else if number < 10 {
+		[Byte::from('0' + number)]
+	} else {
+		shown(number / 10) ++ [Byte::from('0' + number % 10)]
+	}
+}
+
+ideal fn summary() -> list(Byte) {
+	let message = Message::read(BYTES);
+	let inner = message.messages(7);
+	spaced(
+		[
+			message.fields.len,
+			message.number(1, 0),
+			message.signed(2, 0),
+			message.every(3)[0].zigzag(),
+			message.number(4, 0),
+			message.number(5, 0),
+			message.number(12, 77),
+			message.number(200, 0),
+			inner.len,
+			inner[0].number(1, 0),
+			inner[1].number(1, 0),
+			message.message(11).fields.len,
+		],
+		0,
+	)
+		++ message.bytes(6)
+		++ " "
+		++ inner[0].bytes(2)
+		++ " "
+		++ spaced(message.signed_run(8), 0)
+		++ spaced(message.signed_run(9), 0)
+		++ spaced(message.every(8)[0].packed(), 0)
+		++ spaced([message.every(4)[0].wire, message.every(5)[0].wire, message.every(6)[0].wire], 0)
+		++ spaced([if message.has(9) { 1 } else { 0 }, if message.has(10) { 1 } else { 0 }], 0)
+}
+
+const SUMMARY: str = summary();
+
+fn main() {
+	print("{SUMMARY}\n");
+}

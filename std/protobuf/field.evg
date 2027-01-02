@@ -1,0 +1,99 @@
+/// One field of a protobuf message as ideal code reads it: its `number`, the `wire` form it was
+/// written in, and what it holds. A varint, a fixed 32 and a fixed 64 are in `value`, unsigned,
+/// with `bytes` empty; a length-delimited field, which is text, bytes, a message or packed
+/// numbers, is in `bytes`, with `value` 0.
+type Field = struct {
+	number: Integer;
+	wire: Integer;
+	value: Integer;
+	bytes: list(Byte);
+};
+
+impl Field {
+	const VARINT: Integer = 0;
+	const FIXED64: Integer = 1;
+	const DELIMITED: Integer = 2;
+	const FIXED32: Integer = 5;
+
+	/// The value as an `int32` or `int64` field holds it: two's complement in 64 bits.
+	ideal fn signed(self: Self) -> Integer {
+		twos(self.value, 64)
+	}
+
+	/// The value as an `sint32` or `sint64` field holds it: zigzag, so small negatives are short.
+	ideal fn zigzag(self: Self) -> Integer {
+		if self.value % 2 == 0 { self.value / 2 } else { 0 - (self.value + 1) / 2 }
+	}
+
+	/// The numbers of a packed repeated field of varints, each unsigned.
+	ideal fn packed(self: Self) -> list(Integer) {
+		let numbers: list(Integer) = [];
+		let at = 0;
+		while at < self.bytes.len {
+			let read = varint(self.bytes, at);
+			numbers = numbers ++ [read.value];
+			at = read.next;
+		}
+		numbers
+	}
+
+	/// The numbers of a repeated field of `int32` or `int64`, whether this field is one of them or
+	/// a packed run of them.
+	ideal fn signed_run(self: Self) -> list(Integer) {
+		if self.wire != Field::DELIMITED {
+			return [self.signed()];
+		}
+		let numbers: list(Integer) = [];
+		for each in self.packed() {
+			numbers = numbers ++ [twos(each, 64)];
+		}
+		numbers
+	}
+}
+
+/// A varint and where the bytes after it start.
+type Varint = struct {
+	value: Integer;
+	next: Integer;
+};
+
+/// The varint that starts at `at` of `bytes`: seven bits a byte, the low ones first, the top bit
+/// of a byte saying another follows.
+ideal fn varint(bytes: list(Byte), at: Integer) -> Varint {
+	let value = 0;
+	let shift = 0;
+	let next = at;
+	let more = true;
+	while more {
+		if next >= bytes.len {
+			fail("this is not a protobuf message: a varint at byte ", at, " runs past the end");
+		}
+		if shift >= 70 {
+			fail(
+				"this is not a protobuf message: a varint at byte ",
+				at,
+				" is longer than ten bytes",
+			);
+		}
+		let byte = bytes[next];
+		value = value | ((byte & 0x7F) << shift);
+		shift += 7;
+		next += 1;
+		more = byte >= 0x80;
+	}
+	Varint { value: value, next: next }
+}
+
+/// `value`, an unsigned number of `bits` bits, read as two's complement.
+ideal fn twos(value: Integer, bits: Integer) -> Integer {
+	if value >= (1 << (bits - 1)) { value - (1 << bits) } else { value }
+}
+
+/// The `count` bytes from `at` of `bytes` as one number, the low byte first.
+ideal fn little_endian(bytes: list(Byte), at: Integer, count: Integer) -> Integer {
+	let value = 0;
+	for i in 0..count {
+		value = value | (bytes[at + i] << (8 * i));
+	}
+	value
+}
