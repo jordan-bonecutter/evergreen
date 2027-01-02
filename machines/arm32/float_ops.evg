@@ -1,0 +1,159 @@
+use machine::{asm::*, register::*};
+
+const NAN_IS_NEGATIVE: Boolean = false;
+const FLOAT_ADD: Integer = 0x0E300A00;
+const FLOAT_SUB: Integer = 0x0E300A40;
+const FLOAT_MUL: Integer = 0x0E200A00;
+const FLOAT_DIV: Integer = 0x0E800A00;
+const FLOAT_MOVE: Integer = 0x0EB00A40;
+const FLOAT_ABSOLUTE: Integer = 0x0EB00AC0;
+const FLOAT_NEGATE: Integer = 0x0EB10A40;
+const FLOAT_ROOT: Integer = 0x0EB10AC0;
+const FLOAT_COMPARE: Integer = 0x0EB40A40;
+const FLOAT_WIDEN: Integer = 0x0EB70AC0;
+const TO_SIGNED: Integer = 0x0EBD0AC0;
+const TO_UNSIGNED: Integer = 0x0EBC0AC0;
+const FROM_SIGNED: Integer = 0x0EB80AC0;
+const FROM_UNSIGNED: Integer = 0x0EB80A40;
+const FLAGS_OUT: list(Byte) = [0x10, 0xFA, 0xF1, 0xEE];
+
+ideal fn precision(bytes: Integer) -> Integer {
+	if bytes == 8 { 0x100 } else { 0 }
+}
+
+/// One VFP instruction on scalars: `a` is left out by the instructions of one operand.
+ideal fn scalars(
+	condition: Integer,
+	opcode: Integer,
+	bytes: Integer,
+	to: Register,
+	a: Integer,
+	b: Register,
+) -> list(Byte) {
+	word((condition << 28) | opcode | precision(bytes) | (a << 16) | (scalar(to) << 12) | scalar(b))
+}
+
+/// A whole quad register copied: `vorr to, from, from`.
+ideal fn moved(to: Register, from: Register) -> list(Byte) {
+	if to.code == from.code {
+		return [];
+	}
+	word(0xF2200150 | quad(to, 22, 12) | quad(from, 7, 16) | quad(from, 5, 0))
+}
+
+ideal fn single_in(to: Register, from: Register) -> list(Byte) {
+	word(0xEE000A10 | (scalar(to) << 16) | (from.code << 12))
+}
+
+ideal fn single_out(to: Register, from: Register) -> list(Byte) {
+	word(0xEE100A10 | (scalar(from) << 16) | (to.code << 12))
+}
+
+ideal fn float_copy(to: Register, from: Register, size: Integer) -> list(Byte) {
+	if to.float && from.float {
+		return moved(to, from);
+	}
+	if size != 4 {
+		fail("only a single crosses between a float register and a word");
+	}
+	if to.float { single_in(to, from) } else { single_out(to, from) }
+}
+
+ideal fn float_constant(to: Register, value: Integer) -> list(Byte) {
+	if value == 0 {
+		return word(0xF2800050 | quad(to, 22, 12));
+	}
+	mov_ri(IP, value) ++ single_in(to, IP)
+}
+
+ideal fn float_arithmetic(opcode: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		scalars(ALWAYS, opcode, bytes, result, scalar(a), b)
+	}
+}
+
+ideal fn float_alone(opcode: Integer, bytes: Integer) -> ideal fn(Register, Register) -> list(
+	Byte
+) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		scalars(ALWAYS, opcode, bytes, result, 0, a)
+	}
+}
+
+ideal fn float_compare(a: Register, b: Register, bytes: Integer) -> list(Byte) {
+	scalars(ALWAYS, FLOAT_COMPARE, bytes, a, 0, b) ++ FLAGS_OUT
+}
+
+/// `a` where `condition` holds of `a` against `b`, else `b`.
+ideal fn float_pick(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		let flags = float_compare(a, b, bytes);
+		if result.code == b.code {
+			return flags ++ scalars(condition, FLOAT_MOVE, bytes, result, 0, a);
+		}
+		let first = if result.code == a.code {
+			[]
+		} else {
+			scalars(ALWAYS, FLOAT_MOVE, bytes, result, 0, a)
+		};
+		flags ++ first ++ scalars(condition ^ 1, FLOAT_MOVE, bytes, result, 0, b)
+	}
+}
+
+ideal fn float_order(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		float_compare(a, b, bytes) ++ set(condition, result)
+	}
+}
+
+ideal fn float_unless(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
+	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
+		float_compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
+	}
+}
+
+/// A float to a word, toward zero, through the single of `Q7`.
+ideal fn float_to_integer(bytes: Integer, signed: Boolean) -> ideal fn(Register, Register) -> list(
+	Byte
+) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		scalars(ALWAYS, if signed { TO_SIGNED } else { TO_UNSIGNED }, bytes, Q7, 0, a)
+			++ single_out(result, Q7)
+	}
+}
+
+ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		let opcode = if signed { FROM_SIGNED } else { FROM_UNSIGNED };
+		let convert = scalars(ALWAYS, opcode, bytes, result, 0, result);
+		if signed && from != 4 {
+			return sign_extend(IP, a, from) ++ single_in(result, IP) ++ convert;
+		}
+		single_in(result, a) ++ convert
+	}
+}
+
+ideal fn float_resize(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		scalars(ALWAYS, FLOAT_WIDEN, bytes, result, 0, a)
+	}
+}

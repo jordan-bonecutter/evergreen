@@ -1,0 +1,52 @@
+use core::{sized_fold, integer::bit_counter};
+use machine::{asm::*, register::*, types::is_integer};
+
+ideal fn ones_counter(T: type) -> fn(T) -> T {
+	if !is_integer(T) {
+		fail("only the bits of an integer are counted");
+	}
+	bit_counter(T)
+}
+
+ideal fn leading(result: Register, a: Register) -> list(Byte) {
+	word(COUNT_LEADING_ZEROS | (result.code << 12) | a.code)
+}
+
+ideal fn lowest_bit(result: Register, a: Register) -> list(Byte) {
+	word(REVERSE_BITS | (result.code << 12) | a.code) ++ leading(result, result)
+}
+
+ideal fn zeros_below(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		if bytes == 4 {
+			return lowest_bit(result, a);
+		}
+		operate(ALWAYS, OR, IP, a, immediate(1 << (8 * bytes))) ++ lowest_bit(result, IP)
+	}
+}
+
+ideal fn zeros_counter(T: type, bytes: Integer) -> fn(T) -> T {
+	if !is_integer(T) {
+		fail("only the bits of an integer are counted");
+	}
+	fn(value: T) -> T = register_op(zeros_below(bytes), fold: sized_fold::trailing(bytes))
+}
+
+ideal fn zeros_above(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		if bytes == 4 {
+			return leading(result, a);
+		}
+		leading(result, a) ++ add_ri(result, result, 8 * bytes - 32)
+	}
+}
+
+ideal fn leaders_counter(T: type, bytes: Integer) -> fn(T) -> T {
+	if !is_integer(T) {
+		fail("only the bits of an integer are counted");
+	}
+	fn(value: T) -> T
+		ensures result <= 8 * bytes
+		by {trustme}
+		= register_op(zeros_above(bytes), fold: sized_fold::leading(bytes))
+}

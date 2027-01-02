@@ -1,0 +1,269 @@
+use {core::bytes::zeros, platform::platform::start};
+use machine::{
+	asm::*,
+	bits::*,
+	float_ops::*,
+	machine::*,
+	memory::{copy_forward, fill_forward},
+	ops::*,
+	register::*,
+	wide::{alike, carried, high_of_product, ordered},
+};
+
+ideal fn constants() -> list(Byte) {
+	mov_rr(R0, R9)
+		++ mov_ri(R1, 0)
+		++ mov_ri(R2, 1)
+		++ mov_ri(R3, 255)
+		++ mov_ri(R4, 0xFF00)
+		++ mov_ri(R5, 0xFFFF)
+		++ mov_ri(R6, 0x10000)
+		++ mov_ri(R7, 0x12345678)
+		++ mov_ri(R8, -1)
+		++ mov_ri(R9, -100)
+		++ mov_ri(IP, 0xF000000F)
+		++ mov_ri(LR, 0x80000000)
+		++ wide_move(R10, 0xABCD, false)
+		++ wide_move(R10, 0x1234, true)
+}
+
+ideal fn sums() -> list(Byte) {
+	add_ri(R0, R1, 0)
+		++ add_ri(R0, R1, 5)
+		++ add_ri(R2, R3, 255)
+		++ add_ri(R4, R5, 4096)
+		++ add_ri(R6, R7, 4097)
+		++ add_ri(R8, R9, 0x12345678)
+		++ add_ri(SP, SP, -16)
+		++ add_ri(R4, FP, -4097)
+		++ add_ri(FP, SP, 0)
+		++ sum_constant(R0, R1, 7)
+		++ sum_constant(R0, R1, 0xFFFFFFFF)
+		++ difference_constant(R2, R3, 0x300)
+		++ difference_constant(R2, R3, 0xFFFFFF00)
+		++ kept_constant(R4, R5, 0xFF)
+		++ kept_constant(R4, R5, 0xFFFFFF00)
+		++ masked(OR)(R6, R7, 0x80000000)
+		++ masked(XOR)(R8, R9, 0x3FC)
+}
+
+ideal fn widths() -> list(Byte) {
+	zero_extend(R0, R1, 1)
+		++ zero_extend(R2, R3, 2)
+		++ zero_extend(R4, R5, 4)
+		++ sign_extend(R6, R7, 1)
+		++ sign_extend(R8, R9, 2)
+		++ sign_extend(R0, R1, 4)
+		++ copy(R0, R1, 1)
+		++ copy(R2, R3, 2)
+		++ copy(R4, R5, 4)
+		++ copy(Q0, Q1, 8)
+		++ copy(Q2, R3, 4)
+		++ copy(R4, Q5, 4)
+		++ copy(Q6, Q7, 16)
+		++ constant(R0, 0x12345)
+		++ constant(Q1, 0)
+		++ constant(Q2, 0x3F800000)
+}
+
+ideal fn memory() -> list(Byte) {
+	load(R0, R1, 0, 1)
+		++ load(R2, R3, 4095, 1)
+		++ load(R4, R5, 0, 2)
+		++ load(R6, R7, 255, 2)
+		++ load(R8, R9, 256, 2)
+		++ load(R0, R1, 8, 4)
+		++ load(R2, R3, 4096, 4)
+		++ load(R2, R3, -8, 4)
+		++ store(R0, R1, 0, 1)
+		++ store(R2, R3, 6, 2)
+		++ store(R4, R5, 4092, 4)
+		++ store(R6, R7, 70000, 4)
+		++ load(Q0, R1, 0, 4)
+		++ load(Q1, R2, 1020, 8)
+		++ load(Q2, R3, 1024, 8)
+		++ load(Q3, R4, 2, 4)
+		++ load(Q4, R5, 0, 16)
+		++ load(Q5, R6, 32, 16)
+		++ store(Q0, R1, 4, 4)
+		++ store(Q1, R2, -8, 8)
+		++ store(Q6, R3, 0, 16)
+		++ load_frame(R0, -8, 4)
+		++ load_frame(R1, 8, 1)
+		++ store_frame(R2, -300, 2)
+		++ store_frame(Q3, -16, 8)
+		++ frame_address(R4, -24)
+		++ store_constant(R5, 4, 4, 0)
+		++ store_constant(R5, 8, 1, 255)
+		++ store_frame_constant(-12, 4, 0x12345678)
+		++ add_constant(R0, R1, 0)
+		++ add_constant(R2, R3, 12)
+		++ element(R0, R1, R2, 1)
+		++ element(R3, R4, R5, 4)
+		++ element(R6, R7, R8, 16)
+		++ element(R0, R1, R2, 12)
+		++ element(R0, R1, R2, 100000)
+		++ constant_ahead(R0, 4, 64)
+		++ data_address(R1, 128)
+}
+
+ideal fn jumps() -> list(Byte) {
+	jump(0)
+		++ jump(16)
+		++ jump(-8)
+		++ call(0)
+		++ call(-20)
+		++ call_register(R4)
+		++ jump_if_zero(R0, 8)
+		++ jump_unless_zero(R1, -12)
+		++ jump_if_zero_at(R2, 4, 4, 8)
+		++ jump_unless_zero_at(R3, 0, 1, 8)
+		++ move_unless_zero(R4, R5, R6)
+		++ unless(EQUAL, 4)(R0, R1, 8)
+		++ unless(BELOW, 4)(R2, R3, 8)
+		++ unless(LESS, 1)(R4, R5, 8)
+		++ unless(GREATER, 2)(R6, R7, 8)
+		++ unless_constant(ABOVE, 4)(R0, 10, 8)
+		++ unless_constant(UNEQUAL, 4)(R1, 0xFFFFFFFF, 8)
+		++ unless_clear(R2, 8)
+		++ address_ahead(R3, 4)
+}
+
+ideal fn flags() -> list(Byte) {
+	comparison(EQUAL, 4)(R0, R1, R2)
+		++ comparison(UNEQUAL, 4)(R0, R1, R2)
+		++ comparison(BELOW, 4)(R3, R4, R5)
+		++ comparison(BELOW_OR_EQUAL, 4)(R3, R4, R5)
+		++ comparison(ABOVE, 4)(R6, R7, R8)
+		++ comparison(ABOVE_OR_EQUAL, 4)(R6, R7, R8)
+		++ comparison(LESS, 4)(R0, R1, R2)
+		++ comparison(LESS_OR_EQUAL, 2)(R0, R1, R2)
+		++ comparison(GREATER, 1)(R0, R1, R2)
+		++ comparison(GREATER_OR_EQUAL, 4)(R0, R1, R2)
+		++ comparison_constant(EQUAL, 4)(R0, R1, 0)
+		++ comparison_constant(LESS, 4)(R0, R1, 0xFFFFFFFF)
+		++ flip(R0, R1)
+}
+
+ideal fn frames() -> list(Byte) {
+	enter(0)
+		++ enter(16)
+		++ enter(4096)
+		++ enter(70000)
+		++ leave()
+		++ system_call(4)
+		++ system_call(322)
+		++ TRAP
+}
+
+ideal fn integers() -> list(Byte) {
+	arithmetic(ADD)(R0, R1, R2)
+		++ arithmetic(SUB)(R3, R4, R5)
+		++ arithmetic(AND)(R6, R7, R8)
+		++ arithmetic(OR)(R9, R0, R1)
+		++ arithmetic(XOR)(R2, R3, R4)
+		++ multiply(R0, R1, R2)
+		++ high_product(R3, R4, R5)
+		++ divide(R0, R1, R2)
+		++ remainder(R3, R4, R5)
+		++ divide_signed(4, false)(R0, R1, R2)
+		++ divide_signed(1, true)(R3, R4, R5)
+		++ shift_by(SHIFT_LEFT)(R0, R1, R2)
+		++ shift_by(SHIFT_RIGHT)(R3, R4, R5)
+		++ shift_right_signed(4)(R0, R1, R2)
+		++ shift_right_signed(2)(R3, R4, R5)
+		++ shift_constant(SHIFT_LEFT)(R0, R1, 3)
+		++ shift_constant(SHIFT_RIGHT)(R2, R3, 31)
+		++ shift_constant(SHIFT_LEFT)(R4, R5, 0)
+		++ shift_constant(SHIFT_RIGHT)(R4, R5, 32)
+		++ shift_right_signed_constant(4)(R6, R7, 5)
+		++ shift_right_signed_constant(1)(R8, R9, 40)
+		++ complement(R0, R1)
+		++ negate(R2, R3)
+		++ rotation(true)(R0, R1, R2)
+		++ rotation(false)(R3, R4, R5)
+		++ rotation_constant(true)(R0, R1, 8)
+		++ rotation_constant(false)(R2, R3, 8)
+		++ rotation_constant(false)(R4, R5, 32)
+		++ widen_signed(1)(R0, R1)
+		++ leading(R0, R1)
+		++ lowest_bit(R2, R3)
+		++ zeros_below(1)(R0, R1)
+		++ zeros_below(2)(R0, R1)
+		++ zeros_above(1)(R2, R3)
+		++ zeros_above(2)(R2, R3)
+		++ carried(COMPARE_NEGATED, ADD_WITH_CARRY)(R0, R1, R2, R3, R4)
+		++ carried(COMPARE, SUB_WITH_CARRY)(R0, R1, R2, R3, R4)
+		++ high_of_product(R0, R1, R2, R3, R4)
+		++ ordered(BELOW)(R0, R1, R2, R3, R4)
+		++ ordered(LESS)(R0, R1, R2, R3, R4)
+		++ alike(EQUAL)(R0, R1, R2, R3, R4)
+}
+
+ideal fn fractions() -> list(Byte) {
+	float_arithmetic(FLOAT_ADD, 4)(Q0, Q1, Q2)
+		++ float_arithmetic(FLOAT_ADD, 8)(Q3, Q4, Q5)
+		++ float_arithmetic(FLOAT_SUB, 4)(Q6, Q7, Q0)
+		++ float_arithmetic(FLOAT_SUB, 8)(Q0, Q1, Q2)
+		++ float_arithmetic(FLOAT_MUL, 4)(Q0, Q1, Q2)
+		++ float_arithmetic(FLOAT_MUL, 8)(Q0, Q1, Q2)
+		++ float_arithmetic(FLOAT_DIV, 4)(Q0, Q1, Q2)
+		++ float_arithmetic(FLOAT_DIV, 8)(Q0, Q1, Q2)
+		++ float_alone(FLOAT_ABSOLUTE, 4)(Q0, Q1)
+		++ float_alone(FLOAT_ABSOLUTE, 8)(Q0, Q1)
+		++ float_alone(FLOAT_NEGATE, 4)(Q2, Q3)
+		++ float_alone(FLOAT_NEGATE, 8)(Q2, Q3)
+		++ float_alone(FLOAT_ROOT, 4)(Q4, Q5)
+		++ float_alone(FLOAT_ROOT, 8)(Q4, Q5)
+		++ float_alone(FLOAT_MOVE, 8)(Q6, Q7)
+		++ float_compare(Q0, Q1, 4)
+		++ float_compare(Q2, Q3, 8)
+		++ float_pick(BELOW, 8)(Q0, Q1, Q2)
+		++ float_pick(GREATER, 4)(Q0, Q0, Q2)
+		++ float_pick(GREATER, 4)(Q2, Q0, Q2)
+		++ float_order(EQUAL, 8)(R0, Q1, Q2)
+		++ float_order(BELOW, 4)(R0, Q1, Q2)
+		++ float_unless(GREATER, 8)(Q0, Q1, 8)
+		++ float_to_integer(8, true)(R0, Q1)
+		++ float_to_integer(8, false)(R0, Q1)
+		++ float_to_integer(4, true)(R0, Q1)
+		++ float_to_integer(4, false)(R0, Q1)
+		++ integer_to_float(4, true, 8)(Q0, R1)
+		++ integer_to_float(4, false, 8)(Q0, R1)
+		++ integer_to_float(4, true, 4)(Q0, R1)
+		++ integer_to_float(4, false, 4)(Q0, R1)
+		++ integer_to_float(1, true, 8)(Q0, R1)
+		++ integer_to_float(2, false, 4)(Q0, R1)
+		++ float_resize(4)(Q0, Q1)
+		++ float_resize(8)(Q0, Q1)
+}
+
+ideal fn rows() -> list(Byte) {
+	constants()
+		++ sums()
+		++ widths()
+		++ memory()
+		++ jumps()
+		++ flags()
+		++ frames()
+		++ integers()
+		++ fractions()
+		++ copy_forward(R2, R3, R9)
+		++ fill_forward(R2, R3, R9)
+}
+
+ideal fn marked() -> list(Byte) {
+	let table = "encodings start" ++ [0] ++ rows() ++ "encodings end";
+	table ++ zeros(ROOM - table.len())
+}
+
+const ROOM: Integer = 4096;
+const ROWS: array(u8, 4096) = marked();
+
+fn main() {
+	let total: u64 = 0;
+	for i in 0..4096 {
+		total += ROWS[i].into_u64();
+	}
+	print("{total}\n");
+}

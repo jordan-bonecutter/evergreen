@@ -1,0 +1,142 @@
+use machine::{asm::*, float_ops::{float_constant, float_copy}, register::*};
+
+ideal fn pointer_size() -> Integer {
+	4
+}
+
+ideal fn block_size() -> Integer {
+	16
+}
+
+ideal fn registers() -> list(Register) {
+	[R0, R1, R4, R5, R6, R7, R8, R9, R3, R2]
+}
+
+ideal fn float_registers() -> list(Register) {
+	[Q0, Q1, Q2, Q3, Q4, Q5, Q6]
+}
+
+ideal fn constant(to: Register, value: Integer) -> list(Byte) {
+	if to.float {
+		return float_constant(to, value);
+	}
+	mov_ri(to, value)
+}
+
+ideal fn copy(to: Register, from: Register, size: Integer) -> list(Byte) {
+	if to.float || from.float {
+		return float_copy(to, from, size);
+	}
+	zero_extend(to, from, size)
+}
+
+ideal fn load_frame(to: Register, offset: Integer, size: Integer) -> list(Byte) {
+	access(true, to, FP, offset, size)
+}
+
+ideal fn store_frame(from: Register, offset: Integer, size: Integer) -> list(Byte) {
+	access(false, from, FP, offset, size)
+}
+
+ideal fn frame_address(to: Register, offset: Integer) -> list(Byte) {
+	add_ri(to, FP, offset)
+}
+
+ideal fn load(to: Register, pointer: Register, offset: Integer, size: Integer) -> list(Byte) {
+	access(true, to, pointer, offset, size)
+}
+
+ideal fn store(from: Register, pointer: Register, offset: Integer, size: Integer) -> list(Byte) {
+	access(false, from, pointer, offset, size)
+}
+
+ideal fn store_constant(pointer: Register, offset: Integer, size: Integer, value: Integer) -> list(
+	Byte
+) {
+	mov_ri(LR, value) ++ access(false, LR, pointer, offset, size)
+}
+
+ideal fn store_frame_constant(offset: Integer, size: Integer, value: Integer) -> list(Byte) {
+	store_constant(FP, offset, size, value)
+}
+
+ideal fn add_constant(to: Register, from: Register, value: Integer) -> list(Byte) {
+	if value == 0 { mov_rr(to, from) } else { add_ri(to, from, value) }
+}
+
+ideal fn power(size: Integer) -> Integer {
+	let found = -1;
+	for bits in 0..32 {
+		if size == 1 << bits {
+			found = bits;
+		}
+	}
+	found
+}
+
+ideal fn element(to: Register, pointer: Register, index: Register, size: Integer) -> list(Byte) {
+	let bits = if size <= 4 { power(size) } else { -1 };
+	if bits >= 0 {
+		return operate(ALWAYS, ADD, to, pointer, shift_of(index, SHIFT_LEFT, bits));
+	}
+	mov_ri(IP, size)
+		++ word(MULTIPLY_ADD | (to.code << 16) | (pointer.code << 12) | (IP.code << 8) | index.code)
+}
+
+ideal fn constant_ahead(to: Register, size: Integer, distance: Integer) -> list(Byte) {
+	address_ahead(IP, distance + 4) ++ access(true, to, IP, 0, size)
+}
+
+ideal fn data_address(to: Register, distance: Integer) -> list(Byte) {
+	address_ahead(to, distance)
+}
+
+ideal fn enter(frame: Integer) -> list(Byte) {
+	PUSH_FRAME ++ three(MOVE, FP, R0, SP) ++ add_ri(SP, SP, -frame)
+}
+
+ideal fn leave() -> list(Byte) {
+	three(MOVE, SP, R0, FP) ++ POP_FRAME
+}
+
+ideal fn call(distance: Integer) -> list(Byte) {
+	word(0xEB000000 | reach(distance))
+}
+
+ideal fn call_register(target: Register) -> list(Byte) {
+	word(0xE12FFF30 | target.code)
+}
+
+ideal fn jump(distance: Integer) -> list(Byte) {
+	jump_on(ALWAYS, distance)
+}
+
+ideal fn move_unless_zero(to: Register, from: Register, condition: Register) -> list(Byte) {
+	compare_constant(condition, 0) ++ move_if(UNEQUAL, to, from)
+}
+
+ideal fn jump_if_zero(condition: Register, distance: Integer) -> list(Byte) {
+	compare_constant(condition, 0) ++ jump_on(EQUAL, distance)
+}
+
+ideal fn jump_unless_zero(condition: Register, distance: Integer) -> list(Byte) {
+	compare_constant(condition, 0) ++ jump_on(UNEQUAL, distance)
+}
+
+ideal fn jump_if_zero_at(
+	pointer: Register,
+	offset: Integer,
+	size: Integer,
+	distance: Integer,
+) -> list(Byte) {
+	access(true, IP, pointer, offset, size) ++ jump_if_zero(IP, distance)
+}
+
+ideal fn jump_unless_zero_at(
+	pointer: Register,
+	offset: Integer,
+	size: Integer,
+	distance: Integer,
+) -> list(Byte) {
+	access(true, IP, pointer, offset, size) ++ jump_unless_zero(IP, distance)
+}

@@ -1,0 +1,75 @@
+use machine::{asm::*, register::*, types::*};
+
+const LOAD_WORD_AND_STEP: Integer = 0xE4900004;
+const STORE_WORD_AND_STEP: Integer = 0xE4800004;
+const LOAD_BYTE_AND_STEP: Integer = 0xE4D00001;
+const STORE_BYTE_AND_STEP: Integer = 0xE4C00001;
+
+ideal fn stepping(opcode: Integer, value: Register, at: Register) -> list(Byte) {
+	word(opcode | (at.code << 16) | (value.code << 12))
+}
+
+ideal fn count_down(count: Register, by: Integer) -> list(Byte) {
+	operate(ALWAYS, SUB | SET_FLAGS, count, count, IMMEDIATE | by)
+}
+
+/// Whole words while four bytes or more are left, then single bytes: `words` and `bytes` each
+/// move one and step their addresses.
+ideal fn stepped(count: Register, words: list(Byte), bytes: list(Byte)) -> list(Byte) {
+	let wide = words ++ count_down(count, 4);
+	let ask = compare_constant(count, 4);
+	let narrow = bytes ++ count_down(count, 1);
+	jump_on(ALWAYS, wide.len())
+		++ wide
+		++ ask
+		++ jump_on(ABOVE_OR_EQUAL, -wide.len() - ask.len() - 4)
+		++ compare_constant(count, 0)
+		++ jump_on(EQUAL, narrow.len() + 4)
+		++ narrow
+		++ jump_on(UNEQUAL, -narrow.len() - 4)
+}
+
+ideal fn copy_forward(to: Register, from: Register, count: Register) -> list(Byte) {
+	let bytes = stepping(LOAD_BYTE_AND_STEP, IP, from) ++ stepping(STORE_BYTE_AND_STEP, IP, to);
+	let words = stepping(LOAD_WORD_AND_STEP, IP, from) ++ stepping(STORE_WORD_AND_STEP, IP, to);
+	let all = stepped(count, words, bytes);
+	let narrow = bytes ++ count_down(count, 1);
+	let slow = compare_constant(count, 0)
+		++ jump_on(EQUAL, narrow.len() + 4)
+		++ narrow
+		++ jump_on(UNEQUAL, -narrow.len() - 4)
+		++ jump_on(ALWAYS, all.len());
+	three(SUB, IP, to, from)
+		++ compare_constant(IP, 4)
+		++ jump_on(ABOVE_OR_EQUAL, slow.len())
+		++ slow
+		++ all
+}
+
+ideal fn fill_forward(to: Register, value: Register, count: Register) -> list(Byte) {
+	let spread = operate(ALWAYS, OR, IP, value, shift_of(value, SHIFT_LEFT, 8))
+		++ operate(ALWAYS, OR, IP, IP, shift_of(IP, SHIFT_LEFT, 16));
+	spread
+		++ stepped(
+			count,
+			stepping(STORE_WORD_AND_STEP, IP, to),
+			stepping(STORE_BYTE_AND_STEP, value, to),
+		)
+}
+
+fn copy_bytes(
+	to: &mut array_head(u8 | shape(u8), n: ideal count),
+	from: &array_head(u8, n: ideal count),
+	count: usize,
+)
+	= register_op(copy_forward, operands: [R2, R3, R9]);
+
+fn move_bytes(
+	to: &mut array_head(u8 | shape(u8), n: ideal count),
+	from: &array_head(u8 | shape(u8), n: ideal count),
+	count: usize,
+)
+	= register_op(copy_forward, operands: [R2, R3, R9]);
+
+fn fill_bytes(to: &mut array_head(u8 | shape(u8), n: ideal count), value: u8, count: usize)
+	= register_op(fill_forward, operands: [R2, R3, R9]);

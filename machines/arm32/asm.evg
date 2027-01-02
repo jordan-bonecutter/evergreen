@@ -1,0 +1,293 @@
+use {core::bytes::little_endian, machine::register::*};
+
+const AND: Integer = 0x00000000;
+const XOR: Integer = 0x00200000;
+const SUB: Integer = 0x00400000;
+const SUB_FROM: Integer = 0x00600000;
+const ADD: Integer = 0x00800000;
+const ADD_WITH_CARRY: Integer = 0x00A00000;
+const SUB_WITH_CARRY: Integer = 0x00C00000;
+const TEST: Integer = 0x01100000;
+const COMPARE: Integer = 0x01500000;
+const COMPARE_NEGATED: Integer = 0x01700000;
+const OR: Integer = 0x01800000;
+const MOVE: Integer = 0x01A00000;
+const AND_NOT: Integer = 0x01C00000;
+const MOVE_NOT: Integer = 0x01E00000;
+const SET_FLAGS: Integer = 0x00100000;
+const IMMEDIATE: Integer = 0x02000000;
+
+const SHIFT_LEFT: Integer = 0;
+const SHIFT_RIGHT: Integer = 1;
+const SHIFT_RIGHT_SIGNED: Integer = 2;
+const ROTATE_RIGHT: Integer = 3;
+
+const MULTIPLY: Integer = 0xE0000090;
+const MULTIPLY_ADD: Integer = 0xE0200090;
+const MULTIPLY_LONG: Integer = 0xE0800090;
+const MULTIPLY_LONG_SIGNED: Integer = 0xE0C00090;
+const COUNT_LEADING_ZEROS: Integer = 0xE16F0F10;
+const REVERSE_BITS: Integer = 0xE6FF0F30;
+const EXTEND_BYTE: Integer = 0xE6EF0070;
+const EXTEND_HALF: Integer = 0xE6FF0070;
+const EXTEND_SIGNED_BYTE: Integer = 0xE6AF0070;
+const EXTEND_SIGNED_HALF: Integer = 0xE6BF0070;
+
+const EQUAL: Integer = 0;
+const UNEQUAL: Integer = 1;
+const ABOVE_OR_EQUAL: Integer = 2;
+const BELOW: Integer = 3;
+const NEGATIVE: Integer = 4;
+const NOT_NEGATIVE: Integer = 5;
+const ABOVE: Integer = 8;
+const BELOW_OR_EQUAL: Integer = 9;
+const GREATER_OR_EQUAL: Integer = 10;
+const LESS: Integer = 11;
+const GREATER: Integer = 12;
+const LESS_OR_EQUAL: Integer = 13;
+const ALWAYS: Integer = 14;
+
+const SYSTEM_CALL: list(Byte) = [0x00, 0x00, 0x00, 0xEF];
+const TRAP: list(Byte) = [0xF0, 0x00, 0xF0, 0xE7];
+const PUSH_FRAME: list(Byte) = [0x00, 0x48, 0x2D, 0xE9];
+const POP_FRAME: list(Byte) = [0x00, 0x88, 0xBD, 0xE8];
+
+ideal fn word(value: Integer) -> list(Byte) {
+	little_endian(value, 4)
+}
+
+/// One data-processing instruction: `operand` is its low twelve bits, a register with its
+/// shift, or `IMMEDIATE` and a rotated byte.
+ideal fn operate(
+	condition: Integer,
+	opcode: Integer,
+	to: Register,
+	a: Register,
+	operand: Integer,
+) -> list(Byte) {
+	word((condition << 28) | opcode | (a.code << 16) | (to.code << 12) | operand)
+}
+
+ideal fn three(opcode: Integer, to: Register, a: Register, b: Register) -> list(Byte) {
+	operate(ALWAYS, opcode, to, a, b.code)
+}
+
+ideal fn shift_of(b: Register, kind: Integer, count: Integer) -> Integer {
+	(count << 7) | (kind << 5) | b.code
+}
+
+ideal fn shifted_by(b: Register, kind: Integer, count: Register) -> Integer {
+	(count.code << 8) | (kind << 5) | 0x10 | b.code
+}
+
+ideal fn rotated_left(value: Integer, by: Integer) -> Integer {
+	((value << by) | (value >> (32 - by))) & 0xFFFFFFFF
+}
+
+/// `value` as the operand of an instruction that takes a byte rotated right by an even count,
+/// or -1 when it is no such byte.
+ideal fn immediate(value: Integer) -> Integer {
+	let found = -1;
+	for turn in 0..16 {
+		let byte = rotated_left(value, 2 * turn);
+		if found < 0 && byte < 256 {
+			found = IMMEDIATE | (turn << 8) | byte;
+		}
+	}
+	found
+}
+
+ideal fn mov_rr(to: Register, from: Register) -> list(Byte) {
+	if to.code == from.code {
+		return [];
+	}
+	three(MOVE, to, R0, from)
+}
+
+ideal fn wide_move(to: Register, half: Integer, high: Boolean) -> list(Byte) {
+	word(
+		(if high { 0xE3400000 } else { 0xE3000000 })
+			| ((half >> 12) << 16)
+			| (to.code << 12)
+			| (half & 0xFFF)
+	)
+}
+
+ideal fn mov_ri(to: Register, value: Integer) -> list(Byte) {
+	let bits = value & 0xFFFFFFFF;
+	let plain = immediate(bits);
+	if plain >= 0 {
+		return operate(ALWAYS, MOVE, to, R0, plain);
+	}
+	let inverted = immediate(bits ^ 0xFFFFFFFF);
+	if inverted >= 0 {
+		return operate(ALWAYS, MOVE_NOT, to, R0, inverted);
+	}
+	let low = wide_move(to, bits & 0xFFFF, false);
+	if bits >> 16 == 0 { low } else { low ++ wide_move(to, bits >> 16, true) }
+}
+
+ideal fn add_ri(to: Register, from: Register, value: Integer) -> list(Byte) {
+	let size = if value < 0 { -value } else { value };
+	let opcode = if value < 0 { SUB } else { ADD };
+	let near = immediate(size);
+	if near >= 0 {
+		return operate(ALWAYS, opcode, to, from, near);
+	}
+	mov_ri(IP, size) ++ three(opcode, to, from, IP)
+}
+
+ideal fn zero_extend(to: Register, from: Register, size: Integer) -> list(Byte)
+	where size == 1 || size == 2 || size == 4
+{
+	if size == 4 {
+		return mov_rr(to, from);
+	}
+	word((if size == 2 { EXTEND_HALF } else { EXTEND_BYTE }) | (to.code << 12) | from.code)
+}
+
+ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
+	where size == 1 || size == 2 || size == 4
+{
+	if size == 4 {
+		return mov_rr(to, from);
+	}
+	word(
+		(if size == 2 { EXTEND_SIGNED_HALF } else { EXTEND_SIGNED_BYTE })
+			| (to.code << 12)
+			| from.code
+	)
+}
+
+/// The register field of a scalar in a quad register: `S`4n and `D`2n are both written 2n.
+ideal fn scalar(register: Register) -> Integer {
+	if !register.float || register.code > 7 {
+		fail("only the quad registers below Q8 hold a single or a double");
+	}
+	2 * register.code
+}
+
+/// The three fields that name a quad register in a NEON instruction, each shifted to its place:
+/// `D:Vd` at 22 and 12, `N:Vn` at 7 and 16, `M:Vm` at 5 and 0.
+ideal fn quad(register: Register, high: Integer, low: Integer) -> Integer {
+	if !register.float {
+		fail("a NEON instruction takes quad registers");
+	}
+	((register.code >> 3) << high) | (((2 * register.code) & 15) << low)
+}
+
+ideal fn float_access(
+	loading: Boolean,
+	value: Register,
+	base: Register,
+	offset: Integer,
+	size: Integer,
+) -> list(Byte) {
+	let distance = if offset < 0 { -offset } else { offset };
+	if size == 16 {
+		let from = if offset == 0 { base } else { IP };
+		let address = if offset == 0 { [] } else { add_ri(IP, base, offset) };
+		return address
+			++ word(
+				(if loading { 0xF4200A0F } else { 0xF4000A0F })
+					| (from.code << 16)
+					| quad(value, 22, 12)
+			);
+	}
+	if size != 4 && size != 8 {
+		fail("no float register holds ", size, " bytes");
+	}
+	let kind = (if loading { 0xED100A00 } else { 0xED000A00 })
+		| (if size == 8 { 0x100 } else { 0 })
+		| (scalar(value) << 12);
+	if offset % 4 == 0 && distance <= 1020 {
+		return word(
+			kind | (if offset < 0 { 0 } else { 0x800000 }) | (base.code << 16) | (distance / 4)
+		);
+	}
+	add_ri(IP, base, offset) ++ word(kind | 0x800000 | (IP.code << 16))
+}
+
+ideal fn access(
+	loading: Boolean,
+	value: Register,
+	base: Register,
+	offset: Integer,
+	size: Integer,
+) -> list(Byte) {
+	if value.float {
+		return float_access(loading, value, base, offset, size);
+	}
+	if size != 1 && size != 2 && size != 4 {
+		fail("no register of this kind holds ", size, " bytes");
+	}
+	let distance = if offset < 0 { -offset } else { offset };
+	let fields = (if offset < 0 { 0 } else { 0x800000 })
+		| (if loading { 0x100000 } else { 0 })
+		| (base.code << 16)
+		| (value.code << 12);
+	if size == 2 && distance < 256 {
+		return word(0xE14000B0 | fields | ((distance >> 4) << 8) | (distance & 15));
+	}
+	if size != 2 && distance < 4096 {
+		return word(0xE5000000 | fields | (if size == 1 { 0x400000 } else { 0 }) | distance);
+	}
+	if value.code == IP.code && !loading {
+		fail("a store this far from its base needs the register it stores");
+	}
+	add_ri(IP, base, offset) ++ access(loading, value, IP, 0, size)
+}
+
+/// The offset field of a branch whose target lies `distance` bytes past its end.
+ideal fn reach(distance: Integer) -> Integer {
+	let offset = distance - 4;
+	if offset >= 0x2000000 || offset < -0x2000000 {
+		fail("a jump of ", offset, " bytes is beyond the reach of its instruction");
+	}
+	(offset >> 2) & 0xFFFFFF
+}
+
+ideal fn jump_on(condition: Integer, distance: Integer) -> list(Byte) {
+	word((condition << 28) | 0x0A000000 | reach(distance))
+}
+
+/// The address `distance` bytes past the end of these three instructions.
+ideal fn address_ahead(to: Register, distance: Integer) -> list(Byte) {
+	let offset = (distance - 4) & 0xFFFFFFFF;
+	wide_move(to, offset & 0xFFFF, false)
+		++ wide_move(to, offset >> 16, true)
+		++ three(ADD, to, PC, to)
+}
+
+ideal fn compare(left: Register, right: Register, bytes: Integer) -> list(Byte) {
+	if bytes == 4 {
+		return three(COMPARE, R0, left, right);
+	}
+	sign_extend(IP, left, bytes) ++ sign_extend(LR, right, bytes) ++ three(COMPARE, R0, IP, LR)
+}
+
+ideal fn compare_constant(left: Register, value: Integer) -> list(Byte) {
+	let plain = immediate(value);
+	if plain >= 0 {
+		return operate(ALWAYS, COMPARE, R0, left, plain);
+	}
+	let negated = immediate((0x100000000 - value) & 0xFFFFFFFF);
+	if negated >= 0 && value <= 0xFFFFFFFF {
+		return operate(ALWAYS, COMPARE_NEGATED, R0, left, negated);
+	}
+	[]
+}
+
+ideal fn set(condition: Integer, to: Register) -> list(Byte) {
+	operate(ALWAYS, MOVE, to, R0, IMMEDIATE) ++ operate(condition, MOVE, to, R0, IMMEDIATE | 1)
+}
+
+ideal fn move_if(condition: Integer, to: Register, from: Register) -> list(Byte) {
+	operate(condition, MOVE, to, R0, from.code)
+}
+
+/// A system call keeps `R7`, which carries its number, as the kernel keeps every register but
+/// `R0`.
+ideal fn system_call(number: Integer) -> list(Byte) {
+	three(MOVE, IP, R0, R7) ++ mov_ri(R7, number) ++ SYSTEM_CALL ++ three(MOVE, R7, R0, IP)
+}
