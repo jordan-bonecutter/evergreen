@@ -101,7 +101,8 @@ Each of their methods is a C entry, a generic function of `M` and `A`.
 
 The font is `font.ttf` beside the executable; `examples/ios/ipa.sh` puts
 Liberation Sans there. The session has no `Driven` tasks yet (those wait on
-`epoll`; iOS has `kqueue`), so an app's `work` and `listens` are not run.
+`epoll`; iOS has `kqueue`), so its `start` is given no `Tasks` and an iOS
+app starts no work beside its page.
 
 `std::ui::gles` is shared with Android as is: `gles.evg` and the `gl_*`
 handles live in `platforms/parts/gles`, a declared parent of both platforms,

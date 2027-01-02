@@ -1,0 +1,43 @@
+use std::{async::waker::Waker, mem::replace, result::Result};
+
+/// What the ends of a channel share: the values sent and not yet taken, oldest first, whether
+/// each side is still there, and the receiver's `Waker` while it waits.
+type Line<T> = struct {
+	items: Vec<T>;
+	sending: bool;
+	receiving: bool;
+	waiting: Option<Waker>;
+};
+
+/// What a receiver finds in a line with nothing to take: nothing yet, or nothing ever again,
+/// every sender being gone.
+type Quiet = pattern { Empty, Closed };
+
+impl<T> Line<T> {
+	fn new() -> Self {
+		Self {
+			items: Vec<T>::new(),
+			sending: true,
+			receiving: true,
+			waiting: Option<Waker>::None(),
+		}
+	}
+
+	/// Adds `value` and gives the waker of a receiver that waits for it, or gives `value` back
+	/// when the receiver is gone.
+	mut method& push(value: T) -> Result<Option<Waker>, T> {
+		if !self.receiving {
+			return Result::Err(value);
+		}
+		self.items.push(value);
+		Result::Ok(replace(Option<Waker>)(&mut self.waiting, Option<Waker>::None()))
+	}
+
+	/// Gives every value sent so far, leaving `spare`, an empty vector, to be filled next.
+	mut method& pull(spare: Vec<T>) -> Result<Vec<T>, (Vec<T>, Quiet)> {
+		if self.items.len != 0 {
+			return Result::Ok(replace(Vec<T>)(&mut self.items, spare));
+		}
+		Result::Err((spare, if self.sending { Quiet::Empty() } else { Quiet::Closed() }))
+	}
+}

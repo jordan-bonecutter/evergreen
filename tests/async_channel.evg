@@ -1,0 +1,116 @@
+use std::{
+	async::{
+		block_on::block_on,
+		channel::{Channel, receiver::Receiver, sender::Sender},
+		either::Either,
+		executor::Executor,
+		future::Future,
+		repeat::repeat,
+		sleep::sleep,
+		step::Step,
+		virtual_time::VirtualTime,
+	},
+	time::{duration::Nanoseconds, instant::Instant},
+};
+
+type Count = struct {
+	receiver: Receiver<usize>;
+	total: usize;
+};
+
+type Told = pattern { Counted(usize), Relayed(usize) };
+
+fn counting(receiver: Receiver<usize>) -> impl Future {
+	repeat(Count { receiver: receiver, total: 0 }, fn(count: Count) -> infer {
+		let total = count.total;
+		count.receiver.next().map(fn(got: (Receiver<usize>, Option<usize>)) -> Step<Count, Told> {
+			let (receiver, value) = got;
+			match value {
+				Some(value) => {
+					print("counted {value}\n");
+					Step::Again(Count { receiver: receiver, total: total + value })
+				}
+				None => Step::Done(Told::Counted(total)),
+			}
+		})
+	})
+}
+
+fn relaying(sender: Sender<usize>) -> impl Future {
+	sleep(Nanoseconds { count: 50 }).map(fn(woke: Instant) -> Told {
+		let sent = sender.send(100) is Ok && sender.send(200) is Ok;
+		print("relayed at {woke.nanoseconds}: {sent}\n");
+		Told::Relayed(2)
+	})
+}
+
+fn flat(done: Option<Either<Told, Told>>) -> Option<Told> {
+	match done? {
+		Left(told) => Option::Some(told),
+		Right(told) => Option::Some(told),
+	}
+}
+
+fn back(sent: Result<(), String>) -> String {
+	match sent {
+		Ok(nothing) => "nothing".into(),
+		Err(value) => value,
+	}
+}
+
+fn said(told: Option<Told>) -> String {
+	match told {
+		Some(told) => match told {
+			Counted(total) => "counted {total} in all".into(),
+			Relayed(count) => "relayed {count}".into(),
+		},
+		None => "nothing".into(),
+	}
+}
+
+fn main() {
+	let (sender, receiver) = Channel<usize>::open();
+	let executor = Executor<Either<returnof(counting), returnof(relaying)>, VirtualTime>::new(
+		VirtualTime::new()
+	);
+	let counter = executor.spawn(Either::Left(counting(receiver)));
+	print("ready before a send: {said(flat(executor.ready()))}\n");
+	sender.send(1).or_panic();
+	sender.send(2).or_panic();
+	print("ready after two: {said(flat(executor.ready()))}\n");
+	executor.spawn(Either::Right(relaying(sender.clone())));
+	print("next: {said(flat(executor.next()))}\n");
+	sender.send(4).or_panic();
+	{
+		let last = sender;
+	}
+	print("next: {said(flat(executor.next()))}\n");
+	print("next: {said(flat(executor.next()))}\n");
+	let (feed, fed) = Channel<String>::open();
+	feed.send("kept".into()).or_panic();
+	print(
+		"try_receive: {fed.try_receive().or("none".into())}, then {fed.try_receive().or("none".into())}\n"
+	);
+	feed.send("waited for".into()).or_panic();
+	let (fed, got) = block_on(fed.next(), &mut VirtualTime::new());
+	print("block_on: {got.or("none".into())}\n");
+	{
+		let dropped = fed;
+	}
+	print("closed: {feed.is_closed()}, sent back: {back(feed.send("back".into()))}\n");
+	let (tasks, cancelled) = Channel<usize>::open();
+	let waiting = Executor<returnof(counting), VirtualTime>::new(VirtualTime::new());
+	let task = waiting.spawn(counting(cancelled));
+	waiting.ready();
+	let first = {
+		let stopped = waiting.cancel(task);
+		stopped is Some
+	};
+	let again = {
+		let stopped = waiting.cancel(task);
+		stopped is Some
+	};
+	print(
+		"cancelled: {first}, again: {again}, left {waiting.len()}, closed: {tasks.is_closed()}\n"
+	);
+}

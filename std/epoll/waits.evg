@@ -1,0 +1,26 @@
+use std::{async::context::Context, io::io_error::IoError, result::Result};
+
+/// Something on the epoll reactor whose reads and writes never block: a call that would have
+/// blocked is instead waited for. `fill` and `write_all` take anything that is one and is a
+/// `Read` or a `Write`: a `Stream`, either half of one, a pipe's end.
+trait Waits {
+	/// `done` when it is an answer. When it is an `Err` whose `would_block()` is true, asks
+	/// `context` to wake the running task once the call is worth making again, and gives `None`.
+	mut method& settle<T>(
+		context: &mut Context,
+		done: Result<T, IoError>,
+	) -> Option<Result<T, IoError>>;
+}
+
+/// `done` when it is an answer, and `None` when it is the error of a call that would have
+/// blocked, which is waited for and not told.
+fn answered<T>(done: Result<T, IoError>) -> Option<Result<T, IoError>> {
+	if done is Ok {
+		return Option::Some(done);
+	}
+	let error = done as Err;
+	if error.would_block() {
+		return Option::None();
+	}
+	Option::Some(Result<T, IoError>::Err(error))
+}

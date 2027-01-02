@@ -1,0 +1,35 @@
+use std::{mem::replace, ops::clone::Clone, sync::{arc::Arc, spin::Spin}};
+
+/// A way to have the page drawn again without an update: a task that put a new picture where
+/// the page already shows one, a frame of a video, asks, and the next frame is drawn from the
+/// view the page already has. Every copy asks the same page; what an update changes needs none
+/// of this, since a message is followed by a frame.
+type Redraw = struct {
+	asked: Arc<Spin<bool>>;
+};
+
+impl Redraw {
+	fn new() -> Self {
+		Self { asked: Arc<Spin<bool>>::new(Spin<bool>::new(false)) }
+	}
+
+	/// Asks for a frame; asking again before it is drawn asks for the same one.
+	method& ask() {
+		Spin<bool>::with(self.asked.view(), fn(asked: &mut bool) {
+			*asked = true;
+		});
+	}
+
+	/// Whether a frame was asked for since the last call.
+	method& taken() -> bool {
+		Spin<bool>::with(self.asked.view(), fn(asked: &mut bool) -> bool {
+			replace(bool)(asked, false)
+		})
+	}
+}
+
+impl Clone for Redraw {
+	method& clone() -> Self {
+		Self { asked: self.asked.clone() }
+	}
+}

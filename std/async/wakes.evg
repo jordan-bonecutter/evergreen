@@ -1,0 +1,51 @@
+use std::{async::task::Task, ops::clone::Clone, sync::{arc::Arc, spin::Spin}};
+
+/// The tasks of one executor that something other than its reactor has woken: a value sent into
+/// a channel one of them waits on. Every `Waker` of the executor's tasks holds these, and the
+/// executor takes them before each wait, so a task woken here is polled without a system call.
+///
+/// They are one thread's: a wake from another thread is kept, and seen only when the executor
+/// next looks, since nothing here ends a reactor's wait. What crosses threads is a
+/// `std::sync::channel`, whose `Event` a reactor watches.
+type Wakes = struct {
+	tasks: Arc<Spin<Vec<Task>>>;
+};
+
+impl Wakes {
+	fn new() -> Self {
+		Self { tasks: Arc<Spin<Vec<Task>>>::new(Spin<Vec<Task>>::new(Vec<Task>::new())) }
+	}
+
+	/// Has `task` polled again when its executor next takes its turn.
+	method& wake(task: Task) {
+		Spin<Vec<Task>>::with(self.tasks.view(), fn(tasks: &mut Vec<Task>) {
+			tasks.push(task);
+		});
+	}
+
+	/// Whether a task was woken and not taken yet.
+	method& waiting() -> bool {
+		Spin<Vec<Task>>::with(self.tasks.view(), fn(tasks: &mut Vec<Task>) -> bool {
+			tasks.len != 0
+		})
+	}
+
+	/// Moves the woken tasks onto `woken`, in the order they were woken, and says whether there
+	/// were any.
+	method& take(woken: &mut Vec<Task>) -> bool {
+		Spin<Vec<Task>>::with(self.tasks.view(), fn(tasks: &mut Vec<Task>) -> bool {
+			for task in tasks.iter() {
+				woken.push(*task);
+			}
+			let any = tasks.len != 0;
+			tasks.clear();
+			any
+		})
+	}
+}
+
+impl Clone for Wakes {
+	method& clone() -> Self {
+		Self { tasks: self.tasks.clone() }
+	}
+}

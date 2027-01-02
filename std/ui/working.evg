@@ -1,0 +1,121 @@
+use std::{
+	async::{
+		channel::{Channel, receiver::Receiver},
+		executor::Executor,
+		future::Future,
+		reactor::Reactor,
+		task::Task,
+	},
+	sync::{arc::Arc, spin::Spin},
+	ui::{
+		app::App,
+		job::Job,
+		native::stage::Stage,
+		order::{Order, Orders},
+		redraw::Redraw,
+		reversed::reversed,
+		running::Running,
+		tasks::Tasks,
+	},
+};
+
+/// The platform's side of an app's `Tasks`: the orders the app gave, the messages its tasks
+/// sent, and which of the executor's tasks each `Job` is. A platform that runs tasks keeps one
+/// beside its executor and calls `settle` after whatever may have woken a task or updated the
+/// app.
+type Working<M: Clone, W: Future> = struct {
+	tasks: Tasks<W>;
+	inbox: Receiver<M>;
+	running: Vec<(Job, Task)>;
+} where W::Out == M;
+
+impl<M, W> Working<M, W> where !lends_mut(M) && !lends_mut(W) {
+	fn new() -> Self {
+		let (told, inbox) = Channel<M>::open();
+		Self {
+			tasks: Tasks<W> {
+				orders: Arc<Spin<Orders<W>>>::new(
+					Spin<Orders<W>>::new(Orders<W> { waiting: Vec<Order<W>>::new(), next: 0 })
+				),
+				told: told,
+				drawn: Redraw::new(),
+			},
+			inbox: inbox,
+			running: Vec<(Job, Task)>::new(),
+		}
+	}
+
+	/// Starts and stops what the app ordered since the last call, and says whether it ordered
+	/// anything. A stopped task is dropped here, outside the app's update.
+	mut method& obey<R: Reactor>(executor: &mut Executor<Running<W>, R>) -> bool {
+		let orders = reversed<Order<W>>(self.tasks.ordered());
+		let any = orders.len != 0;
+		let next = orders.try_pop();
+		while next is Some {
+			match next as Some {
+				Start(started) => {
+					let job = started.job;
+					let task = executor.spawn(started);
+					self.running.push((job, task));
+				}
+				Stop(job) => {
+					let task = self.ended(job);
+					if task is Some {
+						let stopped = executor.cancel(task as Some);
+					}
+				}
+			}
+			next = orders.try_pop();
+		}
+		any
+	}
+
+	/// Drops every task still running, each where it waits and with all it owns, and what was
+	/// ordered and never started: the end of the tasks, before the app that started them goes.
+	mut method& end<R: Reactor>(executor: &mut Executor<Running<W>, R>) {
+		let unstarted = self.tasks.ordered();
+		let held = self.running.try_pop();
+		while held is Some {
+			let stopped = executor.cancel((held as Some).1);
+			held = self.running.try_pop();
+		}
+	}
+
+	/// Forgets `job` and gives the executor's task it was.
+	mut method& ended(job: Job) -> Option<Task> {
+		let at = self.running.rposition(fn(held: &const (Job, Task)) -> bool { held.0 == job })?;
+		let (job, task) = self.running.try_remove(at)?;
+		Option::Some(task)
+	}
+
+	/// Runs the app's tasks as far as they go without waiting: obeys its orders, polls what was
+	/// woken, and tells the app each message a task sent and the value of each task that is
+	/// done, each an update that may order more, until nothing is left to do.
+	mut method& settle<A: App<M>, R: Reactor>(
+		executor: &mut Executor<Running<W>, R>,
+		stage: &mut Stage<M, A>,
+	) {
+		let moved = true;
+		while moved {
+			moved = self.obey<R>(executor);
+			let done = executor.ready();
+			if done is Some {
+				let (job, message) = done as Some;
+				self.ended(job);
+				stage.tell(message);
+				moved = true;
+			}
+			let told = self.inbox.try_receive();
+			while told is Some {
+				stage.tell(told as Some);
+				moved = true;
+				told = self.inbox.try_receive();
+			}
+		}
+	}
+
+	/// Whether a task asked for the page to be drawn again since the last call.
+	method& redrawn() -> bool {
+		self.tasks.drawn.taken()
+	}
+}

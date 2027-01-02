@@ -1,0 +1,68 @@
+use std::{
+	async::{context::Context, sides::Sides, source::Source, task::Task},
+	epoll::{descriptor::Descriptor, joint::Joint, waits::{Waits, answered}},
+	io::{io_error::IoError, read::Read},
+	net::{address::Address, socket_addr_v4::SocketAddrV4},
+	result::Result,
+	sync::{arc::Arc, spin::Spin},
+};
+
+/// The half of a split `Stream` that is read, for one task to own while another owns the
+/// `WriteHalf`. It is watched for bytes and for the peer going, and is woken for nothing else:
+/// room to write wakes the other half's task. A read is as `Stream`'s: `Ok(0)` is the end of
+/// the peer's bytes. The socket closes when both halves are dropped.
+type ReadHalf<A: Address = SocketAddrV4> = struct {
+	socket: Arc<Descriptor>;
+	joint: Arc<Spin<Joint>>;
+	peer: A;
+};
+
+impl<A> ReadHalf<A> {
+	mut method& receive(
+		context: &mut Context,
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Option<Result<usize, IoError>> {
+		let received = self.socket.get().receive(into, room);
+		self.settle(context, received)
+	}
+}
+
+impl<A> Waits for ReadHalf<A> {
+	mut method& settle<T>(
+		context: &mut Context,
+		done: Result<T, IoError>,
+	) -> Option<Result<T, IoError>> {
+		let answer = answered(done);
+		if answer is Some {
+			return answer;
+		}
+		let source = Source(self.socket.get().descriptor);
+		let task = context.task;
+		let wanted = Spin<Joint>::with(self.joint.view(), fn(joint: &mut Joint) -> Option<Sides> {
+			joint.reader = Option::Some(task);
+			joint.wanted(source)
+		});
+		if wanted is Some {
+			context.wake_on_sides(wanted as Some);
+		}
+		Option::None()
+	}
+}
+
+impl<A> Read for ReadHalf<A> {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		self.socket.get().receive(into, room)
+	}
+}
+
+impl<A> Drop for ReadHalf<A> {
+	method drop() {
+		Spin<Joint>::with(self.joint.view(), fn(joint: &mut Joint) {
+			joint.reader = Option::None();
+		});
+	}
+}

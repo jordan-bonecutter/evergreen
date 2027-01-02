@@ -4,7 +4,7 @@ use std::{
 	ui::{
 		align::Align, app::App, colour::Colour, edges::Edges, environment::Environment,
 		event::Event, face::Face, fit::Fit, line::Line, node::Node, paint::Paint, place::Place,
-		text_style::TextStyle, web::outside::Outside,
+		text_style::TextStyle, tasks::Tasks,
 	},
 	url::url_str::UrlStr,
 	video::{error::Error, system::elementary},
@@ -16,6 +16,7 @@ const KIBIBYTE: usize = 1024;
 type Player = struct {
 	title: str;
 	state: State;
+	tasks: Tasks<Fetched>;
 };
 
 fn lettering(size: f32) -> TextStyle {
@@ -82,7 +83,6 @@ fn played(bytes: String) -> State {
 
 fn arrived(fetching: &mut Fetching, progress: Progress) -> Option<State> {
 	fetching.progress = progress;
-	fetching.asked = false;
 	if progress.end is None {
 		return Option::None();
 	}
@@ -96,16 +96,16 @@ fn arrived(fetching: &mut Fetching, progress: Progress) -> Option<State> {
 }
 
 impl Player {
-	fn new(url: UrlStr, title: str) -> Self {
+	/// The player of the video at `url`, whose download starts here: a task waits for each
+	/// arrival of it, and `update` starts the next while more is to come.
+	fn new(url: UrlStr, title: str, tasks: Tasks<Fetched>) -> Self {
 		let download = Download::start(url);
 		let progress = download.progress();
+		tasks.spawn(Fetched { arrival: download.after(progress.loaded) });
 		Self {
 			title: title,
-			state: State::Fetching(Fetching {
-				download: download,
-				progress: progress,
-				asked: false,
-			}),
+			state: State::Fetching(Fetching { download: download, progress: progress }),
+			tasks: tasks,
 		}
 	}
 
@@ -145,9 +145,14 @@ impl Player {
 impl App<Message> for Player {
 	mut method& update(message: Message, event: &Event, environment: &mut Environment) {
 		if self.state is Fetching && message is Arrived {
-			let next = arrived(&mut self.state as Fetching, message as Arrived);
+			let fetching = &mut self.state as Fetching;
+			let next = arrived(fetching, message as Arrived);
 			if next is Some {
 				self.state = next as Some;
+			} else {
+				self.tasks.spawn(Fetched {
+					arrival: fetching.download.after(fetching.progress.loaded)
+				});
 			}
 			return;
 		}
@@ -174,21 +179,5 @@ impl App<Message> for Player {
 					.with(words(reason.clone(), 14.0))
 			),
 		}
-	}
-}
-
-impl Outside for Player {
-	type Work = Fetched;
-
-	mut method& work() -> Option<Fetched> {
-		if !(self.state is Fetching) {
-			return Option::None();
-		}
-		let fetching = &mut self.state as Fetching;
-		if fetching.asked {
-			return Option::None();
-		}
-		fetching.asked = true;
-		Option::Some(Fetched { arrival: fetching.download.after(fetching.progress.loaded) })
 	}
 }

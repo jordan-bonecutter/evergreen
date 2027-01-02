@@ -2,15 +2,22 @@ use platform::serve::serve;
 use std::{
 	async::future::Future,
 	ui::{
-		android::{launch::Launch, outside::Outside, session::Session},
+		android::{java::Java, launch::Launch, session::Session},
 		app::App,
 		environment::Environment,
+		tasks::Tasks,
 	},
 };
 
-fn run<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>>(start: F)
-	where A::Work::Out == M && size_of(F) == 0
+/// Makes the program an Android activity that draws the app `start` makes: each time the
+/// activity is created `start` is given the environment, the `Tasks` the app starts work on, of
+/// a type `W` it names there (`Pending<M>` for none), and the activity's Java side. The app is
+/// dropped when the activity is destroyed, after its tasks.
+fn run<M: Clone, A: App<M>, W: Future, F: CallOnce<(&mut Environment, Tasks<W>, &const Java), A>,>(
+	start: F
+)
+	where W::Out == M && !lends_mut(M) && !lends_mut(W) && size_of(F) == 0
 	by {trustme}
 {
-	serve<Session<M, A>, Launch<M, A, F>>(Launch<M, A, F> { start: start });
+	serve<Session<M, A, W>, Launch<M, A, W, F>>(Launch<M, A, W, F> { start: start });
 }

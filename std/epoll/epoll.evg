@@ -1,6 +1,6 @@
 use platform::{epoll::*, epoll_event::EpollEvent, system::close};
 use std::{
-	async::{reactor::Reactor, source::Source, task::Task},
+	async::{reactor::Reactor, sides::Sides, source::Source, task::Task},
 	io::io_error::IoError,
 	result::Result,
 	time::{duration::Nanoseconds, instant::Instant},
@@ -10,6 +10,20 @@ const BATCH = 256;
 /// The longest wait `epoll_wait` takes in milliseconds, and its spelling of a wait with no end.
 const LONGEST = 0x7FFFFFFF;
 const FOREVER: isize = -1;
+/// What the kernel reports of a source whether it was asked or not: an error on it, and both
+/// directions closed. Either is news for both sides.
+const FAILED: u32 = 0x8;
+const HUNG_UP: u32 = 0x10;
+/// In an event's `task` or `spare`, a side nobody waits on. `spare` is 0 for a source watched
+/// whole, whose `task` is woken for anything, and otherwise the writer's task and one.
+const NOBODY: u32 = 0xFFFFFFFF;
+
+fn side(task: Option<Task>) -> u32 {
+	match task {
+		Some(task) => task.into_usize().into_u32_trunc(),
+		None => NOBODY,
+	}
+}
 
 type Epoll = struct {
 	descriptor: isize;
@@ -22,6 +36,22 @@ type Epoll = struct {
 fn milliseconds(patience: Nanoseconds) -> isize ensures 0 <= result {
 	let count = patience.count.max(0).min(LONGEST * 1000000);
 	((count + 999999) / 1000000).into_isize()
+}
+
+/// Pushes the tasks `event` is news for: the one task of a source watched whole, or of one
+/// watched by sides its reader for anything but room to write, and its writer for room, an error
+/// or a hang-up.
+fn news(event: &const EpollEvent, woken: &mut Vec<Task>) {
+	if event.spare == 0 {
+		woken.push(Task(event.task.into_usize()));
+		return;
+	}
+	if event.events & (READABLE | PEER_CLOSED | FAILED | HUNG_UP) != 0 && event.task != NOBODY {
+		woken.push(Task(event.task.into_usize()));
+	}
+	if event.events & (WRITABLE | FAILED | HUNG_UP) != 0 && event.spare != NOBODY {
+		woken.push(Task((event.spare - 1).into_usize()));
+	}
 }
 
 impl Epoll {
@@ -60,6 +90,21 @@ impl Reactor for Epoll {
 		}
 	}
 
+	mut method& watch_sides(sides: Sides) {
+		let reading: u32 = if sides.reader is Some { READABLE | PEER_CLOSED } else { 0 };
+		let writing: u32 = if sides.writer is Some { WRITABLE } else { 0 };
+		let writer = side(sides.writer);
+		let event = EpollEvent {
+			events: reading | writing | EDGE_TRIGGERED,
+			task: side(sides.reader),
+			spare: if writer == NOBODY { NOBODY } else { writer + 1 },
+		};
+		let descriptor = sides.source.into_isize();
+		if epoll_ctl(self.descriptor, ADD, descriptor, &event) < 0 {
+			epoll_ctl(self.descriptor, MODIFY, descriptor, &event);
+		}
+	}
+
 	mut method& wait(patience: Option<Nanoseconds>, woken: &mut Vec<Task>) {
 		let room = self.events.len;
 		if room == 0 {
@@ -71,7 +116,7 @@ impl Reactor for Epoll {
 			return;
 		}
 		for i in 0..count.into_usize() {
-			woken.push(Task(self.events[i].task.into_usize()));
+			news(&self.events[i], woken);
 		}
 	}
 }

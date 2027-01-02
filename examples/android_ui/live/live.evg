@@ -1,15 +1,19 @@
 use main::{dashboard::{DISPLAY, Dashboard}, message::Message, shown::{Shown, page}};
 use std::{
-	async::{future::Future, sleep::sleep},
+	async::{
+		channel::sender::Sender, future::Future, repeat::repeat, sleep::sleep, step::Step,
+		work::Work,
+	},
+	epoll::{fill::fill, pipe::Pipe},
 	font::Font,
-	fs::read_more,
 	image::Image,
-	jni::{any::Any, env::Env, local::Local, vm::Vm},
+	io::{buf_reader::BufReader, io_error::IoError},
+	jni::{any::Any, env::Env, local::Local},
 	mem::slice::Slice,
 	time::{duration::{Milliseconds, Nanoseconds}, instant::Instant},
 	ui::{
 		align::Align,
-		android::{asset::read_asset, bitmap::decoded, lives::Lives, outside::Outside, say::say},
+		android::{asset::read_asset, bitmap::decoded, java::Java, lives::Lives, say::say},
 		app::App,
 		axis::Axis,
 		colour::Colour,
@@ -22,6 +26,7 @@ use std::{
 		frame::Frame,
 		frames::Frames,
 		hex::hex,
+		job::Job,
 		line::Line,
 		live::Live,
 		motion::{easing::Easing, tween::Tween},
@@ -31,11 +36,12 @@ use std::{
 		phase::Phase,
 		picture::Picture,
 		place::Place,
+		tasks::Tasks,
 		uyvy::Uyvy,
 	},
 };
 
-const REMOTE: isize = 0;
+const HEARD: usize = 64;
 const BODY = Face { family: "Inter", weight: 400 };
 const PERIOD = Nanoseconds { count: 2000000000 };
 const GLIDE = Easing { x1: 0.2, y1: 0.9, x2: 0.2, y2: 1.0 };
@@ -53,12 +59,11 @@ type Fall = pattern {
 
 type Running = struct {
 	board: Dashboard;
-	ticking: bool;
-	remote: bool;
+	tasks: Tasks<Chore>;
+	ticking: Option<Job>;
 	stopped: bool;
 	fall: Fall;
 	art: Option<Picture>;
-	lives: Option<Lives>;
 	screen: Option<Live>;
 	reused: Option<Live>;
 	feed: Option<Frames>;
@@ -68,6 +73,71 @@ type Running = struct {
 
 fn tick() -> impl Future {
 	sleep(PERIOD).map(fn(woke: Instant) -> Shown { Shown::Ticked() })
+}
+
+/// What reads the remote: the pipe it reads and where it tells the page what it chose.
+type Hearing = struct {
+	reader: BufReader<Pipe>;
+	told: Sender<Shown>;
+};
+
+fn heard(
+	filled: (BufReader<Pipe>, Result<usize, IoError>),
+	told: Sender<Shown>,
+) -> Step<Hearing, Shown> {
+	let (reader, count) = filled;
+	let said = reader.buffered();
+	if count is Err || said.len == 0 {
+		return Step::Done(Shown::Remote(Option<usize>::None()));
+	}
+	let last = said[said.len - 1];
+	if last >= 48 && last < 54 {
+		let sent = told.send(Shown::Remote(Option<usize>::Some((last - 48).into_usize())));
+	}
+	reader.consume(said.len);
+	Step::Again(Hearing { reader: reader, told: told })
+}
+
+/// Reads what the remote says for as long as it is there: each digit is a message that chooses
+/// a tab, and its end is the task's last message.
+fn remote(pipe: Pipe, told: Sender<Shown>) -> impl Future {
+	repeat(Hearing { reader: BufReader<Pipe>::new(pipe, HEARD), told: told }, fn(
+		hearing: Hearing
+	) -> impl Future {
+		let told = hearing.told;
+		fill(hearing.reader).map(fn(
+			filled: (BufReader<Pipe>, Result<usize, IoError>)
+		) -> Step<Hearing, Shown> {
+			heard(filled, told)
+		})
+	})
+}
+
+type Chore = Work([("tick", returnof(tick)), ("remote", returnof(remote))]);
+
+/// The page as it starts: the clock ticking, the remote read from standard input, and the
+/// pictures the activity's assets hold.
+fn started(board: Dashboard, tasks: Tasks<Chore>, java: &const Java) -> Running {
+	let ticking = tasks.spawn(Chore::Tick(tick()));
+	let input = Pipe::new(std::process::pipe::Pipe { descriptor: 0 });
+	if input is Ok {
+		tasks.spawn(Chore::Remote(remote(input.or_panic(), tasks.messages())));
+	}
+	let picture = art(java.env, java.activity, "art.png").map(Picture::new);
+	art(java.env, java.activity, "huge.png");
+	Running {
+		board: board,
+		tasks: tasks,
+		ticking: Option::Some(ticking),
+		stopped: false,
+		fall: Fall::Still(),
+		art: picture,
+		screen: Option<Live>::None(),
+		reused: Option<Live>::None(),
+		feed: Option<Frames>::None(),
+		probes: 0,
+		counted: Option<usize>::None(),
+	}
 }
 
 fn bundled(environment: &mut Environment, face: Face, name: str) {
@@ -187,11 +257,7 @@ fn shown(value: f32) -> String {
 }
 
 impl Running {
-	mut method& chose(tab: usize) {
-		if self.lives is None {
-			return;
-		}
-		let lives = &mut self.lives as Some;
+	mut method& chose(tab: usize, lives: &mut Lives) {
 		if tab == 5 && self.screen is None {
 			self.screen = lives.live(64, 32);
 			print("live {said(&self.screen)}, a surface {surfaced(lives, &self.screen)}\n");
@@ -222,11 +288,10 @@ impl Running {
 		}
 	}
 
-	mut method& probed() {
-		if self.lives is None || self.screen is None {
+	mut method& probed(lives: &mut Lives) {
+		if self.screen is None {
 			return;
 		}
-		let lives = &mut self.lives as Some;
 		let live = *self.screen.get();
 		if self.reused is Some {
 			print("off the page: {polled(lives, *self.reused.get())}");
@@ -282,15 +347,20 @@ impl App<Shown> for Running {
 		match message {
 			Board(inner) => {
 				if inner is Choose {
-					self.chose(inner as Choose);
+					self.chose(inner as Choose, &mut environment.lives);
 				}
 				self.board.update(inner, event, environment);
 			}
 			Ticked => {
 				if !self.stopped {
 					self.board.speed += 1;
+					self.ticking = Option::Some(self.tasks.spawn(Chore::Tick(tick())));
 				}
-				self.ticking = false;
+			}
+			Remote(chosen) => {
+				if chosen is Some {
+					self.board.chosen = chosen as Some;
+				}
 			}
 			Swiped => {
 				if event.drag is Some {
@@ -303,6 +373,10 @@ impl App<Shown> for Running {
 					self.counted = Option<usize>::Some(0);
 				}
 				self.stopped = true;
+				if self.ticking is Some {
+					self.tasks.cancel(self.ticking as Some);
+					self.ticking = Option::None();
+				}
 				self.fall = Fall::Asked();
 			}
 			Fell => {
@@ -315,7 +389,7 @@ impl App<Shown> for Running {
 						"touch {phase(touch.phase)} of pointer {touch.pointer} at {shown(touch.x)} {shown(touch.y)}\n"
 					);
 					if touch.pointer == 0 && (touch.phase is Ended || touch.phase is Cancelled) {
-						self.probed();
+						self.probed(&mut environment.lives);
 					}
 				}
 			}
@@ -371,51 +445,5 @@ impl App<Shown> for Running {
 					)
 				),
 		)
-	}
-}
-
-impl Outside for Running {
-	type Work = returnof(tick);
-
-	mut method& created(vm: Vm, env: &const Env, activity: &const Local<Any>) {
-		self.lives = Option<Lives>::Some(Lives::new(Option<Vm>::Some(vm)));
-		self.art = art(env, activity, "art.png").map(Picture::new);
-		art(env, activity, "huge.png");
-	}
-
-	mut method& work() -> Option<returnof(tick)> {
-		if self.ticking || self.stopped {
-			return Option::None();
-		}
-		self.ticking = true;
-		Option::Some(tick())
-	}
-
-	mut method& lives() -> Option<&mut Lives> {
-		match &mut self.lives {
-			Some(lives) => Option<&mut Lives>::Some(lives),
-			None => Option<&mut Lives>::None(),
-		}
-	}
-
-	method& listens() -> Vec<isize> {
-		let descriptors = Vec<isize>::new();
-		if self.remote {
-			descriptors.push(REMOTE);
-		}
-		descriptors
-	}
-
-	mut method& heard(descriptor: isize) {
-		let said = String::new();
-		let count = read_more(descriptor, &mut said);
-		if count is Err || said.len() == 0 {
-			self.remote = false;
-			return;
-		}
-		let last = said.bytes[said.len() - 1];
-		if last >= 48 && last < 54 {
-			self.board.chosen = (last - 48).into_usize();
-		}
 	}
 }

@@ -1,0 +1,36 @@
+use std::async::{sides::Sides, source::Source, task::Task};
+
+/// What the two halves of a split stream know of each other: the task each last waited in, and
+/// the watch the reactor was last asked for, so that it is asked again only when a half waits
+/// in another task or is gone.
+type Joint = struct {
+	reader: Option<Task>;
+	writer: Option<Task>;
+	watched: Option<Sides>;
+};
+
+fn same(left: Option<Task>, right: Option<Task>) -> bool {
+	if left is Some && right is Some {
+		return left as Some == right as Some;
+	}
+	left is None && right is None
+}
+
+impl Joint {
+	fn new() -> Self {
+		Self { reader: Option::None(), writer: Option::None(), watched: Option::None() }
+	}
+
+	/// The watch of `source` to ask for now, or `None` when it is the one already asked for.
+	mut method& wanted(source: Source) -> Option<Sides> {
+		if self.watched is Some
+			&& same((self.watched as Some).reader, self.reader)
+			&& same((self.watched as Some).writer, self.writer)
+		{
+			return Option::None();
+		}
+		let sides = Sides { source: source, reader: self.reader, writer: self.writer };
+		self.watched = Option::Some(sides);
+		Option::Some(sides)
+	}
+}

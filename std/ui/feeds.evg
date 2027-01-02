@@ -1,8 +1,9 @@
 use std::{
-	mem::{initialize, slice::Slice},
+	mem::{initialize, replace, slice::Slice},
+	sync::{arc::Arc, spin::Spin},
 	ui::{
-		frame::Frame, frames::Frames, framing::Framing, image::MOST_SIDE, packing::Packing,
-		rgbx::Rgbx, shot::Shot, uyvy::Uyvy,
+		frame::Frame, frame_sink::FrameSink, frames::Frames, framing::Framing,
+		image::MOST_SIDE, packing::Packing, redraw::Redraw, rgbx::Rgbx, shot::Shot, uyvy::Uyvy,
 	},
 };
 
@@ -11,6 +12,7 @@ type Feed = struct {
 	open: bool;
 	shots: Vec<Shot>;
 	newest: usize;
+	posted: Option<Arc<Spin<Shot>>>;
 };
 
 type Feeds = struct {
@@ -80,6 +82,79 @@ fn copied(into: &mut Vec<u8>, from: Slice<u8>) {
 	}
 }
 
+/// The shape of `frame` as a `Shot` with no pixels, beside the bytes of it to keep; none for a
+/// frame `bytes` refuses.
+fn shaped(frame: Frame) -> Option<(Shot, const Slice<u8>)> {
+	match frame {
+		Uyvy(given) => {
+			let wanted = uyvy_count(&given)?;
+			Option::Some(
+				(
+					Shot {
+						packing: Packing::Uyvy(),
+						pixels: Vec::new(),
+						width: given.width,
+						height: given.height,
+						stride: given.stride,
+						mirrored: given.mirrored,
+						serial: 0,
+					},
+					Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted },
+				)
+			)
+		}
+		Rgbx(given) => {
+			let wanted = rgbx_count(&given)?;
+			Option::Some(
+				(
+					Shot {
+						packing: Packing::Rgbx(),
+						pixels: Vec::new(),
+						width: given.width,
+						height: given.height,
+						stride: given.stride,
+						mirrored: given.mirrored,
+						serial: 0,
+					},
+					Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted },
+				)
+			)
+		}
+	}
+}
+
+/// Moves what `feed`'s sink was shown, if anything, into its back buffer, which becomes its
+/// newest; the sink is left the buffer that was there, to fill again.
+fn adopted(feed: &mut Feed) {
+	if feed.posted is None {
+		return;
+	}
+	let last = feed.shots.try_index(feed.newest);
+	if last is None {
+		return;
+	}
+	let serial = (last as Some).serial + 1;
+	let back: usize = if feed.newest == 0 { 1 } else { 0 };
+	let found = feed.shots.try_index(back);
+	if found is None {
+		return;
+	}
+	let slot = found as Some;
+	let taken = Spin<Shot>::with(feed.posted.get().view(), fn(posted: &mut Shot) -> bool {
+		if posted.serial == 0 {
+			return false;
+		}
+		let fresh = replace(Shot)(posted, empty());
+		*posted = replace(Shot)(slot, fresh);
+		posted.serial = 0;
+		slot.serial = serial;
+		true
+	});
+	if taken {
+		feed.newest = back;
+	}
+}
+
 impl Feeds {
 	fn new() -> Self {
 		Self { feeds: Vec::new() }
@@ -97,6 +172,7 @@ impl Feeds {
 			open: true,
 			shots: Vec<Shot>::new().with(empty()).with(empty()),
 			newest: 0,
+			posted: Option::None(),
 		});
 		Frames { index: self.feeds.len - 1, generation: 0 }
 	}
@@ -118,47 +194,30 @@ impl Feeds {
 	}
 
 	mut method& show(frames: Frames, frame: Frame) -> bool {
-		match frame {
-			Uyvy(given) => {
-				let count = uyvy_count(&given);
-				if count is None {
-					return false;
-				}
-				let wanted = count as Some;
-				self.stored(
-					frames,
-					Shot {
-						packing: Packing::Uyvy(),
-						pixels: Vec::new(),
-						width: given.width,
-						height: given.height,
-						stride: given.stride,
-						mirrored: given.mirrored,
-						serial: 0,
-					},
-					Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted },
-				)
-			}
-			Rgbx(given) => {
-				let count = rgbx_count(&given);
-				if count is None {
-					return false;
-				}
-				let wanted = count as Some;
-				self.stored(
-					frames,
-					Shot {
-						packing: Packing::Rgbx(),
-						pixels: Vec::new(),
-						width: given.width,
-						height: given.height,
-						stride: given.stride,
-						mirrored: given.mirrored,
-						serial: 0,
-					},
-					Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted },
-				)
-			}
+		let shape = shaped(frame);
+		if shape is None {
+			return false;
+		}
+		let (shot, pixels) = shape as Some;
+		self.stored(frames, shot, pixels)
+	}
+
+	/// The feed's other end for a task to keep, or none for a dropped or stale handle: what
+	/// the task shows there is the feed's newest frame from the next `gather`, and `redraw` is
+	/// asked for the frame that draws it.
+	mut method& sink(frames: Frames, redraw: Redraw) -> Option<FrameSink> {
+		let feed = self.opened(frames)?;
+		if feed.posted is None {
+			feed.posted = Option::Some(Arc<Spin<Shot>>::new(Spin<Shot>::new(empty())));
+		}
+		Option::Some(FrameSink { posted: feed.posted.get().clone(), redraw: redraw })
+	}
+
+	/// Takes what the feeds' sinks were shown since the last call: each becomes its feed's
+	/// newest frame, its pixels moved and not copied.
+	mut method& gather() {
+		for at in 0..self.feeds.len {
+			adopted(&mut self.feeds[at]);
 		}
 	}
 
@@ -211,6 +270,7 @@ impl Feeds {
 		feed.generation += 1;
 		feed.newest = 0;
 		feed.shots = Vec<Shot>::new().with(empty()).with(empty());
+		feed.posted = Option::None();
 	}
 
 	method& sizes() -> Vec<Framing> {

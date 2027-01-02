@@ -1,22 +1,20 @@
 use std::{
 	async::{context::Context, future::Future},
-	io::{buf_reader::BufReader, io_error::IoError},
-	epoll::stream::{Stream, poll_fill},
-	net::{address::Address, socket_addr_v4::SocketAddrV4},
+	io::{buf_reader::BufReader, io_error::IoError, read::Read},
+	epoll::{stream::poll_fill, waits::Waits},
 	result::Result,
 };
 
-type Fill<A: Address = SocketAddrV4> = struct {
-	reader: Option<BufReader<Stream<A>>>;
+/// One fill of a `BufReader` over anything the reactor waits for, a `Stream`, a `ReadHalf` or a
+/// `Pipe`: gives the reader back beside how many bytes came, 0 at the end.
+type Fill<S: Read + Waits> = struct {
+	reader: Option<BufReader<S>>;
 };
 
-impl<A> Future for Fill<A> {
-	type Out = (BufReader<Stream<A>>, Result<usize, IoError>);
+impl<S> Future for Fill<S> {
+	type Out = (BufReader<S>, Result<usize, IoError>);
 
-	mut method& poll(context: &mut Context) -> Option<(
-		BufReader<Stream<A>>,
-		Result<usize, IoError>,
-	)> {
+	mut method& poll(context: &mut Context) -> Option<(BufReader<S>, Result<usize, IoError>)> {
 		if self.reader is None {
 			return Option::None();
 		}
@@ -26,6 +24,6 @@ impl<A> Future for Fill<A> {
 	}
 }
 
-fn fill<A: Address>(reader: BufReader<Stream<A>>) -> Fill<A> {
-	Fill<A> { reader: Option<BufReader<Stream<A>>>::Some(reader) }
+fn fill<S: Read + Waits>(reader: BufReader<S>) -> Fill<S> {
+	Fill<S> { reader: Option<BufReader<S>>::Some(reader) }
 }

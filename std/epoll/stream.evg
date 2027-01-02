@@ -5,7 +5,10 @@ use platform::{
 use std::{
 	async::context::Context,
 	io::{buf_reader::BufReader, io_error::IoError, read::Read, write::Write},
-	epoll::watched::Watched,
+	epoll::{
+		descriptor::Descriptor, joint::Joint, read_half::ReadHalf, sends::Sends, waits::Waits,
+		watched::Watched, write_half::WriteHalf,
+	},
 	net::{
 		address::Address,
 		credentials::Credentials,
@@ -14,6 +17,7 @@ use std::{
 		unix_addr::UnixAddr,
 	},
 	result::Result,
+	sync::{arc::Arc, spin::Spin},
 };
 
 /// A connected socket on the epoll reactor, of any family: `Stream` alone is TCP over IPv4,
@@ -58,12 +62,35 @@ impl<A> Stream<A> {
 		self.watched.receive(context, into, room)
 	}
 
+	method& stop_writing() -> Option<IoError> {
+		self.watched.socket.stop_writing()
+	}
+
+	/// The stream as two halves, for a task that reads and another that writes: each is woken
+	/// only for its own direction, over the one socket and the one watch of it. The halves may
+	/// be split in a task other than the ones that use them.
+	method split() -> (ReadHalf<A>, WriteHalf<A>) where !lends_mut(A) {
+		let socket = Arc<Descriptor>::new(self.watched.socket);
+		let joint = Arc<Spin<Joint>>::new(Spin<Joint>::new(Joint::new()));
+		(
+			ReadHalf<A> { socket: socket.clone(), joint: joint.clone(), peer: self.peer },
+			WriteHalf<A> { socket: socket, joint: joint, peer: self.peer },
+		)
+	}
+}
+
+impl<A> Sends for Stream<A> {
 	mut method& send(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>> {
 		self.watched.send(context, bytes)
 	}
+}
 
-	method& stop_writing() -> Option<IoError> {
-		self.watched.socket.stop_writing()
+impl<A> Waits for Stream<A> {
+	mut method& settle<T>(
+		context: &mut Context,
+		done: Result<T, IoError>,
+	) -> Option<Result<T, IoError>> {
+		self.watched.settle(context, done)
 	}
 }
 
@@ -90,10 +117,11 @@ impl<A> Write for Stream<A> {
 	}
 }
 
-fn poll_fill<A: Address>(
-	reader: &mut BufReader<Stream<A>>,
+/// Fills `reader` from its source, or waits for the source to have more.
+fn poll_fill<S: Read + Waits>(
+	reader: &mut BufReader<S>,
 	context: &mut Context,
 ) -> Option<Result<usize, IoError>> {
 	let filled = reader.fill();
-	reader.source.watched.settle(context, filled)
+	reader.source.settle(context, filled)
 }

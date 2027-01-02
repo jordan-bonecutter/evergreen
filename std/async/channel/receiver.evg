@@ -1,0 +1,104 @@
+use std::{
+	async::{
+		channel::{line::{Line, Quiet}, next::Next},
+		context::Context,
+		future::Future,
+		task::Task,
+	},
+	mem::replace,
+	result::Result,
+	sync::{arc::Arc, spin::Spin},
+};
+
+/// The one end of a channel values come out of, in the order they went in. It is a future of the
+/// next value that goes on being one, so a task's `poll` asks it turn after turn and it stands in
+/// a `Race`: it gives `None` once, when every sender is gone and all they sent was taken, and is
+/// never ready after. Dropping it hangs up: a sender gets its next value back, and what was sent
+/// and not taken is dropped.
+///
+/// `taken` holds the values it took from the channel together and has not given yet, newest
+/// first, so most values cost no turn at the channel.
+type Receiver<T> = struct {
+	line: Arc<Spin<Line<T>>>;
+	taken: Vec<T>;
+	ended: bool;
+	watcher: Option<Task>;
+};
+
+/// The same items in the opposite order, so `try_pop` gives them first to last.
+fn reversed<T>(items: Vec<T>) -> Vec<T> {
+	let count = items.len;
+	for at in 0..count / 2 {
+		items.swap(at, count - 1 - at);
+	}
+	items
+}
+
+impl<T> Receiver<T> where !lends_mut(T) {
+	/// Takes what was sent since the last look. With nothing there, `waiting` is told the
+	/// channel's state, and while senders remain its task, when it has one, is left to be woken.
+	mut method& refill(context: Option<&mut Context>) -> Quiet {
+		let spare = replace(Vec<T>)(&mut self.taken, Vec<T>::new());
+		let pulled = Spin<Line<T>>::with(self.line.view(), fn(
+			line: &mut Line<T>
+		) -> Result<Vec<T>, (Vec<T>, Quiet)> {
+			let pulled = line.pull(spare);
+			if pulled is Err && line.sending && line.waiting is None && context is Some {
+				line.waiting = Option::Some((context as Some).waker());
+			}
+			pulled
+		});
+		match pulled {
+			Ok(items) => {
+				self.taken = reversed<T>(items);
+				Quiet::Empty()
+			}
+			Err(left) => {
+				let (spare, quiet) = left;
+				self.taken = spare;
+				quiet
+			}
+		}
+	}
+
+	/// The next value if one is here now, without waiting and without a task: for the owner of
+	/// a loop that looks at its own pace. `None` says nothing of whether more will come.
+	mut method& try_receive() -> Option<T> {
+		if self.taken.len == 0 {
+			self.refill(Option<&mut Context>::None());
+		}
+		self.taken.try_pop()
+	}
+
+	/// This receiver's next value as a future that gives the receiver back beside it, for a
+	/// loop written with `repeat` and `then`, which moves what it waits on.
+	method next() -> Next<T> {
+		Next<T> { receiver: Option<Self>::Some(self) }
+	}
+}
+
+impl<T> Future for Receiver<T> where !lends_mut(T) {
+	type Out = Option<T>;
+
+	mut method& poll(context: &mut Context) -> Option<Option<T>> {
+		if self.ended {
+			return Option::None();
+		}
+		if self.taken.len == 0 && self.refill(Option<&mut Context>::Some(context)) is Closed {
+			self.ended = true;
+			return Option::Some(Option<T>::None());
+		}
+		let next = self.taken.try_pop()?;
+		Option::Some(Option<T>::Some(next))
+	}
+}
+
+impl<T> Drop for Receiver<T> {
+	method drop() {
+		let unsent = Spin<Line<T>>::with(self.line.view(), fn(line: &mut Line<T>) -> Vec<T> {
+			line.receiving = false;
+			line.waiting = Option::None();
+			replace(Vec<T>)(&mut line.items, Vec<T>::new())
+		});
+	}
+}

@@ -1,0 +1,186 @@
+use std::{
+	async::{context::Context, future::Future, repeat::repeat, step::Step, work::Work},
+	epoll::{
+		driven::Driven, fill::fill, pipe::Pipe, pipe_writer::PipeWriter, read_half::ReadHalf,
+		send_all::send_all, stream::Stream, write_half::WriteHalf,
+	},
+	io::{buf_reader::BufReader, io_error::IoError, read::Read, write::Write},
+	net::{unix_addr::UnixAddr, unix_listener::UnixListener, unix_stream::UnixStream},
+	process::pipe_ends::PipeEnds,
+	random::fill_random,
+};
+
+const BUFFER = 4096;
+const LONG = 1048576;
+
+type Told = pattern {
+	Read(usize),
+	Wrote(bool),
+};
+
+/// A future beside how many times it was polled.
+type Polled<F: Future> = struct {
+	inner: F;
+	polls: usize;
+} where F::Out == Told;
+
+impl<F> Future for Polled<F> {
+	type Out = (Told, usize);
+
+	mut method& poll(context: &mut Context) -> Option<(Told, usize)> {
+		self.polls += 1;
+		let told = self.inner.poll(context)?;
+		Option::Some((told, self.polls))
+	}
+}
+
+fn reading<S: Read + std::epoll::waits::Waits>(reader: BufReader<S>) -> impl Future {
+	let none: usize = 0;
+	repeat((reader, none), fn(state: (BufReader<S>, usize)) -> impl Future {
+		let (reader, read) = state;
+		fill(reader).map(fn(filled: (BufReader<S>, Result<usize, IoError>)) -> infer {
+			let (reader, count) = filled;
+			let came = reader.buffered().len;
+			reader.consume(came);
+			if count.or(0) == 0 {
+				return Step<(BufReader<S>, usize), Told>::Done(Told::Read(read));
+			}
+			Step<(BufReader<S>, usize), Told>::Again((reader, read + came))
+		})
+	})
+}
+
+fn from_half(half: ReadHalf<UnixAddr>) -> impl Future {
+	Polled<returnof(reading<ReadHalf<UnixAddr>>)> {
+		inner: reading(BufReader<ReadHalf<UnixAddr>>::new(half, BUFFER)),
+		polls: 0,
+	}
+}
+
+fn from_pipe(pipe: Pipe) -> impl Future {
+	Polled<returnof(reading<Pipe>)> { inner: reading(BufReader<Pipe>::new(pipe, BUFFER)), polls: 0 }
+}
+
+fn written<W: std::epoll::sends::Sends>(sink: W, bytes: String) -> impl Future {
+	send_all(sink, bytes).map(fn(sent: (W, Option<IoError>)) -> Told {
+		Told::Wrote(sent.1 is None)
+	})
+}
+
+fn to_half(half: WriteHalf<UnixAddr>, bytes: String) -> impl Future {
+	Polled<returnof(written<WriteHalf<UnixAddr>>)> { inner: written(half, bytes), polls: 0 }
+}
+
+fn to_pipe(pipe: PipeWriter, bytes: String) -> impl Future {
+	Polled<returnof(written<PipeWriter>)> { inner: written(pipe, bytes), polls: 0 }
+}
+
+type Job = Work([
+	("reader", returnof(from_half)),
+	("writer", returnof(to_half)),
+	("drain", returnof(from_pipe)),
+	("feed", returnof(to_pipe)),
+]);
+
+fn long(count: usize) -> String {
+	let text = String::new();
+	for at in 0..count {
+		text.push('p');
+	}
+	text
+}
+
+fn unique() -> UnixAddr {
+	let bytes: array(u8, 8) = [0; 8];
+	if !fill_random(&mut bytes[0..8], 8) {
+		panic("no random bytes for a socket name");
+	}
+	let name: String = "evergreen.halves.{u64::read_le(&bytes[0..8])}".into();
+	UnixAddr::abstract_name(name.as_str()).expect("a name is an address")
+}
+
+fn said(told: Option<(Told, usize)>) -> String {
+	match told {
+		Some(done) => match done.0 {
+			Read(count) => "read {count} bytes in {done.1} polls".into(),
+			Wrote(whole) => "wrote all {whole}, polled more than once {done.1 > 1}".into(),
+		},
+		None => "nothing".into(),
+	}
+}
+
+/// Reads what is there of `served` until `count` bytes came, letting the tasks run between.
+fn drained(served: &mut UnixStream, tasks: &mut Driven<Job>, count: usize) -> Option<(
+	Told,
+	usize,
+)> {
+	let room: array(u8, 4096) = [0; 4096];
+	let left = count;
+	let done = Option<(Told, usize)>::None();
+	while left != 0 {
+		let got = served.read(&mut room[0..BUFFER], BUFFER).or(0);
+		if got == 0 {
+			return done;
+		}
+		left -= got.min(left);
+		let ready = tasks.ready();
+		if ready is Some {
+			done = ready;
+		}
+	}
+	done
+}
+
+fn halves() {
+	let name = unique();
+	let listener = UnixListener::bind(name).expect("a listener binds");
+	let stream = Stream<UnixAddr>::connect(name).expect("a connect that does not wait");
+	let served = listener.accept().expect("the client is accepted");
+	let tasks = Driven<Job>::new().expect("an executor on epoll");
+	let (reader, writer) = stream.split();
+	tasks.spawn(Job::Reader(from_half(reader)));
+	tasks.spawn(Job::Writer(to_half(writer, long(LONG))));
+	print("before the peer reads: {said(tasks.ready())}\n");
+	let done = drained(&mut served, &mut tasks, LONG);
+	if done is None {
+		done = tasks.executor.next();
+	}
+	print("the writer: {said(done)}\n");
+	let room: array(u8, 16) = [0; 16];
+	print(
+		"its half dropped, the peer reads the end as {served.read(&mut room[0..16], 16).or(99)} bytes\n"
+	);
+	print("the reader meanwhile: {said(tasks.ready())}\n");
+	served.write("back");
+	print("after the peer wrote: {said(tasks.ready())}\n");
+	served.close().expect("the accepted stream closes");
+	print("the reader: {said(tasks.executor.next())}\n");
+	listener.close().expect("the listener closes");
+	tasks.close().expect("the executor closes");
+}
+
+fn pipes() {
+	let (reader, writer) = PipeEnds::new().expect("a pipe").both();
+	let tasks = Driven<Job>::new().expect("an executor on epoll");
+	tasks.spawn(Job::Drain(from_pipe(Pipe::new(reader).expect("a pipe that does not wait"))));
+	print("an empty pipe: {said(tasks.ready())}\n");
+	tasks.spawn(
+		Job::Feed(
+			to_pipe(PipeWriter::new(writer).expect("a writer that does not wait"), long(LONG))
+		)
+	);
+	print("the feed: {said(tasks.executor.next())}\n");
+	let drained = tasks.executor.next();
+	let read = if drained is Some && (drained as Some).0 is Read {
+		(drained as Some).0 as Read
+	} else {
+		0
+	};
+	print("the drain read {read} bytes\n");
+	tasks.close().expect("the executor closes");
+}
+
+fn main() {
+	halves();
+	pipes();
+}

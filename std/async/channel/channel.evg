@@ -1,0 +1,34 @@
+use std::{
+	async::{
+		channel::{line::Line, receiver::Receiver, sender::Sender, sending_end::SendingEnd},
+		task::Task,
+	},
+	sync::{arc::Arc, spin::Spin},
+};
+
+/// A way for values to go from any number of holders of a `Sender` to the one task that holds
+/// the `Receiver`, all on one thread: a task tells another what to do, a task tells the program
+/// what happened, and the program feeds a task. It holds as many values as are sent; what
+/// bounds it is its receiver keeping up, as a task that is polled whenever a value arrives does.
+///
+/// A send that finds the receiver waiting wakes its task through the executor's `Wakes`, with
+/// no descriptor and no system call. Both ends are taken in turns through a `Spin`, which one
+/// thread's ends always find free.
+type Channel<T> = struct {};
+
+impl<T> Channel<T> where !lends_mut(T) {
+	/// The two ends of a new channel.
+	fn open() -> (Sender<T>, Receiver<T>) {
+		let line = Arc<Spin<Line<T>>>::new(Spin<Line<T>>::new(Line<T>::new()));
+		let end = Arc<SendingEnd<T>>::new(SendingEnd<T> { line: line.clone() });
+		(
+			Sender<T> { end: end },
+			Receiver<T> {
+				line: line,
+				taken: Vec<T>::new(),
+				ended: false,
+				watcher: Option<Task>::None(),
+			},
+		)
+	}
+}

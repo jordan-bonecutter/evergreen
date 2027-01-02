@@ -20,6 +20,9 @@ source "$root/tests/shared/freestanding.sh"
 for program in net udp unix; do
 	"$compiler" "$here/$program.evg" --machine arm32 --platform arm32-linux --check -o "$out/$program.arm32"
 done
+"$compiler" "$here/halves.evg" --check -o "$out/halves"
+"$compiler" "$here/halves.evg" --platform android/x86_64 --check -o "$out/halves.android"
+"$compiler" "$here/halves.evg" --machine aarch64 --platform android/aarch64 --check -o "$out/halves.arm"
 "$compiler" "$here/lookup.evg" --machine x86_64/shared --platform android/x86_64/shared --check -o "$out/liblookup.android.so"
 "$compiler" "$here/lookup.evg" --machine aarch64/shared --platform android/aarch64/shared --check -o "$out/liblookup.arm64.so"
 "$compiler" "$here/lookup.evg" --machine arm32/shared --platform android/arm32/shared --check -o "$out/liblookup.arm32.so"
@@ -34,6 +37,8 @@ fresh net.out "$out/net"
 fresh net.out "$out/net.android"
 fresh unix.out "$out/unix"
 fresh unix.out "$out/unix.android"
+"$out/halves" | cmp - "$here/halves.out"
+"$out/halves.android" | cmp - "$here/halves.out"
 "$out/udp" | cmp - "$here/udp.out"
 "$out/udp.android" | cmp - "$here/udp.out"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
@@ -41,7 +46,8 @@ if [ -n "$arm" ]; then
 	fresh net.out "$arm" "$out/net.arm"
 	fresh unix.out "$arm" "$out/unix.arm"
 	"$arm" "$out/udp.arm" | cmp - "$here/udp.out"
-	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64 and aarch64"
+	"$arm" "$out/halves.arm" | cmp - "$here/halves.out"
+	echo "net ok: files, timeouts, headers, UDP, Unix sockets, and the halves of a stream and the ends of a pipe on the reactor, on x86_64 and aarch64"
 else
 	echo "net ok: files, timeouts, headers, UDP and Unix sockets on x86_64; aarch64 compiles, not run: no qemu-aarch64"
 fi
