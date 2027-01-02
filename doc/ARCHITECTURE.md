@@ -77,7 +77,7 @@ time, so their time limits see an idle machine.
 | Parse | `lexer`, `parser`, `tree`, `node` | Source to a flat tree of `Node`s |
 | Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions. A file is one module however it is named: `load` knows it by its real path, and messages show the name it was first loaded by. A directory's files without `fn main` are one package (`package`, `packages`): a name a file's own scope lacks is looked up there before the builtins and the prelude, a path step into a directory that finds no file or subdirectory takes the package's item, and a file parsed only for its package turns on the work for `ideal` type parameters (`ideals`) once one of its items is used, not when it is parsed. Ideal lists, and structs as the list of their fields, are immutable nodes in `Ideals` (a leaf of values or of packed bytes, or a depth-balanced join), so `++` copies at most 32 items and a memo key names a list argument by one canonical id; between turns, a loop lets go of the wide Integers nothing still names (`compact`) |
 | Lower | `lowering`, `inst`, `routine` | Every function reachable from `main` becomes a routine: instructions over slots in a frame. So does every other function in the program's own files, so that it is checked; `ideal fn`s and what they return are checked where they are used. Contracts, facts and casts become proof instructions between `GHOST` and `REAL`. A field read assumes its struct's facts, except where every fact links a union field's `typeof` to other fields (`Node`, `Value`, `Option`): there only a read of a union field assumes them, and a write, move or lending call through another field assumes them just before it |
-| Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarised together until nothing grows, re-checking in each round only those whose callees' summaries grew |
+| Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarized together until nothing grows, re-checking in each round only those whose callees' summaries grew |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. A call forgets, behind a `&mut` argument, only the places its callee's summary names: each a path of byte ranges and dereferences from a parameter, written when a test of the callee's own unchanged parameters holds (replayed at the call), so the caller keeps a place's value where that test is false. Facts behind `shared` pointers survive a call whose summary writes nothing of their type at their bytes. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search. Before searching, a goal that an implication's conclusion mentions (a value joined from an `if`) is split once on that implication's condition; whether a sum stays in its type's range is asked without case splits |
 | Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `folds`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers, drops what nothing calls, and simplifies what results (below) |
@@ -954,13 +954,13 @@ what its own code got faster:
   parameters back to their registers at its end. It rarely applies: a local
   made before the arm and used after it has to settle in a preserved
   register.
-- Structs of 9 to 16 bytes travelling as separate words, so both sides can
+- Structs of 9 to 16 bytes traveling as separate words, so both sides can
   split them (branch `regalloc-apart`). Day 9's struct traffic goes away,
   but its hot routine then has too many parameters in registers to save
   late, and `pieces` rewrites every routine that takes a `str` or a `Span`.
 
 What would pay next, largest first: results of two words coming back in
 registers, which needs an instruction with two destinations; structs of 24
-bytes (`Vec`, `String`, a vector of three floats) travelling apart; a value
+bytes (`Vec`, `String`, a vector of three floats) traveling apart; a value
 that is alive across a call only in a cold arm keeping a register the call
 does not preserve and being saved around that call.

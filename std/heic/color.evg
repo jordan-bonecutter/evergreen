@@ -2,11 +2,11 @@ use std::{
 	alloc::exhausted::OutOfMemory,
 	result::Result,
 	heic::{planes::Planes, view::View},
-	image::{colour::{Colour, Colour16}, layout::Pixel, Image},
+	image::{color::{Color, Color16}, layout::Pixel, Image},
 	video::{depth::Depth, h265::intra::sample, plane::Plane},
 };
 
-/// The whole number factors that turn samples into colours, 8 bit ones with 22 bits of
+/// The whole number factors that turn samples into colors, 8 bit ones with 22 bits of
 /// fraction or 16 bit ones with 21: a channel is `luma * (Y - floor)` plus its chroma factors times the chroma
 /// samples less `middle`, where chroma samples and `middle` are counted in eighths.
 type Weights = struct {
@@ -56,7 +56,7 @@ fn clamped16(value: i64) -> u16 {
 impl Weights {
 	/// The weights for samples of `depth` bits with chroma of `chroma_depth` bits, each from 8
 	/// to 14, in the whole range of their bits when `full` and else in the narrow one; `None`
-	/// for a matrix that is not a weighted sum of red, green and blue. The colours are 16 bit
+	/// for a matrix that is not a weighted sum of red, green and blue. The colors are 16 bit
 	/// ones when `deep`.
 	fn of(matrix: u8, full: bool, depth: u8, chroma_depth: u8, deep: bool) -> Option<Weights> {
 		let weights = lumas(matrix)?;
@@ -100,8 +100,8 @@ fn blend<D: Depth>(plane: &Plane<D>, near: usize, far: usize, row: &mut Vec<i64>
 }
 
 /// Writes rows `from` to `to` of the rectangle of `view` of `planes` to the same rows of
-/// `image`, each pixel as its layout stores a colour that nothing is seen through: the luma
-/// alone where the layout or the picture is grey. Chroma samples lie on the even luma
+/// `image`, each pixel as its layout stores a color that nothing is seen through: the luma
+/// alone where the layout or the picture is gray. Chroma samples lie on the even luma
 /// columns, and a luma column between two takes half of each.
 fn paint<D: Depth, F: Pixel>(
 	planes: &Planes<D>,
@@ -112,7 +112,7 @@ fn paint<D: Depth, F: Pixel>(
 	to: usize,
 ) -> Result<(), OutOfMemory> {
 	let channels = F::size();
-	let coloured = F::channels() >= 3 && !planes.grey;
+	let colored = F::channels() >= 3 && !planes.gray;
 	let deep = F::is_deep();
 	let half: i64 = if deep { 1048576 } else { 2097152 };
 	let blues = Vec<i64>::try_filled(0, planes.cb.width)?;
@@ -140,7 +140,7 @@ fn paint<D: Depth, F: Pixel>(
 			} else {
 				(near + 1).min(planes.cb.height - 1)
 			};
-			if coloured {
+			if colored {
 				blend(&planes.cb, near, far, &mut blues);
 				blend(&planes.cr, near, far, &mut reds);
 			}
@@ -151,7 +151,7 @@ fn paint<D: Depth, F: Pixel>(
 				let at = start + column * channels;
 				let base = luma * (D::value(planes.luma.samples[first + column]).into_i64() - floor)
 					+ half;
-				if deep && coloured {
+				if deep && colored {
 					let left = (x / 2).min(last);
 					let right = (left + x % 2).min(last);
 					let cb = blues[left] + blues[right] - middle;
@@ -159,7 +159,7 @@ fn paint<D: Depth, F: Pixel>(
 					F::put16(
 						&mut image.bytes,
 						at,
-						Colour16 {
+						Color16 {
 							red: clamped16(base + red_cr * cr),
 							green: clamped16(base - green_cb * cb - green_cr * cr),
 							blue: clamped16(base + blue_cb * cb),
@@ -167,8 +167,8 @@ fn paint<D: Depth, F: Pixel>(
 						},
 					);
 				} else if deep {
-					F::put16(&mut image.bytes, at, Colour16::grey(clamped16(base), 65535));
-				} else if coloured {
+					F::put16(&mut image.bytes, at, Color16::gray(clamped16(base), 65535));
+				} else if colored {
 					let left = (x / 2).min(last);
 					let right = (left + x % 2).min(last);
 					let cb = blues[left] + blues[right] - middle;
@@ -176,7 +176,7 @@ fn paint<D: Depth, F: Pixel>(
 					F::put(
 						&mut image.bytes,
 						at,
-						Colour {
+						Color {
 							red: clamped(base + red_cr * cr),
 							green: clamped(base - green_cb * cb - green_cr * cr),
 							blue: clamped(base + blue_cb * cb),
@@ -184,7 +184,7 @@ fn paint<D: Depth, F: Pixel>(
 						},
 					);
 				} else {
-					F::put(&mut image.bytes, at, Colour::grey(clamped(base), 255));
+					F::put(&mut image.bytes, at, Color::gray(clamped(base), 255));
 				}
 			}
 		}
@@ -236,13 +236,13 @@ fn veil<D: Depth, F: Pixel>(
 					veil.top + found.1,
 				).into_i64();
 				if F::is_deep() {
-					let colour = F::get16(image.pixels(), at);
-					colour.alpha = opacity16(value, most);
-					F::put16(&mut image.bytes, at, colour);
+					let color = F::get16(image.pixels(), at);
+					color.alpha = opacity16(value, most);
+					F::put16(&mut image.bytes, at, color);
 				} else {
-					let colour = F::get(image.pixels(), at);
-					colour.alpha = opacity(value, most);
-					F::put(&mut image.bytes, at, colour);
+					let color = F::get(image.pixels(), at);
+					color.alpha = opacity(value, most);
+					F::put(&mut image.bytes, at, color);
 				}
 			}
 		}

@@ -23,7 +23,7 @@ remote() {
 	git -C "$work/remotes/$1" tag v1
 }
 remote shapes
-remote colours
+remote colors
 cached() {
 	echo "$EVG_CACHE/mod/${work#/}/remotes/$1"
 }
@@ -44,7 +44,7 @@ show() {
 	show evg.mod
 	cp "$here/app/main.evg" main.evg
 	step "$compiler" get "file://$work/remotes/shapes@v1"
-	step "$compiler" get "file://$work/remotes/colours@v1"
+	step "$compiler" get "file://$work/remotes/colors@v1"
 	show evg.mod
 	show evg.sum
 	step "$compiler" . --root "$root" --check -o "$work/program"
@@ -69,9 +69,9 @@ show() {
 	step "$compiler" . --root "$root" -o "$work/moved"
 	step "$work/moved"
 	cp "$here/app/main.evg" main.evg
-	mv "$(cached colours@v1)" "$work/kept"
+	mv "$(cached colors@v1)" "$work/kept"
 	step "$compiler" . --root "$root" -o "$work/missing"
-	mv "$work/kept" "$(cached colours@v1)"
+	mv "$work/kept" "$(cached colors@v1)"
 	mkdir shapes
 	step "$compiler" . --root "$root" -o "$work/hidden"
 	step "$compiler" get "file://$work/remotes/shapes@v2"

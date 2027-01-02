@@ -5,7 +5,7 @@ nothing else, and downloads nothing: the digits it learns from are drawn here. E
 few ways of being written, as lines through points in a unit square; a sample is one of them
 with its points shaken, turned, leaned and squeezed, then drawn with a round brush into 28 by 28
 numbers the way examples/digits/digits.evg draws what the pointer wrote: scaled so the longer
-side of what was written is 20, and centred. The model is two convolutions and two dense layers,
+side of what was written is 20, and centered. The model is two convolutions and two dense layers,
 trained with Adam, and the file is written by hand as protobuf.
 """
 import math
@@ -70,7 +70,7 @@ WAYS = {
 
 
 def placed(strokes):
-    """The strokes scaled so their longer side is BOX and centred in the picture."""
+    """The strokes scaled so their longer side is BOX and centered in the picture."""
     points = np.concatenate(strokes)
     low, high = points.min(0), points.max(0)
     scale = BOX / max(float((high - low).max()), 1e-6)
@@ -82,7 +82,7 @@ GRID_Y, GRID_X = np.mgrid[0:SIDE, 0:SIDE].astype(np.float32) + 0.5
 
 
 def drawn(strokes, brush):
-    """Ink from 0 to 1 at each cell: how far inside the brush the cell's centre is."""
+    """Ink from 0 to 1 at each cell: how far inside the brush the cell's center is."""
     picture = np.zeros((SIDE, SIDE), np.float32)
     for stroke in strokes:
         for a, b in zip(stroke[:-1], stroke[1:]):

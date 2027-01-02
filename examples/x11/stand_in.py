@@ -52,7 +52,7 @@ def asking(time, owner, selection, target, prop):
     return struct.pack("<BxHIIIIII4x", 30, 0, time, owner, requestor, selection, target, prop)
 
 
-def colours(pixels):
+def colors(pixels):
     shown = bytearray(pixels)
     shown[3::4] = bytes(len(shown) // 4)
     return "%08x" % zlib.crc32(shown)
@@ -176,7 +176,7 @@ while True:
             fields = struct.unpack("<IIHHHHHHhhBBBxII", request[4:40])
             drawable, w, h, send_event, shmseg, offset = fields[0], fields[2], fields[3], fields[12], fields[13], fields[14]
             pixels = ctypes.string_at(segment + offset, w * h * 4)
-            print("frame", w, "x", h, "through MIT-SHM, first pixel", pixels[:4].hex(), "colours", colours(pixels))
+            print("frame", w, "x", h, "through MIT-SHM, first pixel", pixels[:4].hex(), "colors", colors(pixels))
             if send_event:
                 conn.sendall(struct.pack("<BxHIHBxII12x", SHM_EVENT, sequence, drawable, 3, SHM_OPCODE, shmseg, offset))
             advance()
@@ -210,7 +210,7 @@ while True:
             rows += h
             chunks += 1
             if rows == height:
-                print("frame", w, "x", height, "in", chunks, "PutImage requests, first pixel", first_pixel, "colours", colours(pixels))
+                print("frame", w, "x", height, "in", chunks, "PutImage requests, first pixel", first_pixel, "colors", colors(pixels))
                 rows = 0
                 chunks = 0
                 advance()

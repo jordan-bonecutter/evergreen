@@ -1,5 +1,5 @@
 // Advent of Code 2025, day 4: rolls of paper (`@`) on a grid; a roll is
-// accessible when fewer than four of its eight neighbours are rolls.
+// accessible when fewer than four of its eight neighbors are rolls.
 use std::{env, fs};
 
 type Grid = Vec<Vec<u8>>;
@@ -13,7 +13,7 @@ fn is_roll(grid: &Grid, row: isize, col: isize) -> bool {
             .is_some_and(|&cell| cell == b'@')
 }
 
-fn neighbours(grid: &Grid, row: usize, col: usize) -> usize {
+fn neighbors(grid: &Grid, row: usize, col: usize) -> usize {
     let (row, col) = (row as isize, col as isize);
     let mut count = 0;
     for dr in -1..=1 {
@@ -30,7 +30,7 @@ fn accessible(grid: &Grid) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     for (row, line) in grid.iter().enumerate() {
         for (col, &cell) in line.iter().enumerate() {
-            if cell == b'@' && neighbours(grid, row, col) < 4 {
+            if cell == b'@' && neighbors(grid, row, col) < 4 {
                 found.push((row, col));
             }
         }

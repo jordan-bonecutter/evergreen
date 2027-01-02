@@ -72,7 +72,7 @@ hhh: out
 ## Reference approach
 
 `paths(a, b)`, the number of paths from `a` to `b`, is 1 if `a = b` and
-otherwise the sum of `paths(n, b)` over the outputs `n` of `a`, memoised per
+otherwise the sum of `paths(n, b)` over the outputs `n` of `a`, memoized per
 device with a hash map. Part 1 is `paths(you, out)`. Part 2 is
 `paths(svr, dac) * paths(dac, fft) * paths(fft, out) +
 paths(svr, fft) * paths(fft, dac) * paths(dac, out)`; without cycles at most

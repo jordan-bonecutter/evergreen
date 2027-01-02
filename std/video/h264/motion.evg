@@ -1,17 +1,17 @@
-use std::video::h264::{around::{Around, raster}, info::Info, neighbour::Neighbour};
+use std::video::h264::{around::{Around, raster}, info::Info, neighbor::Neighbor};
 
 fn eighth(x: usize, y: usize) -> usize ensures result < 4 {
 	(y & 2) + (x & 2) / 2
 }
 
-fn read(info: &const Info, list: usize, x: usize, y: usize) -> Neighbour {
+fn read(info: &const Info, list: usize, x: usize, y: usize) -> Neighbor {
 	let r = raster(x, y);
 	let reference = info.refs[(list.min(1) * 4 + eighth(x, y)) % 8].into_i32();
 	if reference < 0 {
-		return Neighbour { available: true, reference: -1, x: 0, y: 0 };
+		return Neighbor { available: true, reference: -1, x: 0, y: 0 };
 	}
 	let at = (list.min(1) * 32 + r * 2) % 64;
-	Neighbour {
+	Neighbor {
 		available: true,
 		reference: reference,
 		x: info.mvs[at].into_i32(),
@@ -19,26 +19,26 @@ fn read(info: &const Info, list: usize, x: usize, y: usize) -> Neighbour {
 	}
 }
 
-fn outside(found: Option<&const Info>, list: usize, x: usize, y: usize) -> Neighbour {
+fn outside(found: Option<&const Info>, list: usize, x: usize, y: usize) -> Neighbor {
 	if found is None {
-		return Neighbour::absent();
+		return Neighbor::absent();
 	}
 	read((found as Some), list, x, y)
 }
 
-fn neighbour(
+fn neighbor(
 	here: &Info,
 	done: &array(bool, 16),
 	around: &Around,
 	list: usize,
 	x: i64,
 	y: i64,
-) -> Neighbour {
+) -> Neighbor {
 	if x >= 4 {
 		if y < 0 {
 			return outside(around.right, list, 0, 3);
 		}
-		return Neighbour::absent();
+		return Neighbor::absent();
 	}
 	if x < 0 && y < 0 {
 		return outside(around.corner, list, 3, 3);
@@ -52,7 +52,7 @@ fn neighbour(
 	let column = x.into_usize_trunc() & 3;
 	let row = y.into_usize_trunc() & 3;
 	if !done[raster(column, row)] {
-		return Neighbour::absent();
+		return Neighbor::absent();
 	}
 	read(here, list, column, row)
 }
@@ -75,11 +75,11 @@ fn predict_motion(
 ) -> (i32, i32) {
 	let left = x.min(4).into_i64();
 	let top = y.min(4).into_i64();
-	let a = neighbour(here, done, around, list, left - 1, top);
-	let b = neighbour(here, done, around, list, left, top - 1);
-	let c = neighbour(here, done, around, list, left + width.min(4).into_i64(), top - 1);
+	let a = neighbor(here, done, around, list, left - 1, top);
+	let b = neighbor(here, done, around, list, left, top - 1);
+	let c = neighbor(here, done, around, list, left + width.min(4).into_i64(), top - 1);
 	if !c.available {
-		c = neighbour(here, done, around, list, left - 1, top - 1);
+		c = neighbor(here, done, around, list, left - 1, top - 1);
 	}
 	if !b.available && !c.available && a.available {
 		b = a;
@@ -117,8 +117,8 @@ fn predict_motion(
 
 fn skipped(here: &Info, around: &Around) -> (i32, i32) {
 	let done: array(bool, 16) = [false; 16];
-	let a = neighbour(here, &done, around, 0, -1, 0);
-	let b = neighbour(here, &done, around, 0, 0, -1);
+	let a = neighbor(here, &done, around, 0, -1, 0);
+	let b = neighbor(here, &done, around, 0, 0, -1);
 	if !a.available || !b.available {
 		return (0, 0);
 	}

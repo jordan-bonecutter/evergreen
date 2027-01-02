@@ -31,9 +31,7 @@ use trait_homes::{
 /// (`views`). Most remaining scalars are modes set and restored around one expression.
 /// The one invariant: `program.routines[i]` is the lowering of `queue[i]`.
 /// Every expression it emits has the type the solver gave it, read from `solving` or from the
-/// reading `reading` selects, and one that has none is a fault in the compiler. The one thing
-/// the solver does not read yet is a refinement's fact that names an ideal parameter, stated
-/// where a value of it is made: `naming_facts` is set while one is lowered.
+/// reading `reading` selects, and one that has none is a fault in the compiler.
 type Lowering = struct {
 	flaws: Vec<Diagnostic>;
 	broken: Vec<usize>;
@@ -93,7 +91,6 @@ type Lowering = struct {
 	solved: usize;
 	lowered: usize;
 	read: bool;
-	naming_facts: bool;
 	holder: usize;
 	quantified: usize;
 	eigen: Vec<usize>;
@@ -193,7 +190,6 @@ impl Lowering {
 			solved: 0,
 			lowered: 0,
 			read: false,
-			naming_facts: false,
 			holder: 0,
 			quantified: 0,
 			eigen: Vec<usize>::new(),
@@ -1790,31 +1786,19 @@ impl Lowering {
 		}
 		let first = self.draft.locals.len;
 		let named = Vec<Variable>::new();
+		let types = Vec<usize>::new();
 		let whole = true;
-		let outer = info.scope;
-		while outer != 0 {
-			let local = self.typing.evaluator.scopes.all.try_index(outer).or_panic().locals;
-			while local != 0 {
-				let held = *self.typing.evaluator.scopes.locals.try_index(local).or_panic();
-				if held.value is Named
-					&& self.typing.evaluator.named_in(info.scope, held.name) == local
-				{
-					let path = self.path_operand(self.typing.evaluator.spelled(held.value), at);
-					if path is Some {
-						self.anchored(made.ty, held.name, path as Some, at);
-					}
-					whole = whole && path is Some;
-					if path is Some {
-						named.push(Variable {
-							name: String::from("{held.name}").leak(),
-							operand: path as Some,
-						});
-					}
-				}
-				local = held.next;
+		let namings = self.typing.evaluator.namings(made.ty);
+		for i in 0..namings.len {
+			let path = self.path_operand(namings[i].path.clone(), at);
+			if path is Some {
+				self.anchored(made.ty, namings[i].name, path as Some, at);
+				named.push(Variable { name: namings[i].name, operand: path as Some });
+				types.push((path as Some).ty);
 			}
-			outer = self.typing.evaluator.scopes.all.try_index(outer).or_panic().parent;
+			whole = whole && path is Some;
 		}
+		types.push(made.ty);
 		if whole {
 			for i in 0..named.len {
 				self.draft.locals.push(named[i]);
@@ -1826,9 +1810,12 @@ impl Lowering {
 			for i in 0..self.typing.evaluator.tree.count(info.facts) {
 				let fact = self.typing.struct_fact(info.facts, i);
 				if self.typing.evaluator.reads_named(info.scope, fact.value) {
-					self.naming_facts = true;
+					let reading = replace(Option<usize>)(
+						&mut self.reading,
+						Option::Some(self.typing.unfolded.fact(made.ty, fact.value, &types)),
+					);
 					let value = self.proposition(fact.value);
-					self.naming_facts = false;
+					self.reading = reading;
 					self.draft.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
 					self.named_wheres.insert(at, made.ty);
 				}
@@ -9109,7 +9096,7 @@ impl Lowering {
 		self.typing.evaluator.placed = placed;
 		self.lowered += 1;
 		let solved = self.answered(node);
-		if solved == 0 && !self.naming_facts {
+		if solved == 0 {
 			self.fail(
 				self.typing.evaluator.at(node),
 				"the compiler did not work out the type of this before emitting it, which is a fault in the compiler and not in this program",

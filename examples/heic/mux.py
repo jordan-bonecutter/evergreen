@@ -10,13 +10,13 @@ image; more are the tiles of a grid, row by row.
   --size WIDTHxHEIGHT   the size the grid is cut to
   --alpha A.hevc        a picture whose luma is the alpha of the image (give one per tile)
   --thumb T.hevc        a thumbnail of the image
-  --irot N              a turn of N quarter circles anticlockwise
+  --irot N              a turn of N quarter circles counterclockwise
   --imir AXIS           a mirroring
-  --clap W,H,X,Y        a clean aperture of W by H whose centre is X,Y halves from the centre
+  --clap W,H,X,Y        a clean aperture of W by H whose center is X,Y halves from the center
   --first NAME          which of irot, imir, clap is listed first (then the others in that order)
   --exif FILE           TIFF bytes kept as an Exif item
-  --icc FILE            a colour profile
-  --nclx P,T,M,FULL     colour primaries, transfer, matrix and range
+  --icc FILE            a color profile
+  --nclx P,T,M,FULL     color primaries, transfer, matrix and range
   --wide                32 bit item ids, 64 bit offsets and 16 bit property indexes
   --idat                keep the grid's description in an idat box
 """

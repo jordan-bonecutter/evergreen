@@ -14,7 +14,7 @@ instead; see `doc/HTML.md`. Text input (through a hidden `<input>`) and an
 accessibility tree are planned, not built.
 
 ```evg
-const PLAIN = TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 };
+const PLAIN = TextStyle { face: Face::PLATFORM, size: 16.0, color: Color::BLACK, tracking: 0.0 };
 
 type Counter = struct {
     count: isize;
@@ -33,7 +33,7 @@ impl App<isize> for Counter {
                 .with(Node<isize>::text("{self.count}", PLAIN))
                 .with(Node<isize>::text("+", PLAIN).on_click(1)),
         )
-            .background(Paint::Solid(Colour::WHITE))
+            .background(Paint::Solid(Color::WHITE))
     }
 }
 
@@ -184,13 +184,13 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `Node<M>` | |
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
-| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)`, `frames(feed, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures; `frames` the newest frame the app showed, see Streamed frames |
+| `text(text, style)`, `icon(icon, size, color)`, `picture(picture, fit)`, `live(live, fit)`, `frames(feed, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures; `frames` the newest frame the app showed, see Streamed frames |
 | `stroke(path, width, paint)`, `.caps(cap)`, `.joins(join)`, `.dashed(dash, gap)` | a leaf drawing a line along a `Path` of lines, Bézier curves and arcs, with its ends, corners and dashes; see Paths |
 | `fill(path, paint)`, `.rule(fill)` | a leaf filling inside a `Path`, by the `NonZero` or `EvenOdd` rule; see Paths |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
 | `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
-| `.selectable(colour)` | the texts inside can be selected with the pointer, highlighted in `colour` (`Colour::SELECTION` is a translucent blue); see Selectable text |
+| `.selectable(color)` | the texts inside can be selected with the pointer, highlighted in `color` (`Color::SELECTION` is a translucent blue); see Selectable text |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -269,7 +269,7 @@ it started with.
 1.5 and 2: each quad is as many pixels as the texels it samples, so a glyph
 at scale 2 is drawn from a tile rasterized at twice the size. `seam` draws
 three 3-unit bars at scale 1.5 and prints a column: black to row 13, with
-no grey row where two bars meet. `clip` renders a clip with fractional
+no gray row where two bars meet. `clip` renders a clip with fractional
 edges at scale 1 and 1.5 in software and prints the pixels it paints beside
 the scissor GLES is given, which agree. `hairline` draws a 0.5-unit red line
 between two blue bars at four positions at scale 1 and 1.5 and prints its
@@ -312,7 +312,7 @@ but which instants are drawn.
 | `easing::Easing { x1, y1, x2, y2 }` | a CSS `cubic-bezier`; `at(progress)` is 0 at or below 0 and 1 at or above 1, and finds the curve's parameter for the progress by halving it 40 times in `f64`, so it is robust for any control points. `LINEAR`; an app names its own curves |
 | `tween::Tween { from, to, start, duration, easing }` | `at(now)`: `from` before `start`, `to` once `duration` (`Nanoseconds`) has passed, eased between; `done(now)` |
 | `spring::Spring { target, from, from_velocity, start, k }` | critically damped, in closed form: `at(now)` is `target + (a + (v + k·a)·t)·e^(−k·t)` with `a = from − target`, `v = from_velocity`, `t` the seconds since `start`, `k` in radians a second. `velocity(now)`, `done(now)` once within 0.001 of the target and slower than 0.001·`k` a second, `retarget(now, target)` a spring from the position and velocity at `now`, so both stay continuous. `Spring::resting(position, start, k)` |
-| `mix::mix(from, to, amount)` | a `Colour` between two, interpolated premultiplied as CSS does, `amount` clamped to 0..1 |
+| `mix::mix(from, to, amount)` | a `Color` between two, interpolated premultiplied as CSS does, `amount` clamped to 0..1 |
 
 `x.exp()` is the `f64` exponential the spring needs. A model keeps
 its tween or spring and samples it in `update` with `event.now`, as
@@ -342,7 +342,7 @@ mut method& fell(now: Instant) {
 
 ### Gestures
 
-A press ends as exactly one of a click, a hold or a drag, by one recogniser,
+A press ends as exactly one of a click, a hold or a drag, by one recognizer,
 `std::ui::gesture::Gestures<M>`, that both backends feed with the same hit
 test, `Layout::under` (Touch, below): pointer events and times in, `(M,
 Event)` out, with no platform in it (`tests/ui_gestures.evg`).
@@ -361,8 +361,8 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   every later phase goes to them even when a frame draws the tree again or
   the node is gone. `Drag { phase, x, y, from_x, from_y }`: the pointer and
   the press in the node's space as it was at the press, `phase` one of
-  `Began`, `Moved`, `Ended`, `Cancelled`. Moves are sent at most once a frame,
-  the latest. A cancel, a lost window or input queue, sends `Cancelled` to a
+  `Began`, `Moved`, `Ended`, `Canceled`. Moves are sent at most once a frame,
+  the latest. A cancel, a lost window or input queue, sends `Canceled` to a
   drag that began; no drag is left open. A release past the slop with no move
   before it is nothing.
 - **One pointer.** The first finger down is the press; another neither
@@ -384,7 +384,7 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   frame. A lost window or input queue cancels every touch where it last was
   (`Stage::lose`).
 - **Selection.** A press inside a `.selectable` that no later target
-  covers is the selection's, before the recogniser sees it, as a touch
+  covers is the selection's, before the recognizer sees it, as a touch
   target's is (Selectable text); a press anywhere else clears it.
 
 On the web the canvas listens for `pointerdown`, `pointermove`, `pointerup`
@@ -572,8 +572,8 @@ it needs. `Node<M>`'s `body` is one of:
 |---|---|---|
 | `Row`, `Column` | `Line { gap, along, across }`, children | the children in a line, `gap` between; `along` places them when none grows, `across` across it (`Stretch` stretches a child that does not fix that side and places one that does at the start) |
 | `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` |
-| `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left |
-| `Icon` | an `Icon`, its size and colour | size by size |
+| `Text` | a `String`, `TextStyle { face, size, color, tracking }` | one line, measured with the face; drawn at the box's top left |
+| `Icon` | an `Icon`, its size and color | size by size |
 | `Path` | `Inked { path, ink, paint }`, `ink` a `Stroke(Pen { width, cap, join, dash, gap })` or a `Fill(rule)` | from its top left to the path's farthest point, plus half the width for a stroke (Paths) |
 | `Margin` | `Edges { top, right, bottom, left }`, one inside | the inside and the edges around it |
 | `Width`, `Height` | units, one inside | that size on its axis, at the start of the box it is given |
@@ -584,12 +584,12 @@ it needs. `Node<M>`'s `body` is one of:
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
 | `Mask` | a `Mask`, one inside | the box it is given; what is drawn in it, its background included, is multiplied by the mask's alpha at each pixel (Masks) |
 | `MaskedBy` | the mask, a `Node`, and one inside | the inside's; the mask is laid out in that box too, drawn offscreen and never hit, and what the inside draws is multiplied by its alpha (Masked by a node) |
-| `Selectable` | the highlight's `Colour`, one inside | the inside's; the texts inside can be selected (Selectable text). Like `MaskedBy` it joins nothing |
+| `Selectable` | the highlight's `Color`, one inside | the inside's; the texts inside can be selected (Selectable text). Like `MaskedBy` it joins nothing |
 
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
 right); `Line::start(gap)`, whose `along` and `across` are `Start`; and
-`Place::CENTRE`, both `Center`. Any other edges, line or place is a
+`Place::CENTER`, both `Center`. Any other edges, line or place is a
 literal, and may be a constant.
 
 There is no padding: space inside a background is a margin inside it,
@@ -617,10 +617,10 @@ gives the label's element all the room the button leaves, with the label
 child the whole box, so there is nothing left over to share.
 
 ```evg
-Node<Message>::stack(Place::CENTRE, Vec<Node<Message>>::new().with(dot.grow()))
+Node<Message>::stack(Place::CENTER, Vec<Node<Message>>::new().with(dot.grow()))
 ```
 
-draws the dot as `Node<Message>::stack(Place::CENTRE, Vec<Node<Message>>::new().with(dot))`
+draws the dot as `Node<Message>::stack(Place::CENTER, Vec<Node<Message>>::new().with(dot))`
 does. The layout notes it as it places the stack's children, and the
 platform says it once, as it does a missing face: `no grow in a stack` on
 the web's console and in Android's log (`Layout::untold()`). The Android
@@ -633,7 +633,7 @@ A wrapper is a method returning a new element around the one it is called
 on, so a chain reads inside out, one per line:
 
 ```evg
-Node<Message>::text(name(at), lettering(18.0, Colour::WHITE))
+Node<Message>::text(name(at), lettering(18.0, Color::WHITE))
 	.margin(Edges::all(10.0))
 	.rounded(fill, 10.0)
 	.grow()
@@ -646,7 +646,7 @@ Handlers belong to the element they are called on:
 `Row` or `Column`, so it is the last wrapper before the handler, as above.
 
 `TextStyle` has no defaults and nothing is inherited: every text says its
-face, size, colour and tracking. `Face::PLATFORM` is the platform's font.
+face, size, color and tracking. `Face::PLATFORM` is the platform's font.
 
 Dropping a tree recurses once per level, which is fine at 10,000 levels and
 overflows the stack near 100,000, so a page is not built from nesting
@@ -690,11 +690,11 @@ let path = Path::new()                     // units, from the node's top left
 	.cubic_to(70.0, 20.0, 80.0, 0.0, 90.0, 10.0)  // two controls, end
 	.arc_to(20.0, 10.0, 30.0, false, true, 120.0, 40.0)  // SVG's A: radii, rotation, large, sweep, end
 	.close();                              // back to the subpath's start
-Node<M>::stroke(path.clone(), 6.0, Paint::Solid(colour))
+Node<M>::stroke(path.clone(), 6.0, Paint::Solid(color))
 	.caps(Cap::Round())        // Cap = pattern { Butt, Round, Square }; Butt until asked
 	.joins(Join::Round())      // Join = pattern { Miter, Round, Bevel }; Miter until asked
 	.dashed(30.0, 22.0)        // dash, gap in units; solid until asked
-Node<M>::fill(path, Paint::Solid(colour))
+Node<M>::fill(path, Paint::Solid(color))
 	.rule(Fill::EvenOdd())     // Fill = pattern { NonZero, EvenOdd }; NonZero until asked
 Node<M>::stroke(Path::polyline(points), 3.0, paint)   // points: Vec<(f32, f32)>
 ```
@@ -984,7 +984,7 @@ masked live program 48, fewer than WebGL2's 224 but more than the 16 GLES2
 promises; where a masked program does not compile or link, a masked draw
 is drawn unmasked. A GPU whose fragment shaders have only `mediump` works
 the mask out in half floats, which hold a position past 2048 pixels only to
-the nearest 2, so there a fade is quantised to steps of 2 pixels or more.
+the nearest 2, so there a fade is quantized to steps of 2 pixels or more.
 
 **Cost.** A fade or a ramp is a few instructions a pixel and a draw where
 the set changes; there is no extra pass and no texture. A mask in the shape
@@ -998,14 +998,14 @@ method masked_by(mask: Node<M>) -> Node<M>
 ```
 
 `content.masked_by(mask)` multiplies what `content` draws by the alpha
-`mask` draws, at each pixel, premultiplied, so its colour is kept and only
+`mask` draws, at each pixel, premultiplied, so its color is kept and only
 its coverage changes. An icon over a gradient, a text over a picture or any
 subtree can be the mask; where the mask draws nothing, nothing is drawn.
 
 - It is a wrapper of its own (`Body::MaskedBy`), not a `Mask`: its box is
   `content`'s, and `mask` is laid out in that box as a stack's child is, a
-  side it does not fix filling the box (a `Stack` with `Place::CENTRE`
-  centres a smaller one).
+  side it does not fix filling the box (a `Stack` with `Place::CENTER`
+  centers a smaller one).
 - The mask is not interactive: its handlers, `on_frame`s and `every`s are
   never collected, as a picture's insides are not. Hit testing of `content`
   is unchanged: a press lands where the mask leaves nothing drawn, as it
@@ -1063,7 +1063,7 @@ targets.sweep(&mut gone)
 ```
 
 A target is a `GL_RGBA` texture, `GL_NEAREST` and `GL_CLAMP_TO_EDGE`, with
-a framebuffer whose colour attachment it is. `acquire` gives a free target
+a framebuffer whose color attachment it is. `acquire` gives a free target
 of exactly that size, or makes one (and binds its framebuffer and texture
 as it does), or `None` when a side is 0 or past `most`
 (`GL_MAX_TEXTURE_SIZE`) or the framebuffer is not complete (then what it
@@ -1212,8 +1212,8 @@ premultiplied), which is what Android's `Bitmap.getPixels` and the web's
 for Java's ARGB ints as a little-endian machine stores them; `drawable(image)`
 is the byte length when the image is RGBA, its sides 1 to 4096 and its bytes
 `width × height × 4` (the fields are open, so whoever draws checks again);
-`premultiplied(image)` is a copy with each colour times alpha, rounded; and
-`colour(image, x, y)` one pixel, checked.
+`premultiplied(image)` is a copy with each color times alpha, rounded; and
+`color(image, x, y)` one pixel, checked.
 
 **`std::ui::picture::Picture`** is `struct { image: Rc<Image>; }`.
 `Picture::new(image)` shares it; `clone()` is the same picture; `==` is
@@ -1224,7 +1224,7 @@ its model and copies them into each view.
 **`std::ui::fit::Fit`** is `Fill`, `Contain` or `Cover`, and natively
 `Fitted::of(fit, box, width, height)` (`std::ui::native::fitted`) is a
 `Fitted { rect, uv }`: where the
-picture is drawn and which part of it, in texture coordinates. Both centre:
+picture is drawn and which part of it, in texture coordinates. Both center:
 
 | `Fit` | `rect` | `uv` | CSS `object-fit` |
 |---|---|---|---|
@@ -1350,7 +1350,7 @@ frame draws even when nothing changed. Before drawing, each live picture
 of the display list (`DisplayList::lives`) has `updateTexImage()` and
 `getTransformMatrix`, whose 2D part goes to the second program,
 `LIVE_FRAGMENT_SHADER`, as `u_s`, `u_t` and `u_offset`: a `samplerExternalOES`
-with the first program's rounding and colour. It is linked at the first
+with the first program's rounding and color. It is linked at the first
 live draw, and a switch between the programs ends a draw. A context going
 away detaches each `SurfaceTexture` (`detachFromGLContext`); a new one
 attaches it to a new texture, so the `Surface` lives on. The web and the
@@ -1392,7 +1392,7 @@ Samples: one of 4 by 2 asked with the picture and read after its first
 draw, the stand-in giving each byte its index, so the rows come back
 swapped; the first lift takes those bytes, then `None`, and asks 4 by 2,
 which the second lift's 2 by 4 replaces, read after the next draw into a
-new target once the first is swept; the cancelled touch takes those bytes.
+new target once the first is swept; the canceled touch takes those bytes.
 Each lift also asks 201 by 120, 0 by 8, and empty, negative and outside
 regions, refused with no GL call, as is every sample with no context and
 by the dead handle. A sample read in a frame whose swap loses the context
@@ -1463,13 +1463,13 @@ context starts with none. The third program,
 `FRAMES_FRAGMENT_SHADER` (and its masked copy, each linked at its first
 use), is `FeedGl`'s in the CarUI launcher: `x = (mirrored ? 1 - u : u) *
 shown`, where `u_shown` is `width * 2 / stride` and crops the padding past
-`width`; `p = x * pairs`; the pair fetched at the centre of texel
+`width`; `p = x * pairs`; the pair fetched at the center of texel
 `floor(p)`, so the texel and the parity always agree; Y0 when
 `fract(p) < 0.5`, else Y1;
 then BT.601 limited range, `y = 1.164 (Y - 16/255)`, `R = y + 1.596 (V -
 0.5)`, `G = y - 0.392 (U - 0.5) - 0.813 (V - 0.5)`, `B = y + 2.017 (U -
 0.5)`, clamped, opaque. Mirroring flips the whole frame before a fit
-crops it, so a cover stays centred. The rounding, clip, colour and masks
+crops it, so a cover stays centered. The rounding, clip, color and masks
 are the first program's. `x * pairs` wants `highp`: under `mediump` a wide
 frame may take the wrong luma of a pair. The software renderer does the
 same per pixel, which is how it is tested: that checks the formula, the
@@ -1496,7 +1496,7 @@ stale or forged handle, and opens a slot again with a new generation. `examples/
 frame in a stride of 12 (black, white, red, red over green, green, blue,
 blue, with bright padding past the width) through the software renderer,
 filling, mirrored, contained, and covering mirrored (the middle two pixels
-of each row, swapped), each pixel within 3 of its colour, and
+of each row, swapped), each pixel within 3 of its color, and
 nothing for a feed never shown or dropped. The stand-in's trace
 (`examples/android_ui/expected`, from `-- tap Lights`) has the frames
 between the live picture and the box under the fade: the 3 by 2 upload,
@@ -1520,12 +1520,12 @@ bytes:
 |---|---|---|---|
 | 0 | `a_position` | 2 × float | pixels, y down |
 | 8 | `a_uv` | 2 × float | texture coordinates |
-| 16 | `a_colour` | 4 × unsigned byte, normalised | premultiplied |
-| 20 | `a_local` | 2 × float | position from the shape's centre |
+| 16 | `a_color` | 4 × unsigned byte, normalized | premultiplied |
+| 20 | `a_local` | 2 × float | position from the shape's center |
 | 28 | `a_shape` | 3 × float | half width, half height, corner radius |
 
 `shaders::VERTEX_SHADER` and `FRAGMENT_SHADER` are GLSL ES 1.00. The
-fragment shader multiplies the colour by the texel and by the coverage of a
+fragment shader multiplies the color by the texel and by the coverage of a
 rounded box, `clamp(0.5 - distance, 0, 1)` from its signed distance, so
 corners and edges are anti-aliased with no extra geometry: a box's quad is
 one pixel wider than the box. Uniforms: `u_viewport` (pixels),
@@ -1533,7 +1533,7 @@ one pixel wider than the box. Uniforms: `u_viewport` (pixels),
 and 0 for an image (`GL_RGBA`, premultiplied when uploaded). Blend with
 `GL_ONE, GL_ONE_MINUS_SRC_ALPHA`. A solid box samples a 2×2 white block in
 the atlas, so boxes, gradients and text share one draw. A gradient is its
-two colours on the quad's corners; colours are interpolated premultiplied.
+two colors on the quad's corners; colors are interpolated premultiplied.
 Glyph quads are placed on whole pixels, so atlas texels map one to one.
 `Command::Picture` draws a picture (see Pictures). `glyphs.atlas.take_dirty()` gives the rows written
 since the last upload, for one `glTexSubImage2D` (GLES2 cannot upload part
@@ -1572,7 +1572,7 @@ and a length. A `Part` is made only by `Part::of(file)` and
 the part they cut, so a table pointing past the file is refused where the
 file says it. `bytes()` lends the part as a `str`, once per call of each
 reader (per component of a compound glyph); it checks the range against the
-file again, a second line of defence that panics with the range and the
+file again, a second line of defense that panics with the range and the
 file's size, because the fields are open and the fact cannot be stated (a
 struct's fact does not read through the `Rc`). The advances of `hmtx` are
 copied once into an `Rc<Vec<u16>>`, so `advance` reads no `Part`.
@@ -1604,8 +1604,8 @@ and with random bytes of its `CFF ` table overwritten.
 A variable TrueType font (`fvar` and `gvar`, with `avar` if present) parses
 as its default instance. `font.varied(&axes)` takes a `Vec<Axis>` of tags
 and user values (`Axis { tag: "wght", value: 600.0 }`) and returns a `Font`
-sharing the file and the `kern` cache, with only its normalised coordinates
-new: each value is clamped to the axis's range, normalised, mapped through
+sharing the file and the `kern` cache, with only its normalized coordinates
+new: each value is clamped to the axis's range, normalized, mapped through
 `avar` and rounded to 2.14 as other engines do; unknown tags are ignored, a
 static font comes back unchanged, and axes not named keep the coordinates
 of the font varied, so `varied` calls add up. An outline adds each `gvar`
@@ -1669,7 +1669,7 @@ shaping are out: Arabic, Hebrew and every right-to-left script, Indic
 scripts, Thai, Khmer, Myanmar, and combining marks placed by `GPOS`;
 ligatures and every `GSUB` lookup but single substitution, `GPOS`
 kerning, hinting, subpixel positions, CID-keyed CFF and `CFF2` outlines
-and colour emoji are not read. Latin, Greek and
+and color emoji are not read. Latin, Greek and
 Cyrillic in a TrueType font are drawn as the font says.
 
 `examples/ui_native/LiberationSans-Regular.ttf` is Liberation Sans 2.1.5, unmodified,
@@ -1689,12 +1689,12 @@ the event, with an `Event` whose `target` is that number, ready for
 
 ### Selectable text
 
-`node.selectable(colour)` makes every text inside the node selectable as
+`node.selectable(color)` makes every text inside the node selectable as
 one passage, in the tree's order, so a paragraph is a selectable `column`
 of one-line texts:
 
 ```evg
-Node<Message>::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
+Node<Message>::column(Line::start(2.0), lines).selectable(Color::SELECTION)
 ```
 
 The selection is the stage's, not the app's: it is not in the model, needs
@@ -1719,7 +1719,7 @@ boundary nearest it (a character's middle decides).
   asked again the selection stays while its selectable and texts are at the
   same places in the tree, each caret held to its text's length; otherwise
   it goes.
-- **Drawing.** Each selected text gets a fill of the colour behind its
+- **Drawing.** Each selected text gets a fill of the color behind its
   glyphs, from its first selected character's left edge to its last's
   right, a line high, drawn by the batch like any fill (scaled and snapped
   to device pixels). A move while selecting only records the point and
@@ -1925,7 +1925,7 @@ the index against the count, so a stale index is no pointer; like
 set for whichever finger's press is the first press, also a second finger
 beside a touch. A hold's
 deadline is an alarm in the `Driven` timer (`Driven::alarm`), and the session
-asks the recogniser for it whenever that wakes it. So is the earliest due
+asks the recognizer for it whenever that wakes it. So is the earliest due
 `every`: natively the stage keeps a `std::ui::native::ticks::Ticks`, found
 again in the tree's order whenever the page is rebuilt (an `every` keeps its
 due time while its place and period stay), and `Stage::timed(now)` tells each
@@ -2031,7 +2031,7 @@ with the shortest name, then the old fixed paths. On a desktop whose
 | Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
 | Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout. Escape clears a selection, or closes when there is none; Control-Q closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
 | Keys | the seat's keymap (`xkb_v1`, read from its descriptor, at most 1 MB) is read only for the keys whose first symbol is `c`, `q` and `Escape` (`std::wayland::keymap`), from its `xkb_keycodes` names and aliases and the first level of group 1 of its `xkb_symbols` keys; a symbol it does not find keeps the evdev key of a US keyboard (`KEY_C`, `KEY_Q`, `KEY_ESC`). Control is bit 2 of `wl_keyboard.modifiers` (depressed or latched), as xkbcommon puts the eight real modifiers first in every keymap |
-| Copying | Control-C makes a `wl_data_source` offering `text/plain;charset=utf-8` and `text/plain` with `stage.copied()` and sets it as the seat's selection with the key's serial; each `send` for one of those writes the text into the descriptor it carries, without blocking (the rest when epoll says it may write, at most 8 at once) and with `SIGPIPE` ignored so a reader that leaves early is an error, not death; any other type's descriptor is closed unwritten. `cancelled` destroys the source; the offers the compositor makes are destroyed unread (no paste) |
+| Copying | Control-C makes a `wl_data_source` offering `text/plain;charset=utf-8` and `text/plain` with `stage.copied()` and sets it as the seat's selection with the key's serial; each `send` for one of those writes the text into the descriptor it carries, without blocking (the rest when epoll says it may write, at most 8 at once) and with `SIGPIPE` ignored so a reader that leaves early is an error, not death; any other type's descriptor is closed unwritten. `canceled` destroys the source; the offers the compositor makes are destroyed unread (no paste) |
 | Scale | the largest `wl_output` scale among the outputs the surface is on is the buffer scale and the platform scale given to `App::scale` |
 
 The compositor is another process: every message is length-checked, a size
@@ -2163,7 +2163,7 @@ owner, and text longer than one request takes (no `INCR`) are refused with
 property `None`, and a request with no requestor is not answered. The
 decode is the event's fixed 32 bytes (`tests/x11_wire.evg` checks each case
 and cut requests). The scale is the screen's dots per inch, its pixels over its
-millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
+millimeters, over 96, to the nearest quarter, from 1 to 4. The platform font
 is `desktop_font()`, as under Wayland (below).
 
 `examples/x11/check.sh` runs the counter against a stand-in server

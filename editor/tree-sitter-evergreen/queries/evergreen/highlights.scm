@@ -4,7 +4,7 @@
 
 (identifier) @variable
 
-; Types are values in Evergreen, so a type is recognised by its spelling.
+; Types are values in Evergreen, so a type is recognized by its spelling.
 ((identifier) @type
   (#lua-match? @type "^[A-Z]"))
 

@@ -171,8 +171,8 @@ class Gl {
     bindBuffer = (target, buffer) => say(`glBindBuffer ${target} ${buffer.name}`);
     bufferData = (target, data, usage) => say(`glBufferData ${target} ${data.length} ${sum(data)} ${usage}`);
     enableVertexAttribArray = (index) => say(`glEnableVertexAttribArray ${index}`);
-    vertexAttribPointer(index, size, kind, normalised, stride, offset) {
-        say(`glVertexAttribPointer ${index} ${size} ${kind} ${normalised ? 1 : 0} ${stride} ${offset}`);
+    vertexAttribPointer(index, size, kind, normalized, stride, offset) {
+        say(`glVertexAttribPointer ${index} ${size} ${kind} ${normalized ? 1 : 0} ${stride} ${offset}`);
     }
     drawElements = (mode, count, kind, offset) => say(`glDrawElements ${mode} ${count} ${kind} ${offset}`);
     createTexture = () => this.#made('glGenTextures');

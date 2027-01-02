@@ -2,7 +2,7 @@
 
 `main.evg` is a whole app: Android's `NativeActivity` loads `libmain.so`,
 calls `ANativeActivity_onCreate`, and from then on calls back through the
-typed C entries the program handed it. On each frame it clears the window to a colour
+typed C entries the program handed it. On each frame it clears the window to a color
 that drifts from blue to orange.
 
 ```sh

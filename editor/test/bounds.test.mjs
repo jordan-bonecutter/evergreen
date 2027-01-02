@@ -96,16 +96,16 @@ for (const [how, end] of [['is killed', (client) => client.process.kill('SIGKILL
   });
 }
 
-await check('a burst of requests is answered a few at a time, and a cancelled one refused', async (client, pid) => {
+await check('a burst of requests is answered a few at a time, and a canceled one refused', async (client, pid) => {
   const evaluator = `${root}/compiler/evaluator.evg`;
   const ask = (method, line) => client.at(`textDocument/${method}`, evaluator, line, 12);
   let most = 0;
   const sampling = setInterval(() => { most = Math.max(most, childrenOf(pid).length); }, 2);
   const asked = [];
   for (let i = 0; i < 40; i++) asked.push(i % 8 === 0 ? ask('hover', 1470 + i).catch((error) => assert.match(error.message, /-32800/)) : ask('definition', 1470 + i));
-  const cancelled = client.next;
+  const canceled = client.next;
   const refused = ask('hover', 1500).then(() => null, (error) => JSON.parse(error.message).code);
-  client.notify('$/cancelRequest', { id: cancelled });
+  client.notify('$/cancelRequest', { id: canceled });
   assert.equal(await refused, -32800);
   await Promise.all(asked);
   clearInterval(sampling);

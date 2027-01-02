@@ -48,9 +48,9 @@ same 320x240 yuv420p slices=4:wpp=1:crf=26
 {
 	for size in 4X4 8X8 16X16 32X32; do
 		for kind in INTRA INTER; do
-			for colour in LUMA CHROMAU CHROMAV; do
-				if [ "$size" != 32X32 ] || [ "$colour" = LUMA ]; then
-					echo "${kind}${size}_${colour} ="
+			for color in LUMA CHROMAU CHROMAV; do
+				if [ "$size" != 32X32 ] || [ "$color" = LUMA ]; then
+					echo "${kind}${size}_${color} ="
 					count=8
 					extra=0
 					[ "$size$kind" = 32X32INTER ] && extra=1
@@ -58,15 +58,15 @@ same 320x240 yuv420p slices=4:wpp=1:crf=26
 					for row in $(seq 1 "$count"); do
 						line=""
 						for column in $(seq 1 "$count"); do
-							line="$line$((9 + row * 3 + column * 2 + ${#colour} + extra))"
+							line="$line$((9 + row * 3 + column * 2 + ${#color} + extra))"
 							[ "$column" != "$count" ] && line="$line,"
 						done
 						[ "$row" != "$count" ] && line="$line,"
 						echo "$line"
 					done
 					if [ "$size" = 16X16 ] || [ "$size" = 32X32 ]; then
-						echo "${kind}${size}_${colour}_DC ="
-						echo "$((11 + ${#colour}))"
+						echo "${kind}${size}_${color}_DC ="
+						echo "$((11 + ${#color}))"
 					fi
 				fi
 			done
@@ -74,7 +74,7 @@ same 320x240 yuv420p slices=4:wpp=1:crf=26
 	done
 } > lists.txt
 same 320x240 yuv420p scaling-list=lists.txt:crf=22
-told="a picture with every filter on and off, wavefront rows, slices, lossless blocks, transform skip, default and sent scaling lists, 10 and 12 bits and grey decode to ffmpeg's bytes"
+told="a picture with every filter on and off, wavefront rows, slices, lossless blocks, transform skip, default and sent scaling lists, 10 and 12 bits and gray decode to ffmpeg's bytes"
 if command -v python3 > /dev/null; then
 	raw() {
 		python3 "$here/raw.py" picture.hevc "$@"

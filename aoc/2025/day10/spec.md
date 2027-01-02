@@ -61,7 +61,7 @@ is exactly the set of lights the combo toggles.
   and the rest, in which every button is pressed an even number of times.
   The rest is twice a solution for the halved remainder:
   `f(target) = min over combos c of |c| + 2 * f((target - added(c)) / 2)`,
-  with `f(0) = 0`. This recursion is memoised on the target vector and is at
+  with `f(0) = 0`. This recursion is memoized on the target vector and is at
   most 9 levels deep for values below 512.
 
 This is an integer linear program; solutions that call an LP/SMT solver are

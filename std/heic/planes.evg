@@ -5,20 +5,20 @@ use std::video::{
 	plane::Plane,
 };
 
-/// The samples of an image before they are colours: luma, and unless `grey` the two chroma
-/// planes at half its width and height. `signalled`, `matrix` and `full` are what the coded
-/// picture itself says of its colours.
+/// The samples of an image before they are colors: luma, and unless `gray` the two chroma
+/// planes at half its width and height. `signaled`, `matrix` and `full` are what the coded
+/// picture itself says of its colors.
 type Planes<D: Depth = Eight> = struct {
 	luma: Plane<D>;
 	cb: Plane<D>;
 	cr: Plane<D>;
-	grey: bool;
-	signalled: bool;
+	gray: bool;
+	signaled: bool;
 	matrix: u8;
 	full: bool;
 };
 
-/// What says how samples become colours: the matrix coefficients of ISO/IEC 23091-2 and
+/// What says how samples become colors: the matrix coefficients of ISO/IEC 23091-2 and
 /// whether samples use the whole range of their bits.
 type Signal = struct {
 	matrix: u8;
@@ -58,28 +58,28 @@ impl<D> Planes<D> {
 		height: usize,
 		depth: u8,
 		chroma_depth: u8,
-		grey: bool,
+		gray: bool,
 	) -> Option<Planes<D>> {
 		let luma = Plane<D>::filled(width, height, depth)?;
-		let across: usize = if grey { 1 } else { (width + 1) / 2 };
-		let down: usize = if grey { 1 } else { (height + 1) / 2 };
+		let across: usize = if gray { 1 } else { (width + 1) / 2 };
+		let down: usize = if gray { 1 } else { (height + 1) / 2 };
 		let cb = Plane<D>::filled(across, down, chroma_depth)?;
 		let cr = Plane<D>::filled(across, down, chroma_depth)?;
 		Option::Some(Planes<D> {
 			luma: luma,
 			cb: cb,
 			cr: cr,
-			grey: grey,
-			signalled: false,
+			gray: gray,
+			signaled: false,
 			matrix: 2,
 			full: false,
 		})
 	}
 
-	/// What the coded picture says of its colours, and when it says nothing what a HEIF file
-	/// without a colour property means: BT.601 in the whole range.
+	/// What the coded picture says of its colors, and when it says nothing what a HEIF file
+	/// without a color property means: BT.601 in the whole range.
 	method& signal() -> Signal {
-		if self.signalled {
+		if self.signaled {
 			Signal { matrix: self.matrix, full: self.full }
 		} else {
 			Signal { matrix: 6, full: true }
@@ -89,7 +89,7 @@ impl<D> Planes<D> {
 	/// Puts the shown part of `frame` with its top left at `x`, `y`, which are even.
 	mut method& paste(frame: &Frame<D>, x: usize, y: usize) {
 		copy(&frame.luma, frame.left, frame.top, frame.width, frame.height, &mut self.luma, x, y);
-		if self.grey {
+		if self.gray {
 			return;
 		}
 		let wide = frame.chroma_width();
@@ -119,7 +119,7 @@ impl<D> Planes<D> {
 	/// Puts all of `other` with its top left at `x`, `y`, which are even.
 	mut method& lay(other: &Planes<D>, x: usize, y: usize) {
 		copy(&other.luma, 0, 0, other.luma.width, other.luma.height, &mut self.luma, x, y);
-		if self.grey || other.grey {
+		if self.gray || other.gray {
 			return;
 		}
 		copy(&other.cb, 0, 0, other.cb.width, other.cb.height, &mut self.cb, x / 2, y / 2);

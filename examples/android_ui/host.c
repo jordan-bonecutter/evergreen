@@ -817,8 +817,8 @@ static void enable_attribute(unsigned index) {
 	say("glEnableVertexAttribArray %d\n", (int)index);
 }
 
-static void attribute(unsigned index, int size, unsigned kind, unsigned char normalised, int stride, long offset) {
-	say("glVertexAttribPointer %d %d %d %d %d %d\n", (int)index, size, (int)kind, normalised, stride, (int)offset);
+static void attribute(unsigned index, int size, unsigned kind, unsigned char normalized, int stride, long offset) {
+	say("glVertexAttribPointer %d %d %d %d %d %d\n", (int)index, size, (int)kind, normalized, stride, (int)offset);
 }
 
 static void draw_elements(unsigned mode, int count, unsigned kind, long offset) {
@@ -1094,7 +1094,7 @@ int main(int argc, char **argv) {
 	tap(UP, 420, 404);
 	listener(0, 1, listener_data);
 	frame();
-	say("-- the window goes during a swipe, and a swipe is cancelled\n");
+	say("-- the window goes during a swipe, and a swipe is canceled\n");
 	tap(DOWN, 400, 400);
 	tap(MOVE, 300, 400);
 	listener(0, 1, listener_data);
@@ -1126,7 +1126,7 @@ int main(int argc, char **argv) {
 	listener(0, 1, listener_data);
 	frame();
 	frame();
-	say("-- a touch the window takes away is cancelled, its sample's bytes taken and a new sample refused with no context; the live picture comes back on the new context\n");
+	say("-- a touch the window takes away is canceled, its sample's bytes taken and a new sample refused with no context; the live picture comes back on the new context\n");
 	tap(DOWN, 110, 150);
 	listener(0, 1, listener_data);
 	callbacks.window_destroyed(&activity, &window);

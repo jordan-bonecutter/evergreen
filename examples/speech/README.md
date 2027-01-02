@@ -2,7 +2,7 @@
 
 `speech` listens to the microphone on Linux and writes what is said; `speech FILE.wav` writes
 what is said in a file. The model is Moonshine tiny by Useful Sensors (27 million weights, MIT
-licence on its model page), compiled into the program by `std::ml`: nothing is loaded when it
+license on its model page), compiled into the program by `std::ml`: nothing is loaded when it
 runs.
 
 The model is not in this repository: it is 110 MB. Put these files in `model/` beside this

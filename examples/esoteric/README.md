@@ -21,7 +21,7 @@ are three ways to make one, and each type offers the highest rung it can.
    the compiler works the `where` out on the literal, unfolding a recursive
    `prop` as far as it goes. A literal that breaks it does not compile
    (`probes/seven_of_three`, `seven_is_odd`, `flat_triangle` and their
-   neighbours).
+   neighbors).
 2. **A value proven when it is made.** `Multiple(D)::times(k)` is `k * D` and
    needs no check; `Even::next` is two past an even number; `Square::forgotten`
    turns the square of a known root into a `Square`; `Ascending::merged` weaves
@@ -51,7 +51,7 @@ are three ways to make one, and each type offers the highest rung it can.
 | `inverse.evg` | `Inverse`: a number and its inverse modulo 97 | `flipped` swaps them, which multiplication does not notice |
 | `step.evg`, `collatz.evg` | `Step`: one Collatz move; `Collatz`: a whole trajectory down to 1 | each step checked by `Step`, the chain by a `forall` |
 | `reaches_one.evg` | `ReachesOne`: reaches 1 within a thousand steps, no trajectory kept | `halved` and `tripled` carry `reaches` back one step at a time |
-| `fibonacci.evg` | `Fibonacci`: two neighbouring Fibonacci numbers and, for proofs only, where they stand | an `ideal index` field |
+| `fibonacci.evg` | `Fibonacci`: two neighboring Fibonacci numbers and, for proofs only, where they stand | an `ideal index` field |
 | `ascending.evg`, `rising.evg` | `Ascending`: a `Vec` that never goes down; `Rising`: five bytes that never go down, written as a literal | a `forall` fact; `Rising` judged on the literal's items |
 | `probability.evg` | `Probability`: an `f64` between 0 and 1 | products and complements stay inside, seen from each operation's bounds at the corners |
 | `busy_beaver.evg`, `turing.evg` | `BusyBeaver(steps)`: a busy beaver number | the definition is ideal code that runs Turing machines; see below |

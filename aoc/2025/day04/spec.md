@@ -9,7 +9,7 @@ Real input: 135 x 135, roughly two thirds rolls.
 
 ## Part 1
 
-A roll is accessible if fewer than four of its eight neighbours (horizontal,
+A roll is accessible if fewer than four of its eight neighbors (horizontal,
 vertical and diagonal) are rolls. Positions outside the grid count as empty.
 Count the accessible rolls.
 

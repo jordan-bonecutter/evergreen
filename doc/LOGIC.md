@@ -1513,13 +1513,13 @@ aligned more strictly than `T` the machine must say `machine::has::UNALIGNED`.
 
 Over items that may be empty, `&mut array_head(T | shape(T)) as &mut (W | shape(W))`: the
 view holds a `W` exactly when every item beneath holds a `T`. Reading it
-`as W` therefore proves all of them initialised; writing a `W` makes them all
+`as W` therefore proves all of them initialized; writing a `W` makes them all
 `T`, and writing `shape(W)::uninit()` makes them all `shape(T)` and stores nothing.
 `run[low..high] = shape(T)::uninit()` does the same for a run of any
 length.
 
 Why it is sound: every bit pattern is a `T` and a `W`, the bytes are inside
-one array and all initialised when read, and a wide write is a write to the
+one array and all initialized when read, and a wide write is a write to the
 items. The solver keeps no value across it: a write through the view forgets
 what was known of every item of the array, a write to an item forgets the
 view, and nothing is known of a value read through a view except its range,
@@ -1764,7 +1764,7 @@ assumes about the outside world:
 
 - In `activity/`, each function that hands a handle to Android
   (`Window::width`, `egl::swap_buffers`, `input::finish`,
-  `gles::compile_shader`, ... 30 of them): Android still honours it. For the
+  `gles::compile_shader`, ... 30 of them): Android still honors it. For the
   `&const Native<K>` handles `serve` sees to that within an event; for the
   EGL and GL numbers nothing does: see below.
 

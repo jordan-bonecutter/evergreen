@@ -305,7 +305,7 @@ class Peer:
         elif kind == "wl_data_source" and opcode == 1:
             print("data source destroyed")
             self.send(1, 1, word(obj))
-            if self.step == "cancelled":
+            if self.step == "canceled":
                 self.step = "escaped"
                 self.send(self.keyboard, 3, word(self.next_serial()) + word(7) + word(KEY_ESC) + word(1))
                 print("pressed escape")
@@ -322,9 +322,9 @@ class Peer:
             print("pasted %d bytes: %r" % (len(got), got.decode()))
             got = self.poured(source, "image/png")
             print("asked for image/png: %d bytes" % len(got))
-            self.step = "cancelled"
+            self.step = "canceled"
             self.send(source, 2)
-            print("cancelled the source")
+            print("canceled the source")
         elif obj == 0xff000001 and opcode == 2:
             print("the client destroyed data offer 0xff000001")
         elif kind in ("wl_pointer", "wl_keyboard", "xdg_toplevel", "xdg_surface", "wl_surface", "wl_shm_pool",

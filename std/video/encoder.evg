@@ -34,7 +34,7 @@ type Encoder = struct {
 	current: usize;
 	writer: Writer;
 	count: usize;
-	quantiser: i32;
+	quantizer: i32;
 	budget: i64;
 } where {
 	fact paired = self.frames.len == 2 && self.current < 2;
@@ -315,8 +315,8 @@ fn coded(
 
 impl Encoder {
 	fn new(width: usize, height: usize, settings: Settings) -> Result<Encoder, Error> {
-		if settings.quantiser == 0 || settings.quantiser > 31 {
-			return Result::Err(Error::QUANTISER);
+		if settings.quantizer == 0 || settings.quantizer > 31 {
+			return Result::Err(Error::QUANTIZER);
 		}
 		if width == 0
 			|| height == 0
@@ -350,7 +350,7 @@ impl Encoder {
 			current: 0,
 			writer: Writer::new(),
 			count: 0,
-			quantiser: settings.quantiser.into_i32(),
+			quantizer: settings.quantizer.into_i32(),
 			budget: 0,
 		})
 	}
@@ -393,7 +393,7 @@ impl Encoder {
 			self.writer.put(REACH_CODE, 3);
 		}
 		self.writer.put(0, 1);
-		let steps = Steps::new(self.quantiser, &self.sequence);
+		let steps = Steps::new(self.quantizer, &self.sequence);
 		let target = self.current;
 		fact lower = target < 2;
 		let previous: usize = if target == 0 { 1 } else { 0 };
@@ -424,11 +424,11 @@ impl Encoder {
 		let share = ((self.settings.bit_rate as Some) / rate).into_i64();
 		self.budget += share - spent.min(0x7FFFFFFF).into_i64();
 		if self.budget < -2 * share {
-			self.quantiser = (self.quantiser + 2).min(31);
+			self.quantizer = (self.quantizer + 2).min(31);
 		} else if self.budget < 0 {
-			self.quantiser = (self.quantiser + 1).min(31);
+			self.quantizer = (self.quantizer + 1).min(31);
 		} else if self.budget > share {
-			self.quantiser = (self.quantiser - 1).max(2);
+			self.quantizer = (self.quantizer - 1).max(2);
 		}
 		self.budget = self.budget.max(-8 * share).min(8 * share);
 	}
@@ -468,9 +468,9 @@ fn picture_row(
 	where row < recon.rows && source.columns == recon.columns && source.rows == recon.rows
 {
 	writer.start((row + 1).min(175).into_u8_trunc());
-	writer.put(steps.quantiser.into_u32_trunc() & 31, 5);
+	writer.put(steps.quantizer.into_u32_trunc() & 31, 5);
 	writer.put(0, 1);
-	let context = Context::new(steps.quantiser);
+	let context = Context::new(steps.quantizer);
 	let pending: usize = 1;
 	let levels: array(array(i16, 64), 6) = [[0; 64]; 6];
 	let lasts: array(usize, 6) = [0; 6];

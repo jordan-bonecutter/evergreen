@@ -4,12 +4,12 @@
 usage: expect.py IN.yuv WIDTH HEIGHT OUT.raw [options]
 
 IN.yuv holds planar 4:2:0 samples as ffmpeg writes them (two bytes each, low
-first, when deeper than 8 bits), or luma alone with --grey.
+first, when deeper than 8 bits), or luma alone with --gray.
 
   --depth N          bits of a sample (8)
   --matrix N         matrix coefficients (6)
   --narrow           samples use the narrow range
-  --grey             there is no chroma
+  --gray             there is no chroma
   --deep             16 bit channels, two bytes each, low first, and not 8 bit ones
   --alpha A.yuv      the luma of this file is the alpha
   --do NAME[,NAME]   clap:W:H:X:Y, irot:N and imir:AXIS, in the order to do them
@@ -23,7 +23,7 @@ KINDS = {1: (2126, 722), 2: (2990, 1140), 5: (2990, 1140), 6: (2990, 1140), 4: (
 	7: (2120, 870), 9: (2627, 593)}
 
 
-def planes(path, width, height, depth, grey):
+def planes(path, width, height, depth, gray):
 	data = open(path, "rb").read()
 	size = 2 if depth > 8 else 1
 
@@ -35,7 +35,7 @@ def planes(path, width, height, depth, grey):
 		return [flat[row * wide:(row + 1) * wide] for row in range(high)]
 
 	luma = plane(0, width, height)
-	if grey:
+	if gray:
 		return luma, None, None
 	wide, high = (width + 1) // 2, (height + 1) // 2
 	cb = plane(width * height * size, wide, high)
@@ -61,14 +61,14 @@ def clamped(value, deep=False):
 
 def main(words):
 	source, width, height, out = words[0], int(words[1]), int(words[2]), words[3]
-	depth, matrix, full, grey, alpha, steps, deep = 8, 6, True, False, None, [], False
+	depth, matrix, full, gray, alpha, steps, deep = 8, 6, True, False, None, [], False
 	at = 4
 	while at < len(words):
 		word = words[at]
 		if word == "--narrow":
 			full = False
-		elif word == "--grey":
-			grey = True
+		elif word == "--gray":
+			gray = True
 		elif word == "--deep":
 			deep = True
 		else:
@@ -82,7 +82,7 @@ def main(words):
 			elif word == "--do":
 				steps = words[at].split(",")
 		at += 1
-	luma, cb, cr = planes(source, width, height, depth, grey)
+	luma, cb, cr = planes(source, width, height, depth, gray)
 	unit = 1 << depth - 8
 	span = 256 * unit - 1 if full else 219 * unit
 	chroma_span = 8 * (256 * unit - 1 if full else 224 * unit)
@@ -101,12 +101,12 @@ def main(words):
 	rows = []
 	for y in range(height):
 		row = []
-		if not grey:
+		if not gray:
 			near = y // 2
 			far = max(near, 1) - 1 if y % 2 == 0 else min(near + 1, len(cb) - 1)
 		for x in range(width):
 			base = weight * (luma[y][x] - floor) + (1 << 20 if deep else 1 << 21)
-			if grey:
+			if gray:
 				pixel = [clamped(base, deep)]
 			else:
 				b = between(cb, x, near, far) - middle

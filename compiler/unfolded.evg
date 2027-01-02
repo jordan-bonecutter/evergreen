@@ -8,6 +8,7 @@ type Unfolded = struct {
 	solved: Vec<Solved>;
 	given: Vec<usize>;
 	latest: HashMap<usize, usize>;
+	facts: HashMap<usize, usize>;
 	open: Vec<usize>;
 };
 
@@ -18,6 +19,7 @@ impl Unfolded {
 			solved: Vec<Solved>::new(),
 			given: Vec<usize>::new(),
 			latest: HashMap<usize, usize>::new(),
+			facts: HashMap<usize, usize>::new(),
 			open: Vec<usize>::new(),
 		}
 	}
@@ -63,6 +65,49 @@ impl Unfolded {
 		});
 		self.solved.push(Solved::new());
 		self.latest.insert(function, self.readings.len);
+		self.readings.len
+	}
+
+	/// The reading of the fact at `read` of the type `ty`, stated where the ideal parameters its
+	/// declaration names are given `types`, in the order `Evaluator::namings` gives them, and
+	/// `self` the last of them. 0 when it has not been read so.
+	method& fact(ty: usize, read: usize, types: &Vec<usize>) -> usize {
+		let latest = self.facts.get(&ty);
+		let at: usize = if latest is Some { *(latest as Some) } else { 0 };
+		while at != 0 {
+			let reading = *self.readings.try_index(at - 1).or_panic();
+			let same = reading.read == read && reading.count == types.len;
+			for i in 0..types.len {
+				same = same && *self.given.try_index(reading.first + i).or_panic() == types[i];
+			}
+			if same {
+				return at;
+			}
+			at = reading.next;
+		}
+		0
+	}
+
+	/// Begins a reading of the fact at `read` of the type `ty`, which `fact` finds from here on.
+	mut method& begin_fact(ty: usize, read: usize, types: &Vec<usize>) -> usize {
+		let latest = self.facts.get(&ty);
+		let next: usize = if latest is Some { *(latest as Some) } else { 0 };
+		let first = self.given.len;
+		for i in 0..types.len {
+			self.given.push(types[i]);
+		}
+		self.readings.push(Reading {
+			function: 0,
+			read: read,
+			first: first,
+			count: types.len,
+			stated: true,
+			changes: false,
+			next: next,
+			result: Option::None(),
+		});
+		self.solved.push(Solved::new());
+		self.facts.insert(ty, self.readings.len);
 		self.readings.len
 	}
 }

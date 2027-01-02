@@ -2,10 +2,10 @@ use std::{
 	font::floor::{ceil, clamp, floor},
 	image::Image,
 	ui::{
-		colour::Colour,
+		color::Color,
 		feeds::Feeds,
 		frames::Frames,
-		image::colour,
+		image::color,
 		native::{
 			atlas::Atlas, batch::Batch, draw::Draw, masks::Masks, rect::Rect, texel::Texel,
 			texture::Texture, vertex::Vertex,
@@ -210,38 +210,38 @@ fn fill(
 				let first = weight_a / area;
 				let second = weight_b / area;
 				let third = weight_c / area;
-				let colour = Texel {
+				let color = Texel {
 					red: mix(
-						a.colour.red.into_f32(),
-						b.colour.red.into_f32(),
-						c.colour.red.into_f32(),
+						a.color.red.into_f32(),
+						b.color.red.into_f32(),
+						c.color.red.into_f32(),
 						first,
 						second,
 						third,
 					)
 						/ 255.0,
 					green: mix(
-						a.colour.green.into_f32(),
-						b.colour.green.into_f32(),
-						c.colour.green.into_f32(),
+						a.color.green.into_f32(),
+						b.color.green.into_f32(),
+						c.color.green.into_f32(),
 						first,
 						second,
 						third,
 					)
 						/ 255.0,
 					blue: mix(
-						a.colour.blue.into_f32(),
-						b.colour.blue.into_f32(),
-						c.colour.blue.into_f32(),
+						a.color.blue.into_f32(),
+						b.color.blue.into_f32(),
+						c.color.blue.into_f32(),
 						first,
 						second,
 						third,
 					)
 						/ 255.0,
 					alpha: mix(
-						a.colour.alpha.into_f32(),
-						b.colour.alpha.into_f32(),
-						c.colour.alpha.into_f32(),
+						a.color.alpha.into_f32(),
+						b.color.alpha.into_f32(),
+						c.color.alpha.into_f32(),
 						first,
 						second,
 						third,
@@ -262,9 +262,9 @@ fn fill(
 				} else {
 					sample(draw.texture, u, v, source)
 				};
-				let shown = colour.times(texel).times(Texel::grey(coverage));
+				let shown = color.times(texel).times(Texel::gray(coverage));
 				if masks.count > 0 {
-					shown = shown.times(Texel::grey(masked(batch, masks, middle_x, middle_y)));
+					shown = shown.times(Texel::gray(masked(batch, masks, middle_x, middle_y)));
 				}
 				blend(target, x - origin_x, y - origin_y, shown);
 			}
@@ -275,7 +275,7 @@ fn fill(
 fn texel(image: &Image, x: usize, y: usize) -> Texel {
 	let at = (y * image.width + x) * 4;
 	if x >= image.width || at > image.bytes.len || image.bytes.len - at < 4 {
-		return Texel::grey(0.0);
+		return Texel::gray(0.0);
 	}
 	Texel {
 		red: image.bytes[at].into_f32() / 255.0,
@@ -287,10 +287,10 @@ fn texel(image: &Image, x: usize, y: usize) -> Texel {
 
 fn composited(layer: &Scratch, x: usize, y: usize) -> Texel {
 	if x < layer.x || y < layer.y {
-		return Texel::grey(0.0);
+		return Texel::gray(0.0);
 	}
 	let (across, down) = (x - layer.x, y - layer.y);
-	texel(&layer.content, across, down).times(Texel::grey(texel(&layer.mask, across, down).alpha))
+	texel(&layer.content, across, down).times(Texel::gray(texel(&layer.mask, across, down).alpha))
 }
 
 fn masked(batch: &Batch, masks: Masks, x: f32, y: f32) -> f32 {
@@ -331,21 +331,21 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 				atlas.size.into_f32() - 1.0,
 			).into_usize_trunc();
 			let alpha = atlas.alpha.try_index(y * atlas.size + x);
-			Texel::grey(if alpha is Some { (*(alpha as Some)).into_f32() / 255.0 } else { 0.0 })
+			Texel::gray(if alpha is Some { (*(alpha as Some)).into_f32() / 255.0 } else { 0.0 })
 		}
 		Picture(index) => {
 			let found = pictures.try_index(index);
 			if found is None {
-				return Texel::grey(0.0);
+				return Texel::gray(0.0);
 			}
 			let image = (found as Some).image();
 			let width = image.width.into_f32();
 			let height = image.height.into_f32();
 			let x = clamp(floor(u * width), 0.0, width - 1.0).into_usize_trunc();
 			let y = clamp(floor(v * height), 0.0, height - 1.0).into_usize_trunc();
-			let texel = colour(image, x, y);
+			let texel = color(image, x, y);
 			if texel is None {
-				return Texel::grey(0.0);
+				return Texel::gray(0.0);
 			}
 			let pixel = (texel as Some);
 			let alpha = pixel.alpha.into_f32() / 255.0;
@@ -359,16 +359,16 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 		Frames(index) => {
 			let frames = source.frames.try_index(index);
 			if frames is None || source.feeds is None {
-				return Texel::grey(0.0);
+				return Texel::gray(0.0);
 			}
 			let shot = (source.feeds as Some).newest(*(frames as Some));
 			if shot is None {
-				return Texel::grey(0.0);
+				return Texel::gray(0.0);
 			}
 			let held = shot as Some;
 			if held.packing is Rgbx { rgbx(held, u, v) } else { uyvy(held, u, v) }
 		}
-		_ => Texel::grey(0.0),
+		_ => Texel::gray(0.0),
 	}
 }
 
@@ -376,7 +376,7 @@ fn rgbx(shot: &Shot, u: f32, v: f32) -> Texel {
 	let width = shot.width.into_f32();
 	let height = shot.height.into_f32();
 	if !(width > 0.0) || !(height > 0.0) {
-		return Texel::grey(0.0);
+		return Texel::gray(0.0);
 	}
 	let x = (if shot.mirrored { 1.0 - u } else { u }) * width;
 	let column = clamp(floor(x), 0.0, width - 1.0).into_usize_trunc();
@@ -388,7 +388,7 @@ fn rgbx(shot: &Shot, u: f32, v: f32) -> Texel {
 		shot.pixels.try_index(at + 2),
 	);
 	if red is None || green is None || blue is None {
-		return Texel::grey(0.0);
+		return Texel::gray(0.0);
 	}
 	Texel {
 		red: (*(red as Some)).into_f32() / 255.0,
@@ -402,7 +402,7 @@ fn uyvy(shot: &Shot, u: f32, v: f32) -> Texel {
 	let pairs = (shot.stride / 4).into_f32();
 	let height = shot.height.into_f32();
 	if !(pairs > 0.0) || !(height > 0.0) {
-		return Texel::grey(0.0);
+		return Texel::gray(0.0);
 	}
 	let shown = (shot.width * 2).into_f32() / shot.stride.into_f32();
 	let x = (if shot.mirrored { 1.0 - u } else { u }) * shown;
@@ -418,7 +418,7 @@ fn uyvy(shot: &Shot, u: f32, v: f32) -> Texel {
 		shot.pixels.try_index(at + 3),
 	);
 	if blue_difference is None || first is None || red_difference is None || second is None {
-		return Texel::grey(0.0);
+		return Texel::gray(0.0);
 	}
 	let luma = if p - across < 0.5 { *(first as Some) } else { *(second as Some) };
 	let y = 1.164 * (luma.into_f32() / 255.0 - 0.0625);
@@ -472,13 +472,13 @@ fn fill_pairs(to: &mut array_head(u8 | shape(u8), n: ideal n), n: usize, at: usi
 	}
 }
 
-fn wipe(target: &mut Image, area: Rect, colour: Colour) {
+fn wipe(target: &mut Image, area: Rect, color: Color) {
 	let (left, right) = span(area.x, area.right(), target.width);
 	let (top, bottom) = span(area.y, area.bottom(), target.height);
-	let pixel = colour.red.into_u64()
-		| colour.green.into_u64() << 8
-		| colour.blue.into_u64() << 16
-		| colour.alpha.into_u64() << 24;
+	let pixel = color.red.into_u64()
+		| color.green.into_u64() << 8
+		| color.blue.into_u64() << 16
+		| color.alpha.into_u64() << 24;
 	let pair = pixel | pixel << 32;
 	for y in top..bottom {
 		let end = 4 * (y * target.width + right);

@@ -2,7 +2,7 @@ use {
 	builtin, given::Given, called::Called, capture::Capture, declaration::Declaration,
 	evaluator::Evaluator, flow, node::*, operator::*, placed::Placed, signature::Signature,
 	type_info::TypeInfo, head::Head, lambda::Lambda, reason::Reason, typed::Typed, typing::Typing,
-	value::Value,
+	value::Value, anchor::anchor, naming::Naming, node::Access,
 };
 use function_id::{FunctionId, function_named};
 use handing::Handing;
@@ -39,6 +39,7 @@ type Solving = struct {
 	pending: Vec<usize>;
 	depth: usize;
 	scope: usize;
+	function: usize;
 	result: Option<TypeId>;
 	giving: usize;
 	silent: bool;
@@ -96,6 +97,7 @@ impl Solving {
 			loops: Vec<usize>::new(),
 			marks: Vec<Marked>::new(),
 			enclosed: 0,
+			function: 0,
 			caught: 0,
 			limit: 0,
 			probing: false,
@@ -128,6 +130,7 @@ impl Solving {
 			.or_panic();
 		let signature = typing.evaluator.signature(id.into_usize());
 		self.scope = typing.evaluator.functions.try_index(id.into_usize()).or_panic().scope;
+		self.function = id.into_usize();
 		self.limit = declaration.body;
 		let framing = typing.evaluator.ideals != 0 && typing.depends(id.into_usize());
 		let result = if framing {
@@ -166,6 +169,9 @@ impl Solving {
 				self.give(capture.name, self.bound(typing, seen));
 			}
 		}
+		for i in 0..signature.parameters.count {
+			self.stating(typing, typing.evaluator.parameter(signature, i), declaration.at);
+		}
 		if typing.lemma_shaped(declaration) {
 			let ensures = typing.evaluator.tree.count(declaration.ensures);
 			for i in 0..ensures + typing.evaluator.tree.count(declaration.requires) {
@@ -188,6 +194,7 @@ impl Solving {
 			}
 		}
 		let body = self.expr(typing, declaration.body, self.result);
+		self.stating(typing, signature.result, declaration.at);
 		if typing.relays.get(&id.into_usize()) is None {
 			self.gives(
 				typing,
@@ -1397,6 +1404,99 @@ impl Solving {
 		reading.result
 	}
 
+	/// Reads the facts of `made` that read an ideal parameter, as they are stated where a `made`
+	/// is made or comes into a function: each parameter is the place the type spells, read
+	/// where the walk stands, and `self` is the `made`. Nothing is read when one of the places
+	/// is not in scope here, and then nothing is stated of them.
+	mut method& stating(typing: &mut Typing, made: usize, at: usize) {
+		if made == 0 || !typing.names_values(made) {
+			return;
+		}
+		let info = *typing.evaluator.types.all.try_index(made).or_panic();
+		let namings = typing.evaluator.namings(made);
+		let types = Vec<usize>::new();
+		for i in 0..namings.len {
+			let found = self.placed(typing, namings[i].path.as_str(), at);
+			if found is None {
+				return;
+			}
+			types.push(found as Some);
+		}
+		types.push(made);
+		for i in 0..typing.evaluator.tree.count(info.facts) {
+			let fact = typing.struct_fact(info.facts, i);
+			if typing.evaluator.reads_named(info.scope, fact.value)
+				&& typing.unfolded.fact(made, fact.value, &types) == 0
+			{
+				Self::state(typing, made, fact.value, &namings, &types);
+			}
+		}
+	}
+
+	/// The type of the place `path` spells, read where the walk stands: a local, the fields
+	/// read from it, and what a reference there points at. None when the local it names is not
+	/// the one in scope here.
+	mut method& placed(typing: &mut Typing, path: str, at: usize) -> Option<usize> {
+		let dot = path.find('.');
+		let root = if dot is Some { path.slice(0, dot as Some) } else { path };
+		let stamp = root.find('@');
+		let tilde = root.find('~');
+		let name = if stamp is Some {
+			root.slice(0, stamp as Some)
+		} else if tilde is Some {
+			root.slice(0, tilde as Some)
+		} else {
+			root
+		};
+		if stamp is Some && typing.evaluator.peeked(name) != root {
+			return Option::None();
+		}
+		if tilde is Some && anchor(self.function, name) != root {
+			return Option::None();
+		}
+		let stated = replace(bool)(&mut self.stated, true);
+		let place = self.named(name);
+		let rest = if dot is Some { path.after((dot as Some) + 1) } else { "" };
+		while place is Some && rest.len != 0 {
+			let next = rest.find('.');
+			let part = if next is Some { rest.slice(0, next as Some) } else { rest };
+			place = self.member(typing, place as Some, Access { base: 0, name: part }, at);
+			rest = if next is Some { rest.after((next as Some) + 1) } else { "" };
+		}
+		self.stated = stated;
+		let found = (place?).ty.into_usize();
+		Option::Some(
+			if typing.kind(found) == TypeInfo::REF { typing.pointee(found) } else { found }
+		)
+	}
+
+	/// Reads the fact at `read` of the type `made` with the ideal parameters `namings` given
+	/// `types`, whose last is what `self` is, and keeps the reading.
+	fn state(
+		typing: &mut Typing,
+		made: usize,
+		read: usize,
+		namings: &Vec<Naming>,
+		types: &Vec<usize>,
+	) {
+		let reading = typing.unfolded.begin_fact(made, read, types);
+		let solving = Self::new();
+		solving.walked = true;
+		solving.stated = true;
+		solving.adrift = false;
+		solving.scope = typing.evaluator.types.all.try_index(made).or_panic().scope;
+		for i in 0..namings.len {
+			solving.give(namings[i].name, solving.bound(typing, *types.try_index(i).or_panic()));
+		}
+		solving.give("self", solving.bound(typing, made));
+		let result = solving.expr(typing, read, Self::any());
+		typing.unfolded.readings.try_index(reading - 1).or_panic().result = result;
+		*typing.unfolded.solved.try_index(reading - 1).or_panic() = replace(Solved)(
+			&mut solving.solved,
+			Solved::new(),
+		);
+	}
+
 	/// Reads the body of `function` with `types` for its parameters, and gives the reading. 0
 	/// for a function that does not take as many.
 	mut method& unfold(
@@ -1966,7 +2066,7 @@ impl Solving {
 		if value is Function && ty != 0 && !Self::told(typing, function_named(value.id())?) {
 			return Option::Some(Self::unsolved());
 		}
-		self.spelt_within(typing, value, ty, typing.evaluator.at(node));
+		self.made_of_text_within(typing, value, ty, typing.evaluator.at(node));
 		Option::Some(Self::solved(ty))
 	}
 
@@ -2031,7 +2131,7 @@ impl Solving {
 		}
 		if found.kind == FORMATTED {
 			if self.ideal(typing, Formatted::of(&found).literal) is Some {
-				self.spelt(typing, typing.known.text, typing.evaluator.at(node));
+				self.made_of_text(typing, typing.known.text, typing.evaluator.at(node));
 				return Self::solved(typing.known.text);
 			}
 			return self.expr(typing, Formatted::of(&found).written, expected);
@@ -3509,6 +3609,7 @@ impl Solving {
 					typing.evaluator.at(given),
 				);
 			}
+			self.stating(typing, callee.id(), at);
 			return Self::solved(callee.id());
 		}
 		if !(callee is Function) {
@@ -4060,14 +4161,14 @@ impl Solving {
 
 	/// Records what makes each piece of text inside `value`, a `ty` worked out while the program is compiled: the text
 	/// itself, each item of a list and each field of a struct.
-	mut method& spelt_within(typing: &mut Typing, value: Value, ty: usize, at: usize) {
+	mut method& made_of_text_within(typing: &mut Typing, value: Value, ty: usize, at: usize) {
 		if ty == 0 {
 			return;
 		}
 		let member = typing.evaluator.member_of(value);
 		if member != 0 {
 			if typing.kind(member) != TypeInfo::SHAPE {
-				self.spelt_within(typing, typing.evaluator.first(value), member, at);
+				self.made_of_text_within(typing, typing.evaluator.first(value), member, at);
 			}
 			return;
 		}
@@ -4078,10 +4179,10 @@ impl Solving {
 		let info = *typing.evaluator.types.all.try_index(made).or_panic();
 		if value is List {
 			if typing.member_fn(made, "from_string", at) != 0 {
-				self.spelt(typing, made, at);
+				self.made_of_text(typing, made, at);
 			} else if info.kind == TypeInfo::ARRAY {
 				for i in 0..typing.evaluator.store.len(value.list()) {
-					self.spelt_within(
+					self.made_of_text_within(
 						typing,
 						typing.evaluator.store.item(value.list(), i),
 						info.of,
@@ -4098,7 +4199,7 @@ impl Solving {
 		for i in 0..fields.count {
 			let field = typing.evaluator.types.field(fields, i);
 			if !field.ideal {
-				self.spelt_within(
+				self.made_of_text_within(
 					typing,
 					typing.evaluator.store.field(value.instance_of(), i),
 					field.ty,
@@ -4109,7 +4210,7 @@ impl Solving {
 	}
 
 	/// Records the function that makes a `ty` out of text written in the program, for the lowering to call where such text is a `ty`: the `from_string` of the type, or of the one it is made from with `where`.
-	mut method& spelt(typing: &mut Typing, ty: usize, at: usize) {
+	mut method& made_of_text(typing: &mut Typing, ty: usize, at: usize) {
 		let made = ty;
 		while typing.evaluator.refined(made) != 0 {
 			made = typing.evaluator.refined(made);
@@ -4384,6 +4485,9 @@ impl Solving {
 		}
 		let given = value?;
 		let from = given.ty.into_usize();
+		if typing.evaluator.refined(wanted) == from {
+			self.stating(typing, wanted, at);
+		}
 		let rank = self.whole(typing, cast.value);
 		if wanted != from
 			&& rank is Some

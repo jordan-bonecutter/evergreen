@@ -11,7 +11,7 @@ mutated files in about 2 s, the server never died).
 
 | Capability | Before (e7ca0111) | Now |
 |---|---|---|
-| Diagnostics | on open and save, the saved file, first error only | every edit, unsaved buffers of the whole project, debounced 150 ms, a running check cancelled by the next edit; every failing function reported (up to 16), related information from `at path:l:c`, a failed proof lists what the prover knew there; every program that includes the file is checked (below) |
+| Diagnostics | on open and save, the saved file, first error only | every edit, unsaved buffers of the whole project, debounced 150 ms, a running check canceled by the next edit; every failing function reported (up to 16), related information from `at path:l:c`, a failed proof lists what the prover knew there; every program that includes the file is checked (below) |
 | Progress | none | `$/progress` begin/end with "verified" or "N errors"; inlay hints and semantic tokens refreshed when a check ends |
 | Hover | declaration text from a syntactic typer | declaration, inferred writes, the type the compiler gave the expression, what the prover knows at the cursor |
 | Definition | syntactic, guessed through unknown receivers | the call the compiler resolved (generics, traits); a member through the type the check gave its receiver; a compiler builtin lands in `core/builtin/builtin.evg`; nothing rather than a namesake |

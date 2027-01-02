@@ -1,5 +1,5 @@
 // Advent of Code 2025, day 4: rolls of paper (`@`) on a grid; a roll is
-// accessible when fewer than four of its eight neighbours are rolls.
+// accessible when fewer than four of its eight neighbors are rolls.
 package main
 
 import (
@@ -15,7 +15,7 @@ func isRoll(grid [][]byte, row, col int) bool {
 	return row >= 0 && row < len(grid) && col >= 0 && col < len(grid[row]) && grid[row][col] == '@'
 }
 
-func neighbours(grid [][]byte, row, col int) int {
+func neighbors(grid [][]byte, row, col int) int {
 	count := 0
 	for dr := -1; dr <= 1; dr++ {
 		for dc := -1; dc <= 1; dc++ {
@@ -31,7 +31,7 @@ func accessible(grid [][]byte) []point {
 	var found []point
 	for row, line := range grid {
 		for col, cell := range line {
-			if cell == '@' && neighbours(grid, row, col) < 4 {
+			if cell == '@' && neighbors(grid, row, col) < 4 {
 				found = append(found, point{row, col})
 			}
 		}

@@ -49,7 +49,7 @@ stand_in() {
 	cat "$work/$mode.server" "$work/$mode.app"
 }
 stand_in main shm | cmp - "$here/selected" || { stand_in main shm; exit 1; }
-echo "wayland ok: a stand-in compositor sees the paragraph dragged and highlighted, control with the keymap's c set the selection, its text pasted through a pipe, image/png refused, the source cancelled and destroyed, escape clearing the highlight and then closing"
+echo "wayland ok: a stand-in compositor sees the paragraph dragged and highlighted, control with the keymap's c set the selection, its text pasted through a pipe, image/png refused, the source canceled and destroyed, escape clearing the highlight and then closing"
 paced() {
 	local program=$1 mode=$2 socket=$work/paced.sock
 	rm -f "$socket"

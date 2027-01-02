@@ -62,7 +62,7 @@ and the type ties them: `data: owned(array_head(u8 | shape(u8), n: ideal
 self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 (`tests/reject/allocator_block_dropped`).
 
-- `try_allocate` gives a block of `bytes` uninitialised bytes, aligned to
+- `try_allocate` gives a block of `bytes` uninitialized bytes, aligned to
   16, or `OutOfMemory`, which holds nothing.
 - `try_resize` takes the old block and gives one of `wanted` bytes whose
   first `old.bytes` are the old block's, or `NotResized`, which holds the

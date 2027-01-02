@@ -504,7 +504,7 @@ evergreen! oak
   {
     id: "mutex",
     title: "A Mutex with no unsafe",
-    intro: "std's `Mutex` keeps its data in a `Volatile(T)` and states one fact: the lock word is 0 exactly when no thread holds a consistent view of the data. `lock` and `unlock` are `atomic update`s of that fact, so `get` compiles only where this thread has proven it holds the lock. An unsynchronised access cannot be written at all. Rust's `Mutex` is safe to use too, but inside it, and in every `Send` and `Sync` impl, is `unsafe` code taken on faith. Here the mutex is checked by the same prover as everything else on this page. What is trusted is the three machine operations it stands on, `compare_and_swap`, `atomic_store` and `atomic_load`, each `by {trustme}` with the guarantee it states, and starting a thread.",
+    intro: "std's `Mutex` keeps its data in a `Volatile(T)` and states one fact: the lock word is 0 exactly when no thread holds a consistent view of the data. `lock` and `unlock` are `atomic update`s of that fact, so `get` compiles only where this thread has proven it holds the lock. An unsynchronized access cannot be written at all. Rust's `Mutex` is safe to use too, but inside it, and in every `Send` and `Sync` impl, is `unsafe` code taken on faith. Here the mutex is checked by the same prover as everything else on this page. What is trusted is the three machine operations it stands on, `compare_and_swap`, `atomic_store` and `atomic_load`, each `by {trustme}` with the guarantee it states, and starting a thread.",
     parts: [
       {
         prose: "This program starts a thread, which the page's wasm32 target cannot, so here it is checked for x86_64 Linux and not run.",

@@ -11,15 +11,15 @@ type Header = struct {
 	width: usize;
 	height: usize;
 	depth: u8;
-	colour: u8;
+	color: u8;
 	interlaced: bool;
 };
 
 impl Header {
-	const GREY: u8 = 0;
+	const GRAY: u8 = 0;
 	const RGB: u8 = 2;
 	const PALETTE: u8 = 3;
-	const GREY_ALPHA: u8 = 4;
+	const GRAY_ALPHA: u8 = 4;
 	const RGBA: u8 = 6;
 
 	fn parse(data: str) -> Option<Header> {
@@ -30,7 +30,7 @@ impl Header {
 			width: load(data, 0).into_usize(),
 			height: load(data, 4).into_usize(),
 			depth: data.data[8],
-			colour: data.data[9],
+			color: data.data[9],
 			interlaced: data.data[12] == 1,
 		};
 		let known = data.data[10] == 0 && data.data[11] == 0 && data.data[12] <= 1;
@@ -42,13 +42,13 @@ impl Header {
 	}
 
 	fn of<F: Pixel>(image: &Image<F>, mapped: bool) -> Header {
-		let colours: array(u8, 4) = [GREY, GREY_ALPHA, RGB, RGBA];
-		let colour = if mapped { PALETTE } else { colours[F::channels() - 1] };
+		let colors: array(u8, 4) = [GRAY, GRAY_ALPHA, RGB, RGBA];
+		let color = if mapped { PALETTE } else { colors[F::channels() - 1] };
 		Header {
 			width: image.width,
 			height: image.height,
 			depth: if F::is_deep() { 16 } else { 8 },
-			colour: colour,
+			color: color,
 			interlaced: false,
 		}
 	}
@@ -59,12 +59,12 @@ impl Header {
 
 	method& is_sampled() -> bool {
 		let depth = self.depth;
-		if self.colour == GREY {
+		if self.color == GRAY {
 			depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16
-		} else if self.colour == PALETTE {
+		} else if self.color == PALETTE {
 			depth == 1 || depth == 2 || depth == 4 || depth == 8
 		} else {
-			(self.colour == RGB || self.colour == GREY_ALPHA || self.colour == RGBA)
+			(self.color == RGB || self.color == GRAY_ALPHA || self.color == RGBA)
 				&& (depth == 8 || depth == 16)
 		}
 	}
@@ -74,17 +74,17 @@ impl Header {
 	}
 
 	method& is_direct() -> bool {
-		self.depth == 8 && self.colour != PALETTE
+		self.depth == 8 && self.color != PALETTE
 	}
 
 	method& samples() -> usize ensures 1 <= result && result <= 4 {
-		if self.colour == RGB {
+		if self.color == RGB {
 			return 3;
 		}
-		if self.colour == GREY_ALPHA {
+		if self.color == GRAY_ALPHA {
 			return 2;
 		}
-		if self.colour == RGBA {
+		if self.color == RGBA {
 			return 4;
 		}
 		1
@@ -113,11 +113,11 @@ impl Header {
 
 	/// The bytes of a decoded pixel, which has an alpha when the file has one or is `keyed`.
 	method& channels(keyed: bool) -> usize ensures 1 <= result && result <= 4 {
-		if self.colour == GREY && !keyed {
+		if self.color == GRAY && !keyed {
 			1
-		} else if self.colour == GREY || self.colour == GREY_ALPHA {
+		} else if self.color == GRAY || self.color == GRAY_ALPHA {
 			2
-		} else if self.colour == RGBA || keyed {
+		} else if self.color == RGBA || keyed {
 			4
 		} else {
 			3
@@ -128,7 +128,7 @@ impl Header {
 		append(to, self.width.into_u32());
 		append(to, self.height.into_u32());
 		to.push(self.depth);
-		to.push(self.colour);
+		to.push(self.color);
 		to.push(0);
 		to.push(0);
 		to.push(self.interlaced.into_u8());

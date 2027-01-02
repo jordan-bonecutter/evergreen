@@ -10,7 +10,7 @@ if [ -n "$links" ]; then
 	echo "$links"
 	exit 1
 fi
-WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
+WIDE='/std/jpeg/(color32|packing|ycc32)\.evg$'
 CIPHER='/std/crypto/rounds\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|callbacks|env|field|frame|global|loader|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/(android|parts/gles)/[a-z_]+\.evg$'

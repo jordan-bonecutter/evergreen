@@ -25,16 +25,16 @@ fi
 names=$(grep -c '^\["' "$out/search.js")
 [ "$names" -gt 4000 ] || fail "the search index holds only $names names"
 grep -q '<p class="doc">An owned, growable run of <code>T</code>' "$out/std.collections.html" || fail "Vec's doc comment is not under its heading"
-grep -q '<span class="gist">An owned, growable run' "$out/std.collections.html" || fail "the index does not summarise Vec by its doc comment"
+grep -q '<span class="gist">An owned, growable run' "$out/std.collections.html" || fail "the index does not summarize Vec by its doc comment"
 grep -q 'id="Vec.push"' "$out/std.collections.html" && grep -A3 'id="Vec.push"' "$out/std.collections.html" | grep -q 'class="doc">Appends' || fail "a member's doc comment is not shown"
-grep -q 'std.audio.wav.html">std::audio::wav</a></td><td>Decodes a WAVE file' "$out/index.html" || fail "a module without a BASICS row is not summarised by its namesake file's doc comment"
+grep -q 'std.audio.wav.html">std::audio::wav</a></td><td>Decodes a WAVE file' "$out/index.html" || fail "a module without a BASICS row is not summarized by its namesake file's doc comment"
 grep -q 'href="src/std.collections.html#vec.evg-L' "$out/std.collections.html" || fail "Vec's members do not link into std::collections's source page"
 grep -q 'id="vec.evg-L1"' "$out/src/std.collections.html" || fail "std::collections's source page does not hold std/collections/vec.evg"
 grep 'id="Vec.push"' "$out/std.collections.html" | grep -q '<b>push</b>(value: T)' || fail "Vec::push links its generic parameter T"
 grep 'id="Vec.try_index"' "$out/std.collections.html" | grep -q '<b>try_index</b>(at: <a href="machine.html#usize">usize</a>)' || fail "Vec::try_index's usize does not link to the machine's usize"
 grep -q '<i>trait</i> <b>App</b>&lt;M: <a href="std.ops.html#Clone">Clone</a>&gt;' "$out/std.ui.html" || fail "std::ui's App does not link std::ops's Clone, or links its parameter M"
 grep -q '<b>decimal</b>(digits: <a href="core.html#Integer">Integer</a>' "$out/core.html" || fail "core::decimal's Integer does not link to the built-in type"
-grep -q '^pre a { color: inherit; }' "$out/style.css" || fail "signature links do not keep the code colour"
+grep -q '^pre a { color: inherit; }' "$out/style.css" || fail "signature links do not keep the code color"
 read -r links signed missed < <(cd "$out" && find . -name '*.html' | sed 's|^\./||' | sort | xargs awk '
 FNR == 1 { page = FILENAME; folder = page; sub(/[^\/]*$/, "", folder); known[page] = 1; inside = 0 }
 {

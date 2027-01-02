@@ -1,0 +1,77 @@
+use std::image::{
+	any::AnyImage,
+	color::{Color, Color16},
+	layout::{interleaved, rows, Interleaved, Layout, Pixel},
+	Image,
+};
+
+/// Two bytes a pixel: how light it is, then its alpha.
+type GrayAlpha = struct {};
+
+impl Layout for GrayAlpha {
+	prop sized(length, width, height) = rows(length, width, height, 2);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		interleaved(width, height, 2)
+	}
+}
+
+impl Interleaved for GrayAlpha {
+	fn channels() -> usize ensures 1 <= result && result <= 4 {
+		2
+	}
+
+	fn size() -> usize ensures 1 <= result && result <= 8 {
+		2
+	}
+}
+
+impl Pixel for GrayAlpha {
+	fn is_deep() -> bool {
+		false
+	}
+
+	fn is_plain() -> bool {
+		true
+	}
+
+	fn has_alpha() -> bool {
+		true
+	}
+
+	fn put(bytes: &mut Vec<u8>, at: usize, color: Color) ensures bytes.len == old(bytes.len) {
+		if at > bytes.len || bytes.len - at < 2 {
+			return;
+		}
+		bytes[at] = color.light();
+		bytes[at + 1] = color.alpha;
+	}
+
+	fn get(bytes: str, at: usize) -> Color {
+		if at > bytes.len || bytes.len - at < 2 {
+			return Color { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		Color::gray(bytes[at], bytes[at + 1])
+	}
+
+	fn put16(bytes: &mut Vec<u8>, at: usize, color: Color16) ensures bytes.len == old(bytes.len) {
+		Self::put(bytes, at, color.narrowed());
+	}
+
+	fn get16(bytes: str, at: usize) -> Color16 {
+		Self::get(bytes, at).widened()
+	}
+
+	fn own(image: AnyImage) -> Result<Image<GrayAlpha>, AnyImage> {
+		if image is GrayAlpha {
+			return Result::Ok(image as GrayAlpha);
+		}
+		Result::Err(image)
+	}
+
+	fn any(image: Image<GrayAlpha>) -> AnyImage {
+		AnyImage::GrayAlpha(image)
+	}
+}

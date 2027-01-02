@@ -5,7 +5,7 @@ use std::{
 };
 
 type Steps = struct {
-	quantiser: i32;
+	quantizer: i32;
 	intra: array(u8, 64);
 	non_intra: array(u8, 64);
 	intra_reciprocals: array(u32, 64);
@@ -14,8 +14,8 @@ type Steps = struct {
 	silent: u32;
 };
 
-fn reciprocal(quantiser: i32, weight: u8) -> u32 {
-	let step = quantiser.max(1).into_u32_trunc() * weight.max(1).into_u32();
+fn reciprocal(quantizer: i32, weight: u8) -> u32 {
+	let step = quantizer.max(1).into_u32_trunc() * weight.max(1).into_u32();
 	65536 / step.max(1)
 }
 
@@ -30,9 +30,9 @@ fn signed(magnitude: u64, negative: bool) -> i16 {
 }
 
 impl Steps {
-	fn new(quantiser: i32, sequence: &Sequence) -> Steps {
+	fn new(quantizer: i32, sequence: &Sequence) -> Steps {
 		let steps = Steps {
-			quantiser: quantiser,
+			quantizer: quantizer,
 			intra: sequence.intra,
 			non_intra: sequence.non_intra,
 			intra_reciprocals: [0; 64],
@@ -42,14 +42,14 @@ impl Steps {
 		};
 		let lightest: u32 = 255;
 		for at in 0..64 {
-			steps.intra_reciprocals[at] = reciprocal(quantiser, steps.intra[at]);
-			steps.inter_reciprocals[at] = reciprocal(quantiser, steps.non_intra[at]);
+			steps.intra_reciprocals[at] = reciprocal(quantizer, steps.intra[at]);
+			steps.inter_reciprocals[at] = reciprocal(quantizer, steps.non_intra[at]);
 			lightest = lightest.min(steps.non_intra[at].into_u32());
 			steps.inter_rows[(ZIGZAG[at] & 63).into_usize()] = steps.inter_reciprocals[at]
 				.min(32767)
 				.into_i16();
 		}
-		steps.silent = quantiser.max(1).into_u32_trunc() * lightest.max(1);
+		steps.silent = quantizer.max(1).into_u32_trunc() * lightest.max(1);
 		steps
 	}
 
@@ -110,9 +110,9 @@ impl Steps {
 			let level = levels[at].into_i32();
 			let place = (ZIGZAG[at] & 63).into_usize();
 			block[place] = if intra {
-				intra_value(level, self.quantiser, self.intra[at].into_i32())
+				intra_value(level, self.quantizer, self.intra[at].into_i32())
 			} else {
-				inter_value(level, self.quantiser, self.non_intra[at].into_i32())
+				inter_value(level, self.quantizer, self.non_intra[at].into_i32())
 			};
 		}
 	}

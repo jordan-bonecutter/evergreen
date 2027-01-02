@@ -1,0 +1,76 @@
+use std::image::{
+	any::AnyImage,
+	color::{Color, Color16},
+	layout::{interleaved, rows, Interleaved, Layout, Pixel},
+	Image,
+};
+
+/// Four bytes a pixel: how light it is, then its alpha, each 16 bits with the less significant byte first.
+type GrayAlpha16 = struct {};
+
+impl Layout for GrayAlpha16 {
+	prop sized(length, width, height) = rows(length, width, height, 4);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		interleaved(width, height, 4)
+	}
+}
+
+impl Interleaved for GrayAlpha16 {
+	fn channels() -> usize ensures 1 <= result && result <= 4 {
+		2
+	}
+
+	fn size() -> usize ensures 1 <= result && result <= 8 {
+		4
+	}
+}
+
+impl Pixel for GrayAlpha16 {
+	fn is_deep() -> bool {
+		true
+	}
+
+	fn is_plain() -> bool {
+		true
+	}
+
+	fn has_alpha() -> bool {
+		true
+	}
+
+	fn put(bytes: &mut Vec<u8>, at: usize, color: Color) ensures bytes.len == old(bytes.len) {
+		Self::put16(bytes, at, color.widened());
+	}
+
+	fn get(bytes: str, at: usize) -> Color {
+		Self::get16(bytes, at).narrowed()
+	}
+
+	fn put16(bytes: &mut Vec<u8>, at: usize, color: Color16) ensures bytes.len == old(bytes.len) {
+		if at > bytes.len || bytes.len - at < 4 {
+			return;
+		}
+		bytes[at] = (color.light() & 255).into_u8_trunc();
+		bytes[at + 1] = (color.light() >> 8).into_u8_trunc();
+		bytes[at + 2] = (color.alpha & 255).into_u8_trunc();
+		bytes[at + 3] = (color.alpha >> 8).into_u8_trunc();
+	}
+
+	fn get16(bytes: str, at: usize) -> Color16 {
+		Color16::plain(bytes.try_after(at).or(""), 2)
+	}
+
+	fn own(image: AnyImage) -> Result<Image<GrayAlpha16>, AnyImage> {
+		if image is GrayAlpha16 {
+			return Result::Ok(image as GrayAlpha16);
+		}
+		Result::Err(image)
+	}
+
+	fn any(image: Image<GrayAlpha16>) -> AnyImage {
+		AnyImage::GrayAlpha16(image)
+	}
+}

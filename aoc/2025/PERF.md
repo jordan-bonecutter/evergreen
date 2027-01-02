@@ -128,13 +128,13 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | take5 a722f2ea | `Option`, `Result` as patterns (+1.5M on the same source) | 6,620 | +1.3% |
 | take5 8f5c4ccc | integer conversions are methods | 6,641 | +0.3% |
 | take5 82c0a7f6 | for-every carry (+19M on the same source: the carry is tried first on every `forall` goal; every day's compile +4 to +7%) | 6,710 | +1.0% |
-| perf-guard run 26 | the carry is tried first only where the goal or a fact it reads looks at a neighbouring position (58946bce) | 6,697 | -2.4M over 8f5c4ccc's compiler on its source (6,659.7 -> 6,643.8, no carry 6,641.0) |
+| perf-guard run 26 | the carry is tried first only where the goal or a fact it reads looks at a neighboring position (58946bce) | 6,697 | -2.4M over 8f5c4ccc's compiler on its source (6,659.7 -> 6,643.8, no carry 6,641.0) |
 | perf-guard run 26 | a flag tested through a negation or behind a short arm of copies is threaded; `for i in (a..b)` counts (2e49f0e0) | 6,720 | +4M on the same source |
 | perf-guard run 26 | one-byte tags followed by number (ee77ae71) | 6,750 | +4M on the same source |
 | take5 e00486ed | offsets, language server hooks | 6,859 | |
 | perf-guard run 26 | merged with take5 e00486ed | 6,899 | -0.1% on the same source (6,859.4 -> 6,852.1); its own 200 compiler lines cost 47M |
 | take5 da0a5ce9 | base of `numbered-tags` | 8,664 | |
-| numbered-tags | every pattern's tag is a `u8`, `Option`'s and `Result`'s too. Before the optimiser learned it: 10,630 (+22.7%) | 8,694 | +0.4%; +0.2% on the same source |
+| numbered-tags | every pattern's tag is a `u8`, `Option`'s and `Result`'s too. Before the optimizer learned it: 10,630 (+22.7%) | 8,694 | +0.4%; +0.2% on the same source |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -330,7 +330,7 @@ pure). `OFFSET` and `ELEMENT` are computed once like loads, and a load or
 store through `p = q + k` reads `q` at the summed offset: that alone is
 -127M on the self-compile (the compiler's `self.a.b`), every day's compile
 -1.5%. The `locals` patch in its cheap form (tables by `filled`, the chain
-walk only where a field pointer of a local exists) is free. Per neighbour
+walk only where a field pointer of a local exists) is free. Per neighbor
 of the flood, about 65 instructions -> about 54; what remains against
 rustc's 24: the `&Grid` header (columns, rows, cells) of `wall` and the
 local `outside` is reloaded after every store (no alias facts reach the
@@ -496,7 +496,7 @@ written `&mut` field still spills the whole struct it points at: `spin` +8.7M.
 Run 16, day 9. `frozen-loads-calls.patch` on today's tree: self-compile
 +33M, day 9 45.1 -> 45.6M, every compile +0.7 to +1.8M. Not merged.
 `push` as a test plus a `#[no_inline]` slow path (merged): day 9
-45.5 -> 45.1M; the two cell copies per neighbour were not reached.
+45.5 -> 45.1M; the two cell copies per neighbor were not reached.
 
 Run 17, hello world by phase (73.6M; cut compilers that stop before each
 phase): up to checking 4.6; checking 21.6, which includes the lowering
@@ -534,7 +534,7 @@ the pass's cost was its use counts, for every slot and instruction of
 every routine twice; they are now counted only when threading and filled
 in bulk.
 
-Run 17, day 9 against rustc, one neighbour pushed, from `objdump`:
+Run 17, day 9 against rustc, one neighbor pushed, from `objdump`:
 ours 55 instructions, rustc's 38 (`Vec<Vec<bool>>`, so its index is two
 loads and a `lea` where ours is an `imul`). Ours spends more on:
 the index of `outside[cell]` computed again for the store after the read
@@ -544,7 +544,7 @@ the index of `outside[cell]` computed again for the store after the read
 for `movb $1, (mem)` (1); the Vec length loaded three times in a push
 where rustc keeps it in a register (2); `je` over `jmp` for
 `if wall[cell] { return }` (2, now one `jne`: 45.1 -> 44.8M). Header
-loads: ours loads `wall`'s columns, rows and pointer once per neighbour
+loads: ours loads `wall`'s columns, rows and pointer once per neighbor
 and `outside`'s columns three times; rustc loads `xs.len`, `ys.len`,
 `outside`'s length and pointer from its stack frame each time too, so
 hoisting `&` headers out of the loop would beat rustc's loop, not close
@@ -557,9 +557,9 @@ self.grow_one() }` then the store, the slow path taking no item) gives
 84.1 -> 83.6M, but every day's compile +6M, from the join proof in `push`;
 not merged.
 
-Run 18, day 9 (44.8 -> 40.5M; rustc 29.0M). Per pushed neighbour, from
+Run 18, day 9 (44.8 -> 40.5M; rustc 29.0M). Per pushed neighbor, from
 `objdump`: 55 instructions -> 51. `outside`'s columns and cell pointer
-were copied out of the frame twice per neighbour because `outside`'s
+were copied out of the frame twice per neighbor because `outside`'s
 address is taken (the first `reach` is not spliced), and a copy out of an
 address-taken local was never reused; it now is while no store, returning
 call or write to that local comes between. The cell test is `cmpb $0,
@@ -643,7 +643,7 @@ outright gives 38.2M but day 8 +8.6M, day 10 +3.2M, self-compile +18M
 repeated operation on the slot the instruction named when that slot is
 written once and the alias it reads is not: the result depends only on the
 once-written value, so the key outlives the alias safely. `flood_outside`
-434 -> 417 instructions, about 4 a neighbour (51 -> 47). Left: the cell
+434 -> 417 instructions, about 4 a neighbor (51 -> 47). Left: the cell
 copied into `reach`'s parameters and `&reached` rebuilt (3), the Vec
 length reloaded after the item store (1). Day 10's `push_grown` regression
 is recovered (83.6M before the split, 83.2M now); closed.
@@ -688,7 +688,7 @@ routine, and `heads`, `held` and `lent` are filled in bulk (-14.6M).
 `wanted` walks 171K steps in all, so it is not the cost.
 
 Run 20, day 9 after jank guard 12 (39.6 -> 42.0M, rustc 29.0M): 47
-instructions per pushed neighbour against rustc's 38. Ours spends more on:
+instructions per pushed neighbor against rustc's 38. Ours spends more on:
 the cell copied into `reach`'s parameter registers (2) and `&reached` made
 again (1), the Vec length loaded again after the capacity test and after
 the item stores (2), `lea` then `cmpb $0, (reg)` where an indexed operand
@@ -750,9 +750,9 @@ within 0.3%. With run 21: the alias rule alone moves zlib compress 724.8 ->
 compress to 718.6M and JPEG to 313.9 / 393.2 / 402.0M (-1.6 to -1.9%).
 
 Run 21, day 9 (42.0 -> 38.3M; rustc 29.0M): 44 instructions per pushed
-neighbour against rustc's 38 (run 20: 47). The alias rule above gives
+neighbor against rustc's 38 (run 20: 47). The alias rule above gives
 back the cell copied into `reach`'s parameters (now once per popped cell,
-not per neighbour), and `column - 1` is one `lea`. Left: `&reached` made
+not per neighbor), and `column - 1` is one `lea`. Left: `&reached` made
 again (1), the Vec length loaded again after the capacity test and after
 the item stores (2), `lea` then `cmpb $0, (reg)` where `cmpb $0,
 (base,index)` would do (1). The indexed test needs a fused element, load
@@ -816,7 +816,7 @@ code is no faster (its code is ladders: compiled by the patch it runs
 `jae; ...; jmp`), and copying a halting arm into an `else` costs +2%
 until it is laid out first. Not merged: compile speed first.
 
-Run 22, pipelines (take5 1406d496, `pipe`). `find` already equalled the
+Run 22, pipelines (take5 1406d496, `pipe`). `find` already equaled the
 loop. `filter(f).count()` and `map(f).collect()` left `Filtered::next`
 and `Mapped::next` out of line although each has one caller in a loop:
 the inliner counted three callers, two of them two-instruction trait
@@ -1011,13 +1011,13 @@ Run 24, `--check`: on the tests it still nearly doubles the compile (31.2G
 compiles the days (x86_64, and again for x86_64/v3) and the rattle examples
 with `--check`; the tests stay unchecked. verify takes 39 s.
 
-Run 24, not reached: day 9 (44 against rustc's 38 per neighbour), the python
+Run 24, not reached: day 9 (44 against rustc's 38 per neighbor), the python
 -6 zlib stream (131.8M), `pg23/deadstore.patch`.
 
 Run 25, where ideal generics' +8% went. The run-25 base compiler (f231e270)
 compiles the source before the merge (15750d0b) in 5,800.8M and the merge's
 source (15ba4ee4) in 6,211.1M, +410M: lowering and the borrow check +285M,
-verifying +56M, the optimising passes +47M, emit +23M. `compiler/borrows.evg`
+verifying +56M, the optimizing passes +47M, emit +23M. `compiler/borrows.evg`
 written with key types is not the cost: it lowers to 8,261 instructions in
 117 routines against 8,254 before. The costs were: (1) a type that names a
 value is spelled with the frame of the function naming it (`self@12.areas.all`),
@@ -1057,7 +1057,7 @@ compiling its own std (hello / day 8 / 9 / 10 compile): 1d369263 69.2 /
 / 215.0 / 170.1 (+0.2 to +0.3%); perfect fields f231e270 69.9 / 182.4 /
 216.8 / 171.8 (+0.7 to +1.0%; hello's binary is identical, day 9's differs in
 a few bytes, same size). Day 9 by phase, 15ba4ee4 -> f231e270: lowering and
-borrow check 61.9 -> 63.3M, verifying 82.0 -> 82.3, optimising 25.8 ->
+borrow check 61.9 -> 63.3M, verifying 82.0 -> 82.3, optimizing 25.8 ->
 25.8, emit 45.3 -> 45.4: the cost is in lowering and checking, spread thin
 (no new routine above 0.1% of the compile; `carries`, `lendable` and the
 `each` lookups of `next`/`iter` together under 0.2%). Not cut. The string
@@ -1092,7 +1092,7 @@ Run 26, the for-every carry (82c0a7f6) cost every day's compile 4 to 7%
 (day 2 168.9 -> 181.4M, hello 70.9 -> 73.5M) for 0.3% of the self-compile:
 `supposed` costs about 380k instructions a goal and was tried before the
 ordinary proof on every `forall` goal (`ranged`, `seamed` likewise). Only
-facts that read a neighbouring position (`a[i - 1]`, `a[i + 2]`) need it
+facts that read a neighboring position (`a[i - 1]`, `a[i + 2]`) need it
 first: an ordinary proof fails slowly there (utf8_push 1,810M with the
 ordinary proof first). The carry is now tried first when the goal reads
 the array at `index + k`, or a known fact it reads does; otherwise after the
@@ -1270,7 +1270,7 @@ grows it 3.2%. Splicing a single-caller routine only where its caller
 calls it inside a loop gives the whole gain of writing `reach` out by hand
 (67.9 -> 57.7) and makes self-compile 0.3% faster.
 
-What rustc's flood does per neighbour in about 24 instructions and ours in
+What rustc's flood does per neighbor in about 24 instructions and ours in
 about 65, by size:
 
 1. `outside[cell] = true` after `outside[cell]` was read computes the
@@ -1358,7 +1358,7 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 `std::jpeg::encoder` on `bench/noisy.ppm`, quality 85, against cjpeg
 (libjpeg-turbo, same bytes out). Run instructions (M).
 
-| Commit | 4:2:0 standard | 4:2:0 optimised | 4:4:4 standard |
+| Commit | 4:2:0 standard | 4:2:0 optimized | 4:4:4 standard |
 |--------|---------------:|----------------:|---------------:|
 | ed7cc9ea | 330.9 | 418.0 | 421.2 |
 | perf-guard | 324.6 | 406.2 | 413.8 |

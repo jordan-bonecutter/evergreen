@@ -61,5 +61,5 @@ Edge cases:
 
 Go down row by row, keeping for each column the number of ways to arrive
 there. A splitter with a nonzero count is one split (part 1) and passes its
-count on to both neighbouring columns. The counts of the last row add up to
+count on to both neighboring columns. The counts of the last row add up to
 part 2.

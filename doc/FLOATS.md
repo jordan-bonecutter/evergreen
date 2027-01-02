@@ -9,14 +9,14 @@ Sizes are `wc -l` of Rattle's ray tracer (ported here as `examples/rattle/ray_tr
 How a float is talked about:
 
 - `real x` is the rational a float stands for (0 for NaN and the infinities); `IsFinite x` is a separate statement.
-- One judgement carries everything: `Near size error a x` says `a` is finite, `|x| <= size` and `|real a - x| <= error`.
+- One judgment carries everything: `Near size error a x` says `a` is finite, `|x| <= size` and `|real a - x| <= error`.
 - Each op has a proven rule, for example `Near-add`: from `Near s e a x` and `Near t g b y`, `Near (s + t) (e + g + ulp * (s + t)) (a + b) (x + y)`, given the sum fits. The error is relative to the size bound (`ulp = 2^-53 * 9/8`) plus an absolute `2^-120` for underflow. `sqrt` adds one more `tiny`. Comparisons are exact.
 - Bounds are composed by a rule engine: `search steps depth 9` builds the chain of `Near-*` rules along the formula and `linear` discharges every side condition.
 
 | Theorem | Statement | Proof lines |
 |---|---|---|
 | `render` | the result is in `picture 1e-9 lines scene`: a picture the real path tracer allows with tolerance at most 1e-9; ends, no panic | 10, plus a 5 line loop invariant |
-| `pixel` | the colour is one `spec.pixel` allows for the 289 throws | 25 |
+| `pixel` | the color is one `spec.pixel` allows for the 289 throws | 25 |
 | `sample` | one throw is within the tolerance of the specification's sample | 12 |
 | `radiance` | within `7 * bounces` units of a run of the specification's `radiance`; total by the measure `bounces` | 70 |
 | `sunlight` | within tolerance of the specification's sunlight | 20 |
@@ -53,7 +53,7 @@ Not promised, because false: `div` and wider `mul` (`inf / inf`, `0 * inf`), `su
 
 **What the ray tracer proves.**
 
-- Every colour component is finite: light is in `[0, BRIGHTEST]` (`Light`, 1e240), the 289-sample sum in `[0, BRIGHTEST * 1e17]` (`Total`), positions in `[-4, 4]` (`Place`), ray directions have each component in `±[STEEP, 1]` (`Heading`), so every slab division is by a number away from zero and every square root is of a number that is not negative.
+- Every color component is finite: light is in `[0, BRIGHTEST]` (`Light`, 1e240), the 289-sample sum in `[0, BRIGHTEST * 1e17]` (`Total`), positions in `[-4, 4]` (`Place`), ray directions have each component in `±[STEEP, 1]` (`Heading`), so every slab division is by a number away from zero and every square root is of a number that is not negative.
 - `develop`'s tone is in `[0, 1]` before it becomes a byte (`fact toned`).
 - The picture is `Grid<Color>`: its shape fact says width times height pixels.
 - Runtime-checked: `std::trig`'s `sin` and `cos` lie in `[-1, 1]` (Q42: trig is proven separately; `within_one` panics otherwise).

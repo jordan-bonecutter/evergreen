@@ -42,7 +42,7 @@ override them):
 | `@keyword.trustme` | `trustme` | `Todo` |
 
 Types are values in Evergreen, so a name is highlighted as a type by its
-spelling: `Capitalised` is `@type`, `ALL_CAPS` is `@constant`, and the
+spelling: `Capitalized` is `@type`, `ALL_CAPS` is `@constant`, and the
 builtin and machine types (`Integer`, `u8`, `usize`, `bool`, `str`, `type`,
 `fn`, ...) are `@type.builtin`.
 
