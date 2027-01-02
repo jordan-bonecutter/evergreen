@@ -1073,6 +1073,25 @@ impl Solving {
 		}
 	}
 
+	/// Refuses the expression at `node`, which gives `read` as an item of a list of `of`, when it
+	/// is not one.
+	mut method& holds_item(
+		typing: &mut Typing,
+		read: Option<Typed>,
+		of: Option<TypeId>,
+		node: usize,
+	) {
+		if read is Some && of is Some {
+			self.fit(
+				typing,
+				(read as Some).ty.into_usize(),
+				Self::raw(of),
+				node,
+				typing.evaluator.at(node),
+			);
+		}
+	}
+
 	/// Refuses the condition at `node`, which gives `read`, when that is not a truth, where the
 	/// program tests it as it runs.
 	mut method& tests(typing: &mut Typing, read: Option<Typed>, node: usize) {
@@ -2019,8 +2038,6 @@ impl Solving {
 			self.rejoin(typing, &before);
 			return if typing.endless(repeat.condition) && !left {
 				Self::solved(typing.evaluator.types.never)
-			} else if typing.endless(repeat.condition) {
-				Self::unsolved()
 			} else {
 				Self::solved(typing.evaluator.types.unit)
 			};
@@ -2881,11 +2898,15 @@ impl Solving {
 		}
 		let of = type_named(typing.evaluator.types.all.try_index(wanted).or_panic().of);
 		if repeated && !taken {
-			self.expr(typing, Repeat::of(&found).value, of);
+			let value = Repeat::of(&found).value;
+			let filler = self.expr(typing, value, of);
+			self.holds_item(typing, filler, of, value);
 		}
 		let rest: usize = if taken { 1 } else { 0 };
 		for i in rest..typing.evaluator.tree.count(items) {
-			self.expr(typing, typing.evaluator.tree.item(items, i), of);
+			let value = typing.evaluator.tree.item(items, i);
+			let item = self.expr(typing, value, of);
+			self.holds_item(typing, item, of, value);
 		}
 		Self::solved(wanted)
 	}
@@ -3090,6 +3111,16 @@ impl Solving {
 			);
 			all = all && member is Some;
 			given.push(Self::raw(Self::type_of(member)));
+			if known && member is Some {
+				let value = typing.evaluator.binding(members, i).value;
+				self.fit(
+					typing,
+					(member as Some).ty.into_usize(),
+					want,
+					value,
+					typing.evaluator.at(value),
+				);
+			}
 		}
 		if known {
 			return Self::solved(Self::raw(expected));
@@ -4433,6 +4464,15 @@ impl Solving {
 			self.held = ours;
 		} else {
 			self.join(&ours);
+		}
+		if then is Some && otherwise is Some && !Self::is_never(typing, otherwise) {
+			self.fit(
+				typing,
+				(otherwise as Some).ty.into_usize(),
+				(then as Some).ty.into_usize(),
+				branch.otherwise,
+				typing.evaluator.at(branch.otherwise),
+			);
 		}
 		if condition is None || otherwise is None {
 			return Self::unsolved();
