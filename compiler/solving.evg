@@ -1085,16 +1085,14 @@ impl Solving {
 				if typing.is_prop(id) {
 					return self.proposed(typing, id, call.arguments);
 				}
-				if typing.is_ideal(id)
-					&& typing.kind(typing.declared_result(id)) == TypeInfo::BOOLEAN
-				{
-					for i in 0..typing.evaluator.tree.count(call.arguments) {
-						self.expr(
-							typing,
-							typing.evaluator.binding(call.arguments, i).value,
-							Self::any(),
-						);
+				if typing.is_ideal(id) && typing.declared_result(id) == typing.known.boolean {
+					let function = function_named(id)?;
+					let signature = Self::signed(typing, function);
+					if signature.parameters.count != typing.evaluator.tree.count(call.arguments) {
+						return Self::unsolved();
 					}
+					self.called(typing, function, signature, call.arguments, Self::any());
+					self.last = self.drafted;
 					return Self::solved(typing.known.boolean);
 				}
 				return self.direct(typing, call, expected, at);
@@ -2407,15 +2405,18 @@ impl Solving {
 		let count = typing.evaluator.tree.count(arguments);
 		let receiver = signature.parameters.count - count;
 		let given = Vec<usize>::new();
+		let read = Vec<usize>::new();
 		let all = receiver == 0 || first is Some;
 		if receiver != 0 {
 			given.push(Self::raw(first));
+			read.push(Self::raw(first));
 		}
 		for i in 0..count {
 			let wanted = typing.evaluator.parameter(signature, i + receiver);
 			let value = typing.evaluator.binding(arguments, i).value;
 			self.lent_out(typing, function.into_usize(), signature, i + receiver, value);
 			let argument = self.expr(typing, value, type_named(wanted));
+			read.push(Self::raw(Self::type_of(argument)));
 			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
 			all = all && (argument is Some || apart);
 			given.push(
@@ -2441,7 +2442,23 @@ impl Solving {
 			shape: Calling::EACH,
 		});
 		self.solved.lent.extend(&given);
+		self.compared(typing, function.into_usize(), &read);
 		Self::solved(typing.returned(function.into_usize(), signature, &given))
+	}
+
+	/// A proposition that calls a function whose body it can read also reads that body, with its
+	/// parameters given the types `read` the arguments have: that reading is made here.
+	mut method& compared(typing: &mut Typing, function: usize, read: &Vec<usize>) {
+		if !self.stated
+			|| read.contains(&0)
+			|| !typing.comparing(function, read.len)
+			|| !typing.plain_comparator(function)
+			|| typing.unfolded.open.contains(&function)
+			|| typing.unfolded.find(function, read, true) != 0
+		{
+			return;
+		}
+		self.unfold(typing, function, read);
 	}
 
 	/// `clone` of a value that is copied: the value, or what a reference to it points at, one

@@ -89,10 +89,6 @@ type Lowering = struct {
 	solved: usize;
 	lowered: usize;
 	read: bool;
-	from_solver: usize;
-	dispatched: usize;
-	ghostly: usize;
-	astray: Vec<usize>;
 	stated: usize;
 	holder: usize;
 	quantified: usize;
@@ -193,10 +189,6 @@ impl Lowering {
 			solved: 0,
 			lowered: 0,
 			read: false,
-			from_solver: 0,
-			dispatched: 0,
-			ghostly: 0,
-			astray: Vec<usize>::new(),
 			stated: 0,
 			holder: 0,
 			quantified: 0,
@@ -5603,22 +5595,11 @@ impl Lowering {
 			}
 			self.instants += 1;
 		}
-		if !self.draft.ghost {
-			self.dispatched += 1;
-			if self.read {
-				self.from_solver += 1;
-			} else {
-				self.fail(
-					at,
-					"the compiler did not work out which function this calls before emitting it, which is a fault in the compiler and not in this program",
-				);
-			}
-		}
-		if self.draft.ghost && !self.read {
-			self.astray.push(at);
-		}
-		if self.draft.ghost {
-			self.ghostly += 1;
+		if !self.read {
+			self.fail(
+				at,
+				"the compiler did not work out which function this calls before emitting it, which is a fault in the compiler and not in this program",
+			);
 		}
 		self.read = false;
 		if self.watch.on {
@@ -8942,7 +8923,7 @@ impl Lowering {
 
 	mut method& applying(function: usize, given: &Vec<Operand>, at: usize) -> Operand {
 		let named = self.opaque(function, given, at);
-		if !self.plain_comparator(function) {
+		if !self.typing.plain_comparator(function) {
 			return named;
 		}
 		let body = self.expand(function, given, true, at);
@@ -8990,141 +8971,6 @@ impl Lowering {
 			return made;
 		}
 		self.paired(Inst::PAIRED, chain, value, self.typing.integer, at)
-	}
-
-	mut method& plain_comparator(function: usize) -> bool {
-		let declaration = *self.typing.evaluator.tree.declarations
-			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
-			.or_panic();
-		let body = *self.typing.evaluator.tree.nodes.try_index(declaration.body).or_panic();
-		if body.kind != BLOCK {
-			return false;
-		}
-		let block = Block::of(&body);
-		block.tail != NONE
-			&& self.typing.evaluator.tree.count(declaration.parameters)
-				== self.typing.evaluator.signature(function).parameters.count
-			&& self.typing.evaluator.tree.count(block.statements) == 0
-			&& self.plain(block.tail, function) == self.typing.known.boolean
-	}
-
-	mut method& plain(node: usize, function: usize) -> usize {
-		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		let at = found.at;
-		if found.kind == NUMBER {
-			return self.typing.integer;
-		}
-		if found.kind == BOOLEAN {
-			return self.typing.known.boolean;
-		}
-		if found.kind == NAME {
-			let declaration = *self.typing.evaluator.tree.declarations
-				.try_index(
-					self.typing.evaluator.functions.try_index(function).or_panic().declaration
-				)
-				.or_panic();
-			let signature = self.typing.evaluator.signature(function);
-			for i in 0..signature.parameters.count {
-				if self.typing.evaluator.binding(declaration.parameters, i).name
-					== Named::of(&found).name
-				{
-					return self.typing.evaluator.parameter(signature, i);
-				}
-			}
-			return 0;
-		}
-		if found.kind == UNARY {
-			let unary = Unary::of(&found);
-			let inner = self.plain(unary.operand, function);
-			if inner == 0 {
-				return 0;
-			}
-			if unary.operator == NOT {
-				return if inner == self.typing.known.boolean { inner } else { 0 };
-			}
-			return if unary.operator == DEREF { self.typing.pointee(inner) } else { 0 };
-		}
-		if found.kind == FIELD {
-			let access = Access::of(&found);
-			let of = self.plain(access.base, function);
-			while of != 0 && self.typing.pointee(of) != 0 {
-				of = self.typing.pointee(of);
-			}
-			if of == 0
-				|| self.typing.kind(of) != TypeInfo::STRUCT
-				|| self.typing.evaluator.unsealed(of) != 0
-			{
-				return 0;
-			}
-			let fields = self.typing.evaluator.fields(of, at);
-			for i in 0..fields.count {
-				let field = self.typing.evaluator.types.field(fields, i);
-				if field.name == access.name && !field.ideal {
-					return field.ty;
-				}
-			}
-			return 0;
-		}
-		if found.kind == CALL {
-			let call = Call::of(&found);
-			let named = *self.typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
-			if named.kind != NAME || self.plain(call.callee, function) != 0 {
-				return 0;
-			}
-			let callee = self.typing.evaluator.eval(
-				call.callee,
-				self.typing.evaluator.functions.try_index(function).or_panic().scope,
-			);
-			let count = self.typing.evaluator.tree.count(call.arguments);
-			if !(callee is Function)
-				|| !self.typing.comparing(callee.id(), count)
-				|| self.typing.captured.get(&callee.id()) is Some
-			{
-				return 0;
-			}
-			for i in 0..count {
-				let given = self.plain(
-					self.typing.evaluator.binding(call.arguments, i).value,
-					function,
-				);
-				if given == 0 || !pointer_free(self.typing.evaluator, self.typing.compared(given)) {
-					return 0;
-				}
-			}
-			return self.typing.known.boolean;
-		}
-		if found.kind != BINARY {
-			return 0;
-		}
-		let binary = Binary::of(&found);
-		let left = self.plain(binary.left, function);
-		let right = self.plain(binary.right, function);
-		if left == 0 || right == 0 {
-			return 0;
-		}
-		if binary.operator == AND || binary.operator == OR {
-			return if left == self.typing.known.boolean && right == self.typing.known.boolean {
-				left
-			} else {
-				0
-			};
-		}
-		if binary.operator < EQ || binary.operator > GE {
-			return 0;
-		}
-		let equality = binary.operator == EQ || binary.operator == NE;
-		if left == self.typing.known.boolean && right == self.typing.known.boolean && equality {
-			return left;
-		}
-		let both = if left == self.typing.integer { right } else { left };
-		if (left != both && left != self.typing.integer)
-			|| (right != both && right != self.typing.integer)
-			|| !self.typing.numeric(both, at)
-			|| (equality && self.typing.float(both))
-		{
-			return 0;
-		}
-		self.typing.known.boolean
 	}
 
 	mut method& atom(prop: usize, given: &Vec<Operand>, at: usize) -> Operand {

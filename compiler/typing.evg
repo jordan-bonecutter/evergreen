@@ -1,5 +1,6 @@
 use {
-	anchor::anchor, given::Given, builtin, capture::Capture, captures::Captures, clause::spoken_at,
+	anchor::anchor, given::Given, builtin, builtins::pointer_free, capture::Capture,
+	captures::Captures, clause::spoken_at,
 	declaration::Declaration, field_found::FieldFound, evaluator::Evaluator, inst::Inst,
 	integer::Integer128, lambda::Lambda, local::Local, function_id::FunctionId, typed::Typed,
 	unfolded::Unfolded, node::*, notes::Notes, operand::Operand, operator::*,
@@ -2618,6 +2619,137 @@ impl Typing {
 			}
 		}
 		false
+	}
+
+	/// Whether a proposition that calls `function` also reads its body: the body is one expression, a
+	/// truth made of comparisons of numbers and truths that its parameters and their fields hold.
+	mut method& plain_comparator(function: usize) -> bool {
+		let declaration = *self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic();
+		let body = *self.evaluator.tree.nodes.try_index(declaration.body).or_panic();
+		if body.kind != BLOCK {
+			return false;
+		}
+		let block = Block::of(&body);
+		block.tail != NONE
+			&& self.evaluator.tree.count(declaration.parameters)
+				== self.evaluator.signature(function).parameters.count
+			&& self.evaluator.tree.count(block.statements) == 0
+			&& self.plain(block.tail, function) == self.known.boolean
+	}
+
+	/// The type of the expression at `node` in the body of `function` when it is one `plain_comparator`
+	/// reads, 0 when it is not.
+	mut method& plain(node: usize, function: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		let at = found.at;
+		if found.kind == NUMBER {
+			return self.integer;
+		}
+		if found.kind == BOOLEAN {
+			return self.known.boolean;
+		}
+		if found.kind == NAME {
+			let declaration = *self.evaluator.tree.declarations
+				.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+				.or_panic();
+			let signature = self.evaluator.signature(function);
+			for i in 0..signature.parameters.count {
+				if self.evaluator.binding(declaration.parameters, i).name
+					== Named::of(&found).name
+				{
+					return self.evaluator.parameter(signature, i);
+				}
+			}
+			return 0;
+		}
+		if found.kind == UNARY {
+			let unary = Unary::of(&found);
+			let inner = self.plain(unary.operand, function);
+			if inner == 0 {
+				return 0;
+			}
+			if unary.operator == NOT {
+				return if inner == self.known.boolean { inner } else { 0 };
+			}
+			return if unary.operator == DEREF { self.pointee(inner) } else { 0 };
+		}
+		if found.kind == FIELD {
+			let access = Access::of(&found);
+			let of = self.plain(access.base, function);
+			while of != 0 && self.pointee(of) != 0 {
+				of = self.pointee(of);
+			}
+			if of == 0 || self.kind(of) != TypeInfo::STRUCT || self.evaluator.unsealed(of) != 0 {
+				return 0;
+			}
+			let fields = self.evaluator.fields(of, at);
+			for i in 0..fields.count {
+				let field = self.evaluator.types.field(fields, i);
+				if field.name == access.name && !field.ideal {
+					return field.ty;
+				}
+			}
+			return 0;
+		}
+		if found.kind == CALL {
+			let call = Call::of(&found);
+			let named = *self.evaluator.tree.nodes.try_index(call.callee).or_panic();
+			if named.kind != NAME || self.plain(call.callee, function) != 0 {
+				return 0;
+			}
+			let callee = self.evaluator.eval(
+				call.callee,
+				self.evaluator.functions.try_index(function).or_panic().scope,
+			);
+			let count = self.evaluator.tree.count(call.arguments);
+			if !(callee is Function)
+				|| !self.comparing(callee.id(), count)
+				|| self.captured.get(&callee.id()) is Some
+			{
+				return 0;
+			}
+			for i in 0..count {
+				let given = self.plain(self.evaluator.binding(call.arguments, i).value, function);
+				if given == 0 || !pointer_free(self.evaluator, self.compared(given)) {
+					return 0;
+				}
+			}
+			return self.known.boolean;
+		}
+		if found.kind != BINARY {
+			return 0;
+		}
+		let binary = Binary::of(&found);
+		let left = self.plain(binary.left, function);
+		let right = self.plain(binary.right, function);
+		if left == 0 || right == 0 {
+			return 0;
+		}
+		if binary.operator == AND || binary.operator == OR {
+			return if left == self.known.boolean && right == self.known.boolean {
+				left
+			} else {
+				0
+			};
+		}
+		if binary.operator < EQ || binary.operator > GE {
+			return 0;
+		}
+		let equality = binary.operator == EQ || binary.operator == NE;
+		if left == self.known.boolean && right == self.known.boolean && equality {
+			return left;
+		}
+		let both = if left == self.integer { right } else { left };
+		if (left != both && left != self.integer)
+			|| (right != both && right != self.integer)
+			|| !self.numeric(both, at)
+			|| (equality && self.float(both))
+		{
+			return 0;
+		}
+		self.known.boolean
 	}
 
 	mut method& comparing(function: usize, count: usize) -> bool {
