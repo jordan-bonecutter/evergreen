@@ -440,7 +440,11 @@ The platform puts the machine's `unfit()` first in the program; when it is
 not empty, as on `x86_64/v3`, a processor that fails it gets a message and
 exit code 1 instead of an illegal instruction.
 
-A third machine, say `x86_64/v3/v4`: make the directory, replace `has.evg`
+`machines/x86_64/v3/aes/` is such a third machine, the `v3` that also has AES
+rounds and a carry-less multiply: it replaces `has.evg` and `cpu.evg` and adds
+`cipher.evg` and the folds of its operations, `cipher_folds.evg`.
+
+Another machine, say `x86_64/v3/v4`: make the directory, replace `has.evg`
 and `cpu.evg`, add or replace what it does better, add a constant to every
 `has.evg` for what the library should ask about, and run the tests with
 `--machine x86_64/v3/v4`.

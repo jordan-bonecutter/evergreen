@@ -1,0 +1,39 @@
+use machine::cipher::{aes_last_round, aes_round, carryless_low};
+
+fn round_key(keys: &array(u64, 120), round: usize) -> u8x16 where round <= 14 {
+	u8x16::halves(keys[2 * round], keys[2 * round + 1])
+}
+
+/// The four blocks of `input`, each encrypted with AES by the machine's own rounds: `keys`
+/// holds the two words of each round's key, `rounds` of them after the first. Only a machine
+/// with `machine::has::AES_ROUNDS` has this.
+fn encrypted_by_rounds(keys: &array(u64, 120), rounds: usize, input: array(u8, 64)) -> array(u8, 64)
+	where rounds <= 14
+{
+	let first = round_key(keys, 0);
+	let a = u8x16::read_le(&input[0..16]) ^ first;
+	let b = u8x16::read_le(&input[16..32]) ^ first;
+	let c = u8x16::read_le(&input[32..48]) ^ first;
+	let d = u8x16::read_le(&input[48..64]) ^ first;
+	for round in 1..rounds {
+		let key = round_key(keys, round);
+		a = aes_round(a, key);
+		b = aes_round(b, key);
+		c = aes_round(c, key);
+		d = aes_round(d, key);
+	}
+	let last = round_key(keys, rounds);
+	let out: array(u8, 64) = [0; 64];
+	aes_last_round(a, last).write_le(&mut out[0..16]);
+	aes_last_round(b, last).write_le(&mut out[16..32]);
+	aes_last_round(c, last).write_le(&mut out[32..48]);
+	aes_last_round(d, last).write_le(&mut out[48..64]);
+	out
+}
+
+/// The product of `a` and `b` as polynomials over two elements, its high word first, by the
+/// machine's carry-less multiply. Only a machine with `machine::has::CARRYLESS` has this.
+fn carryless_product(a: u64, b: u64) -> array(u64, 2) {
+	let product = carryless_low(u64x2::halves(a, 0), u64x2::halves(b, 0));
+	[product.high_half(), product.low_half()]
+}

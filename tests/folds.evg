@@ -1,6 +1,7 @@
 use core::decimal::Decimal;
 use machine::{
-	has::{BYTE_SHUFFLE, WIDE_LANES},
+	cipher,
+	has::{AES_ROUNDS, BYTE_SHUFFLE, CARRYLESS, WIDE_LANES},
 	lanes::*,
 	shuffle,
 	wide::{u16x16, u32x8, u64x4, u8x32},
@@ -387,6 +388,42 @@ fn wide(tally: &mut Tally) {
 			"shuffle_bytes",
 			shuffle::shuffle_bytes(xl, yl),
 			shuffle::shuffle_bytes(sl, tl),
+		);
+	}
+	if AES_ROUNDS {
+		bytes(tally, "aes_round", cipher::aes_round(xh, yh), cipher::aes_round(sh, th));
+		bytes(tally, "aes_round", cipher::aes_round(xl, yl), cipher::aes_round(sl, tl));
+		bytes(
+			tally,
+			"aes_last_round",
+			cipher::aes_last_round(xh, yh),
+			cipher::aes_last_round(sh, th),
+		);
+		bytes(
+			tally,
+			"aes_last_round",
+			cipher::aes_last_round(xl, yl),
+			cipher::aes_last_round(sl, tl),
+		);
+	}
+	if CARRYLESS {
+		let a = u64x2::halves(0x80007FFFFFFF0001, 0x800080001234FEDC);
+		let b = u64x2::halves(0x8F0E0D0C0B0A0900, 0xFFFFFFFFFFFFFFFF);
+		let p = u64x2::halves(word(0x80007FFFFFFF0001), word(0x800080001234FEDC));
+		let q = u64x2::halves(word(0x8F0E0D0C0B0A0900), word(0xFFFFFFFFFFFFFFFF));
+		halves(tally, "carryless_low", cipher::carryless_low(a, b), cipher::carryless_low(p, q));
+		halves(tally, "carryless_high", cipher::carryless_high(a, b), cipher::carryless_high(p, q));
+		halves(
+			tally,
+			"carryless_low_high",
+			cipher::carryless_low_high(a, b),
+			cipher::carryless_low_high(p, q),
+		);
+		halves(
+			tally,
+			"carryless_high_low",
+			cipher::carryless_high_low(a, b),
+			cipher::carryless_high_low(p, q),
 		);
 	}
 	if WIDE_LANES {

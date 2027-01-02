@@ -1509,6 +1509,15 @@ and `count_ones` is one `popcnt`. It adds, and `machine::has` says so:
 | `machine::has::BYTE_SHUFFLE` | `machine::shuffle::shuffle_bytes(bytes: u8x16, by: u8x16) -> u8x16`: byte `i` is `bytes[by[i] & 15]`, or 0 when `by[i] >= 128` |
 | `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes` with `wide_` in front, each working on the two halves separately; `wide_matching` gives a `u32` |
 
+`--machine x86_64/v3/aes` is that machine on a processor that also has AES and
+PCLMULQDQ. `machine::has::AES_ROUNDS` says there is `machine::cipher::aes_round(state: u8x16,
+key: u8x16)` and `aes_last_round`, one round of AES each, and `machine::has::CARRYLESS` that
+there is `carryless_low(a: u64x2, b: u64x2) -> u64x2`, the product of the two low halves as
+polynomials over two elements, with `carryless_high`, `carryless_low_high` and
+`carryless_high_low` for the other halves. `std::crypto::aes_gcm` asks both, so the same
+program encrypts about twelve times as fast there, and `tests/crypto_gcm.evg` prints the same
+on every machine.
+
 Both constants are false on `x86_64` and `wasm32`, where those modules do not
 exist, so ask first: `if WIDE_LANES { … } else { … }` compiles one arm. Import
 the names one by one (`use machine::wide::u8x32;`); a `*` import of a module

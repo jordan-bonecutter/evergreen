@@ -1,3 +1,5 @@
+use std::crypto::rounds::carryless_product;
+
 type Ghash = struct {
 	key: array(u64, 2);
 	sum: array(u64, 2);
@@ -68,11 +70,7 @@ impl Ghash {
 }
 
 fn big_word(bytes: str, at: usize) -> u64 where at + 8 <= bytes.len {
-	let value: u64 = 0;
-	for k in 0..8 {
-		value = (value << 8) | bytes.data[at + k].into_u64();
-	}
-	value
+	u64::read_be(&bytes.data[at..at + 8])
 }
 
 fn times(high: u64, low: u64, key: array(u64, 2)) -> array(u64, 2) {
@@ -102,7 +100,13 @@ fn times(high: u64, low: u64, key: array(u64, 2)) -> array(u64, 2) {
 	[h1 ^ folded_high, h0 ^ folded_low]
 }
 
+/// The product of `a` and `b` as polynomials over two elements, its high word first: one
+/// instruction where the machine multiplies so, and otherwise from whole-number products of
+/// spaced-out bits, which take the same time whatever the bits are.
 fn carryless(a: u64, b: u64) -> array(u64, 2) {
+	if machine::has::CARRYLESS {
+		return carryless_product(a, b);
+	}
 	let a_low = a & 0xffffffff;
 	let a_high = a >> 32;
 	let b_low = b & 0xffffffff;
