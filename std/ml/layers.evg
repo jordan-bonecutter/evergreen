@@ -1,0 +1,279 @@
+use std::ml::{dense::{InputRows, OutputRows, WIDEST}, gru::Gru, tensor::Tensor, weights::Weights};
+
+/// A kernel for ONNX's `MatMul` by a constant: `stack` matrices of `inputs` rows of `outputs`,
+/// and a tensor of `outer` times `stack` blocks of `rows` rows of `inputs` numbers, each block
+/// multiplied by the matrix of its place in the stack. One matrix is a stack of one.
+ideal fn multiplied(
+	outer: Integer,
+	stack: Integer,
+	rows: Integer,
+	inputs: Integer,
+	outputs: Integer,
+) -> fn(
+	&const Tensor(outer * stack * rows * inputs),
+	Weights,
+	&mut Tensor(outer * stack * rows * outputs),
+)
+	where inputs <= WIDEST && outputs <= WIDEST
+{
+	fn(
+		x: &const Tensor(outer * stack * rows * inputs),
+		weights: Weights,
+		y: &mut Tensor(outer * stack * rows * outputs),
+	)
+		where weights.len == 4 * stack * inputs * outputs
+	{
+		for layer in 0..stack {
+			let matrix = InputRows {
+				weights: weights.slice(
+					layer * (4 * inputs * outputs),
+					(layer + 1) * (4 * inputs * outputs),
+				),
+				inputs: inputs,
+				outputs: outputs,
+			};
+			for block in 0..outer {
+				for line in 0..rows {
+					let row = (block * stack + layer) * rows + line;
+					for i in 0..outputs {
+						y.values[row * outputs + i] = 0.0;
+					}
+					matrix.add_product(
+						x.part(row * inputs, row * inputs + inputs),
+						y.part(row * outputs, row * outputs + outputs),
+					);
+				}
+			}
+		}
+	}
+}
+
+/// A kernel for ONNX's `Gemm` with `transB`: each of `rows` rows of `inputs` numbers through a
+/// matrix of `outputs` rows of `inputs`, and `bias` added.
+ideal fn affine(rows: Integer, inputs: Integer, outputs: Integer) -> fn(
+	&const Tensor(rows * inputs),
+	Weights,
+	Weights,
+	&mut Tensor(rows * outputs),
+)
+	where inputs <= WIDEST && outputs <= WIDEST
+{
+	fn(
+		x: &const Tensor(rows * inputs),
+		weights: Weights,
+		bias: Weights,
+		y: &mut Tensor(rows * outputs),
+	)
+		where weights.len == 4 * inputs * outputs && bias.len == 4 * outputs
+	{
+		let matrix = OutputRows { weights: weights, inputs: inputs, outputs: outputs };
+		for row in 0..rows {
+			for i in 0..outputs {
+				y.values[row * outputs + i] = bias.at(i);
+			}
+			matrix.add_product(
+				x.part(row * inputs, row * inputs + inputs),
+				y.part(row * outputs, row * outputs + outputs),
+			);
+		}
+	}
+}
+
+/// A kernel for ONNX's `GRU` with `linear_before_reset` over `steps` steps of `inputs` numbers,
+/// one sequence at a time: `directions` layers of `hidden`, the one numbered `backwards` run from
+/// the last step to the first. It takes the input, the three constants as the model holds them
+/// and the state to start from, and gives the state after each step and the last of each.
+ideal fn recurrent(
+	steps: Integer,
+	inputs: Integer,
+	hidden: Integer,
+	directions: Integer,
+	backwards: Integer,
+) -> fn(
+	&const Tensor(steps * inputs),
+	Weights,
+	Weights,
+	Weights,
+	Weights,
+	&mut Tensor(steps * directions * hidden),
+	&mut Tensor(directions * hidden),
+)
+	where inputs <= WIDEST && 3 * hidden <= WIDEST && 1 <= directions && directions <= 2
+{
+	fn(
+		x: &const Tensor(steps * inputs),
+		input: Weights,
+		recurrence: Weights,
+		bias: Weights,
+		start: Weights,
+		y: &mut Tensor(steps * directions * hidden),
+		last: &mut Tensor(directions * hidden),
+	)
+		where input.len == 12 * directions * hidden * inputs
+		where recurrence.len == 12 * directions * hidden * hidden
+		where bias.len == 24 * directions * hidden
+		where start.len == 4 * directions * hidden
+	{
+		for direction in 0..directions {
+			let layer = Gru {
+				input: OutputRows {
+					weights: input.slice(
+						direction * (12 * hidden * inputs),
+						(direction + 1) * (12 * hidden * inputs),
+					),
+					inputs: inputs,
+					outputs: 3 * hidden,
+				},
+				hidden: OutputRows {
+					weights: recurrence.slice(
+						direction * (12 * hidden * hidden),
+						(direction + 1) * (12 * hidden * hidden),
+					),
+					inputs: hidden,
+					outputs: 3 * hidden,
+				},
+				bias: bias.slice(direction * (24 * hidden), (direction + 1) * (24 * hidden)),
+				size: hidden,
+			};
+			let state: array(f32, hidden) = [0.0; hidden];
+			let gates: array(f32, 6 * hidden) = [0.0; 6 * hidden];
+			for i in 0..hidden {
+				state[i] = start.at(direction * hidden + i);
+			}
+			for step in 0..steps {
+				let at = if direction == backwards { steps - 1 - step } else { step };
+				layer.step(
+					x.part(at * inputs, at * inputs + inputs),
+					&mut state[0..hidden],
+					&mut gates[0..6 * hidden],
+				);
+				for i in 0..hidden {
+					y.values[(at * directions + direction) * hidden + i] = state[i];
+				}
+			}
+			for i in 0..hidden {
+				last.values[direction * hidden + i] = state[i];
+			}
+		}
+	}
+}
+
+/// A kernel for ONNX's `LayerNormalization` over the last axis: each of `rows` rows of `width`
+/// numbers has its mean taken away and is divided by its spread, then scaled and shifted by the
+/// model's constants. `epsilon` is the one number added to the variance.
+ideal fn normalized(rows: Integer, width: Integer) -> fn(
+	&const Tensor(rows * width),
+	Weights,
+	Weights,
+	Weights,
+	&mut Tensor(rows * width),
+)
+	where 1 <= width && width <= WIDEST
+{
+	fn(
+		x: &const Tensor(rows * width),
+		scale: Weights,
+		shift: Weights,
+		epsilon: Weights,
+		y: &mut Tensor(rows * width),
+	)
+		where scale.len == 4 * width && shift.len == 4 * width && epsilon.len == 4
+	{
+		let wide: u32 = width;
+		let count = wide.into_f32();
+		for row in 0..rows {
+			let sum: f32 = 0.0;
+			for i in 0..width {
+				sum += x.values[row * width + i];
+			}
+			let mean = sum / count;
+			let squares: f32 = 0.0;
+			for i in 0..width {
+				let away = x.values[row * width + i] - mean;
+				squares += away * away;
+			}
+			let spread = (squares / count + epsilon.at(0)).sqrt();
+			for i in 0..width {
+				y.values[row * width + i] = (x.values[row * width + i] - mean)
+					/ spread
+					* scale.at(i)
+					+ shift.at(i);
+			}
+		}
+	}
+}
+
+/// A kernel for ONNX's `Conv` over one picture of `channels` planes of `height` by `width`:
+/// `maps` kernels of `tall` by `wide` in `groups` groups, stepped by `down` and `along`, their
+/// taps `apart_down` and `apart_along` apart, over a picture padded by `above` rows and `before`
+/// columns of zeros (those past the far edges are as many as the output's size asks). The output
+/// has `maps` planes of `out_height` by `out_width`.
+ideal fn convolved(
+	channels: Integer,
+	height: Integer,
+	width: Integer,
+	maps: Integer,
+	groups: Integer,
+	tall: Integer,
+	wide: Integer,
+	down: Integer,
+	along: Integer,
+	apart_down: Integer,
+	apart_along: Integer,
+	above: Integer,
+	before: Integer,
+	out_height: Integer,
+	out_width: Integer,
+) -> fn(
+	&const Tensor(channels * height * width),
+	Weights,
+	Weights,
+	&mut Tensor(maps * out_height * out_width),
+)
+	where groups >= 1 && channels % groups == 0 && maps % groups == 0
+	where channels * height * width <= 16777216 && maps * out_height * out_width <= 16777216
+	where (out_height - 1) * down + (tall - 1) * apart_down <= 16777216
+	where (out_width - 1) * along + (wide - 1) * apart_along <= 16777216
+{
+	fn(
+		x: &const Tensor(channels * height * width),
+		weights: Weights,
+		bias: Weights,
+		y: &mut Tensor(maps * out_height * out_width),
+	)
+		where weights.len == 4 * maps * (channels / groups) * tall * wide && bias.len == 4 * maps
+	{
+		let deep: usize = channels / groups;
+		let each: usize = maps / groups;
+		for map in 0..maps {
+			let first = map / each * deep;
+			for row in 0..out_height {
+				for column in 0..out_width {
+					y.values[(map * out_height + row) * out_width + column] = bias.at(map);
+				}
+				for channel in 0..deep {
+					for tap in 0..tall {
+						let from = row * down + tap * apart_down;
+						if from >= above && from - above < height && first + channel < channels {
+							for across in 0..wide {
+								let weight = weights.at(
+									((map * deep + channel) * tall + tap) * wide + across
+								);
+								for column in 0..out_width {
+									let place = column * along + across * apart_along;
+									if place >= before && place - before < width {
+										y.values[(map * out_height + row) * out_width
+											+ column] += weight
+											* x.values[((first + channel) * height + (from - above))
+												* width
+												+ (place - before)];
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

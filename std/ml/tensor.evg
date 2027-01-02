@@ -1,0 +1,32 @@
+/// The numbers of one tensor of a model: `count` of them, zero at first, in rows as ONNX lays
+/// them out. How many there are is part of the type, so a kernel made for a shape takes only
+/// tensors that have it and every index it computes is proven inside. The shape itself is known
+/// to the code built around the tensor, not held in it.
+ideal fn Tensor(count: Integer) -> type {
+	struct {
+		values: Vec<f32>;
+	} where {
+		fact sized = self.values.len == count;
+	} impl {
+		const COUNT: usize = count;
+
+		/// `count` zeros.
+		fn new() -> Self {
+			Self { values: Vec<f32>::filled(0.0, count) }
+		}
+
+		/// The numbers from `from` up to `to`, as writable as the tensor is.
+		method& part(from: usize, to: usize) -> &array_head(f32, n: ideal to - from)
+			where from <= to && to <= count
+		{
+			&self.values.data[from..to] as &array_head(f32)
+		}
+
+		/// Every number becomes the one at its place in `other`.
+		mut method& copy_from(other: &const Self) {
+			for i in 0..count {
+				self.values[i] = other.values[i];
+			}
+		}
+	}
+}

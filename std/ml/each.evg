@@ -1,0 +1,96 @@
+use std::ml::{math::{four_from, four_into, ln, sigmoid, tanh}, tensor::Tensor};
+
+/// A kernel that gives each number of a tensor of `count` to `change`, four at a time.
+ideal fn mapped(count: Integer, change: fn(f32x4) -> f32x4) -> fn(
+	&const Tensor(count),
+	&mut Tensor(count),
+) {
+	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
+		let from: usize = 0;
+		while from < count {
+			four_into(
+				change(four_from(x.part(0, count), count, from)),
+				y.part(0, count),
+				count,
+				from,
+			);
+			from += 4;
+		}
+	}
+}
+
+/// A kernel that gives each number of a tensor of `count` to `change`, one at a time.
+ideal fn mapped_singly(count: Integer, change: fn(f32) -> f32) -> fn(
+	&const Tensor(count),
+	&mut Tensor(count),
+) {
+	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
+		for i in 0..count {
+			y.values[i] = change(x.values[i]);
+		}
+	}
+}
+
+/// A kernel that gives the numbers at each place of two tensors of `count` to `join`, four at a
+/// time.
+ideal fn joined(count: Integer, join: fn(f32x4, f32x4) -> f32x4) -> fn(
+	&const Tensor(count),
+	&const Tensor(count),
+	&mut Tensor(count),
+) {
+	fn(a: &const Tensor(count), b: &const Tensor(count), y: &mut Tensor(count)) {
+		let from: usize = 0;
+		while from < count {
+			four_into(
+				join(
+					four_from(a.part(0, count), count, from),
+					four_from(b.part(0, count), count, from),
+				),
+				y.part(0, count),
+				count,
+				from,
+			);
+			from += 4;
+		}
+	}
+}
+
+/// A kernel that raises each number of a tensor of `count` to the whole power `power`.
+ideal fn raised(count: Integer, power: Integer) -> fn(&const Tensor(count), &mut Tensor(count))
+	where power >= 1
+{
+	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
+		for i in 0..count {
+			let product = x.values[i];
+			for turn in 1..power {
+				product = product * x.values[i];
+			}
+			y.values[i] = product;
+		}
+	}
+}
+
+fn sum(a: f32x4, b: f32x4) -> f32x4 {
+	a + b
+}
+
+fn difference(a: f32x4, b: f32x4) -> f32x4 {
+	a - b
+}
+
+fn product(a: f32x4, b: f32x4) -> f32x4 {
+	a * b
+}
+
+fn quotient(a: f32x4, b: f32x4) -> f32x4 {
+	a / b
+}
+
+/// `x` where it is above zero, and zero elsewhere.
+fn rectified(x: f32x4) -> f32x4 {
+	x.max(f32x4::splat(0.0))
+}
+
+fn root(x: f32) -> f32 {
+	x.sqrt()
+}

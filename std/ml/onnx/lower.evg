@@ -1,0 +1,763 @@
+use std::ideal::value::Value;
+use std::ml::{
+	each::{
+		difference, joined, mapped, mapped_singly, product, quotient, raised, rectified, root, sum,
+	},
+	layers::{affine, convolved, multiplied, normalized, recurrent},
+	math::{ln, sigmoid, tanh},
+	moves::{laid, summed},
+	onnx::{
+		node::Node,
+		plan::{Entry, Plan},
+		shapes::{axis_of, broadcast, count_of, float_bytes, strides_of, whole_float, zero_bytes},
+	},
+};
+
+/// The plan with the tensor `name` of `shape` given by a step that runs the model, or one run
+/// once when `constant`; `field` is the new field that holds it.
+ideal fn given(plan: Plan, name: list(Byte), shape: list(Integer), constant: Boolean) -> Plan {
+	let made = plan.fresh(count_of(shape), constant);
+	made.knowing(Entry {
+		name: name,
+		shape: shape,
+		field: made.field,
+		bytes: [],
+		wholes: [],
+		constant: constant,
+	})
+}
+
+/// The plan in which `name` is `entry` seen in another shape: the same numbers in the same place.
+ideal fn reshaped(
+	plan: Plan,
+	entry: Entry,
+	name: list(Byte),
+	shape: list(Integer),
+	node: list(Byte),
+) -> Plan {
+	if count_of(shape) != count_of(entry.shape) {
+		fail(
+			"`",
+			node,
+			"` gives `",
+			name,
+			"` ",
+			count_of(shape),
+			" numbers out of the ",
+			count_of(entry.shape),
+			" of `",
+			entry.name,
+			"`",
+		);
+	}
+	plan.knowing(Entry {
+		name: name,
+		shape: shape,
+		field: entry.field,
+		bytes: entry.bytes,
+		wholes: entry.wholes,
+		constant: entry.constant,
+	})
+}
+
+/// The bytes of the constant `entry`, which `node` can only take as one the file holds.
+ideal fn weights_of(entry: Entry, node: list(Byte)) -> list(Byte) {
+	if entry.bytes.len == 0 {
+		fail(
+			"`",
+			node,
+			"` takes `",
+			entry.name,
+			"` as a constant of numbers the file holds, and here it is a tensor the model computes or whole numbers; this operator is built only for weights that are constants",
+		);
+	}
+	entry.bytes
+}
+
+/// The whole numbers the input at `at` of `node` holds, or `otherwise` when the node has none
+/// there.
+ideal fn wholes_of(plan: Plan, node: Node, at: Integer, otherwise: list(Integer)) -> list(Integer) {
+	if node.input(at).len == 0 {
+		return otherwise;
+	}
+	let entry = plan.find(node.input(at), node.kind);
+	if entry.wholes.len != count_of(entry.shape) {
+		fail(
+			"`",
+			node.kind,
+			"` takes `",
+			entry.name,
+			"` as whole numbers the file holds: a shape, an axis or a place is known while the program is compiled",
+		);
+	}
+	entry.wholes
+}
+
+/// Two tensors joined place by place, each spread to the shape they broadcast to.
+ideal fn join(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let b = plan.find(node.input(1), node.kind);
+	let shape = broadcast(a.shape, b.shape, node.kind);
+	let count = count_of(shape);
+	let first = plan.tensor(a, node.kind);
+	let left = first.spread(first.field, first.constant, a.shape, shape, node.kind);
+	let second = left.tensor(b, node.kind);
+	let right = second.spread(second.field, second.constant, b.shape, shape, node.kind);
+	let constant = left.constant && right.constant;
+	let made = given(right, node.outputs[0], shape, constant);
+	let kernel = if node.kind == "Add" {
+		joined(count, sum)
+	} else if node.kind == "Sub" {
+		joined(count, difference)
+	} else if node.kind == "Mul" {
+		joined(count, product)
+	} else {
+		joined(count, quotient)
+	};
+	made.call(
+		constant,
+		kernel,
+		[Value::lent(0, left.field), Value::lent(0, right.field), Value::lent_mut(0, made.field)],
+	)
+}
+
+/// Each number of a tensor changed on its own.
+ideal fn change(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let count = count_of(a.shape);
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], a.shape, from.constant);
+	let kernel = if node.kind == "Relu" {
+		mapped(count, rectified)
+	} else if node.kind == "Sigmoid" {
+		mapped(count, sigmoid)
+	} else if node.kind == "Tanh" {
+		mapped(count, tanh)
+	} else if node.kind == "Sqrt" {
+		mapped_singly(count, root)
+	} else {
+		mapped_singly(count, ln)
+	};
+	made.call(from.constant, kernel, [Value::lent(0, from.field), Value::lent_mut(0, made.field)])
+}
+
+/// `Pow` by a constant: a whole power by products, a half by the square root.
+ideal fn raise(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let power = plan.find(node.input(1), node.kind);
+	if power.bytes.len != 4 {
+		fail(
+			"`Pow` is built for one constant power, and `",
+			power.name,
+			"` is not one number the file holds",
+		);
+	}
+	let bits = power.bytes[0]
+		| (power.bytes[1] << 8)
+		| (power.bytes[2] << 16)
+		| (power.bytes[3] << 24);
+	let whole = whole_float(bits);
+	if bits != 0x3F000000 && (whole < 1 || whole > 64) {
+		fail(
+			"`Pow` is built for a whole power from 1 to 64 or for a half, and `",
+			power.name,
+			"` is neither",
+		);
+	}
+	let count = count_of(a.shape);
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], a.shape, from.constant);
+	let kernel = if bits == 0x3F000000 { mapped_singly(count, root) } else { raised(count, whole) };
+	made.call(from.constant, kernel, [Value::lent(0, from.field), Value::lent_mut(0, made.field)])
+}
+
+/// A tensor gathered out of the input of `node`: `sides` numbers along each axis, `strides`
+/// apart, from `base`.
+ideal fn gather_from(
+	plan: Plan,
+	node: Node,
+	a: Entry,
+	name: list(Byte),
+	base: Integer,
+	sides: list(Integer),
+	strides: list(Integer),
+	shape: list(Integer),
+) -> Plan {
+	let from = plan.tensor(a, node.kind);
+	let made = from.gather(
+		from.constant,
+		from.field,
+		count_of(a.shape),
+		base,
+		sides,
+		strides,
+		node.kind,
+	);
+	made.knowing(Entry {
+		name: name,
+		shape: shape,
+		field: made.field,
+		bytes: [],
+		wholes: [],
+		constant: from.constant,
+	})
+}
+
+ideal fn transpose(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let order: list(Integer) = [];
+	for axis in 0..a.shape.len {
+		order = order ++ [a.shape.len - 1 - axis];
+	}
+	let perm = node.integers("perm", order);
+	if perm.len != a.shape.len {
+		fail("`Transpose` orders ", perm.len, " axes of a tensor that has ", a.shape.len);
+	}
+	let own = strides_of(a.shape);
+	let sides: list(Integer) = [];
+	let strides: list(Integer) = [];
+	for axis in perm {
+		let from = axis_of(axis, a.shape.len, node.kind);
+		sides = sides ++ [a.shape[from]];
+		strides = strides ++ [own[from]];
+	}
+	gather_from(plan, node, a, node.outputs[0], 0, sides, strides, sides)
+}
+
+/// `value` held from `low` to `high`.
+ideal fn held(value: Integer, low: Integer, high: Integer) -> Integer {
+	if value < low { low } else if value > high { high } else { value }
+}
+
+ideal fn slice(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let rank = a.shape.len;
+	let starts = wholes_of(plan, node, 1, node.integers("starts", []));
+	let ends = wholes_of(plan, node, 2, node.integers("ends", []));
+	let every: list(Integer) = [];
+	let ones: list(Integer) = [];
+	for at in 0..starts.len {
+		every = every ++ [at];
+		ones = ones ++ [1];
+	}
+	let axes = wholes_of(plan, node, 3, node.integers("axes", every));
+	let steps = wholes_of(plan, node, 4, ones);
+	if ends.len != starts.len || axes.len != starts.len || steps.len != starts.len {
+		fail(
+			"`Slice` has ",
+			starts.len,
+			" starts, ",
+			ends.len,
+			" ends, ",
+			axes.len,
+			" axes and ",
+			steps.len,
+			" steps, which must be as many",
+		);
+	}
+	let own = strides_of(a.shape);
+	let sides = a.shape;
+	let strides = own;
+	let base = 0;
+	for at in 0..starts.len {
+		let axis = axis_of(axes[at], rank, node.kind);
+		let side = a.shape[axis];
+		if steps[at] < 1 {
+			fail("`Slice` steps by ", steps[at], ", and the kernel that gathers only goes forward");
+		}
+		let start = held(if starts[at] < 0 { starts[at] + side } else { starts[at] }, 0, side);
+		let end = held(if ends[at] < 0 { ends[at] + side } else { ends[at] }, start, side);
+		let taken = (end - start + steps[at] - 1) / steps[at];
+		if taken == 0 {
+			fail(
+				"`Slice` takes nothing along axis ",
+				axis,
+				", and a tensor has at least one number",
+			);
+		}
+		base = base + start * own[axis];
+		sides = sides[0..axis] ++ [taken] ++ sides[axis + 1..rank];
+		strides = strides[0..axis] ++ [own[axis] * steps[at]] ++ strides[axis + 1..rank];
+	}
+	gather_from(plan, node, a, node.outputs[0], base, sides, strides, sides)
+}
+
+ideal fn split(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let rank = a.shape.len;
+	let axis = axis_of(node.integer("axis", 0), rank, node.kind);
+	let even: list(Integer) = [];
+	for output in node.outputs {
+		even = even ++ [a.shape[axis] / node.outputs.len];
+	}
+	let sizes = wholes_of(plan, node, 1, node.integers("split", even));
+	let own = strides_of(a.shape);
+	let total = 0;
+	for size in sizes {
+		total = total + size;
+	}
+	if sizes.len != node.outputs.len || total != a.shape[axis] {
+		fail(
+			"`Split` cuts a side of ",
+			a.shape[axis],
+			" into ",
+			node.outputs.len,
+			" parts that add up to ",
+			total,
+		);
+	}
+	let from = 0;
+	for at in 0..sizes.len {
+		let sides = a.shape[0..axis] ++ [sizes[at]] ++ a.shape[axis + 1..rank];
+		plan = gather_from(plan, node, a, node.outputs[at], from * own[axis], sides, own, sides);
+		from = from + sizes[at];
+	}
+	plan
+}
+
+/// `Gather` of one place along an axis, which takes the axis away.
+ideal fn pick(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let place = plan.find(node.input(1), node.kind);
+	let rank = a.shape.len;
+	let axis = axis_of(node.integer("axis", 0), rank, node.kind);
+	if place.wholes.len != 1 {
+		fail(
+			"`Gather` is built for one place the file holds, and `",
+			place.name,
+			"` is not one whole number",
+		);
+	}
+	let at = if place.wholes[0] < 0 { place.wholes[0] + a.shape[axis] } else { place.wholes[0] };
+	if at < 0 || at >= a.shape[axis] {
+		fail("`Gather` takes place ", place.wholes[0], " of a side of ", a.shape[axis]);
+	}
+	let shape = a.shape[0..axis] ++ place.shape ++ a.shape[axis + 1..rank];
+	if a.wholes.len != 0 {
+		return plan.knowing(Entry {
+			name: node.outputs[0],
+			shape: shape,
+			field: [],
+			bytes: [],
+			wholes: [a.wholes[at]],
+			constant: true,
+		});
+	}
+	let own = strides_of(a.shape);
+	let sides = a.shape[0..axis] ++ [1] ++ a.shape[axis + 1..rank];
+	gather_from(plan, node, a, node.outputs[0], at * own[axis], sides, own, shape)
+}
+
+ideal fn concat(plan: Plan, node: Node) -> Plan {
+	let first = plan.find(node.input(0), node.kind);
+	let rank = first.shape.len;
+	let axis = axis_of(node.integer("axis", 0), rank, node.kind);
+	let total = 0;
+	let wholes: list(Integer) = [];
+	let whole = true;
+	for name in node.inputs {
+		let entry = plan.find(name, node.kind);
+		if entry.shape.len != rank {
+			fail("`Concat` joins tensors of ", rank, " and of ", entry.shape.len, " axes");
+		}
+		total = total + entry.shape[axis];
+		wholes = wholes ++ entry.wholes;
+		whole = whole && entry.wholes.len == count_of(entry.shape);
+	}
+	let shape = first.shape[0..axis] ++ [total] ++ first.shape[axis + 1..rank];
+	if whole {
+		return plan.knowing(Entry {
+			name: node.outputs[0],
+			shape: shape,
+			field: [],
+			bytes: [],
+			wholes: wholes,
+			constant: true,
+		});
+	}
+	let inner = count_of(first.shape[axis + 1..rank]);
+	let outer = count_of(first.shape[0..axis]);
+	let made = given(plan, node.outputs[0], shape, false);
+	let target = made.field;
+	let from = 0;
+	for name in node.inputs {
+		let entry = made.find(name, node.kind);
+		let part = made.tensor(entry, node.kind);
+		made = part.call(
+			false,
+			laid(count_of(shape), from * inner, outer, entry.shape[axis] * inner, total * inner),
+			[Value::lent(0, part.field), Value::lent_mut(0, target)],
+		);
+		from = from + entry.shape[axis];
+	}
+	made
+}
+
+/// `ReduceSum` over one axis of a tensor, or over several that are neighbours.
+ideal fn reduce(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let rank = a.shape.len;
+	let axes = wholes_of(plan, node, 1, node.integers("axes", []));
+	if axes.len == 0 {
+		fail("`ReduceSum` over every axis is not built; name the axes");
+	}
+	let first = rank;
+	for axis in axes {
+		let at = axis_of(axis, rank, node.kind);
+		first = if at < first { at } else { first };
+	}
+	for axis in axes {
+		if axis_of(axis, rank, node.kind) >= first + axes.len {
+			fail("`ReduceSum` is built to sum over axes that are neighbours, and these are apart");
+		}
+	}
+	let shape = a.shape[0..first];
+	if node.integer("keepdims", 1) == 1 {
+		for axis in axes {
+			shape = shape ++ [1];
+		}
+	}
+	shape = shape ++ a.shape[first + axes.len..rank];
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], shape, false);
+	made.call(
+		false,
+		summed(
+			count_of(a.shape[0..first]),
+			count_of(a.shape[first..first + axes.len]),
+			count_of(a.shape[first + axes.len..rank]),
+		),
+		[Value::lent(0, from.field), Value::lent_mut(0, made.field)],
+	)
+}
+
+/// `Reshape`, `Flatten`, `Squeeze` and `Unsqueeze`: the same numbers under another shape.
+ideal fn reshape(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let rank = a.shape.len;
+	let shape: list(Integer) = [];
+	if node.kind == "Reshape" {
+		let asked = wholes_of(plan, node, 1, []);
+		let known = 1;
+		for at in 0..asked.len {
+			let side = if asked[at] == 0 && node.integer("allowzero", 0) == 0 && at < rank {
+				a.shape[at]
+			} else {
+				asked[at]
+			};
+			shape = shape ++ [side];
+			if side > 0 {
+				known = known * side;
+			}
+		}
+		for at in 0..shape.len {
+			if shape[at] == 0 - 1 {
+				shape = shape[0..at] ++ [count_of(a.shape) / known] ++ shape[at + 1..shape.len];
+			}
+		}
+	} else if node.kind == "Flatten" {
+		let axis = node.integer("axis", 1);
+		let cut = if axis < 0 { axis + rank } else { axis };
+		shape = [count_of(a.shape[0..cut]), count_of(a.shape[cut..rank])];
+	} else if node.kind == "Squeeze" {
+		let axes = wholes_of(plan, node, 1, node.integers("axes", []));
+		for at in 0..rank {
+			let gone = axes.len == 0 && a.shape[at] == 1;
+			for axis in axes {
+				gone = gone || axis_of(axis, rank, node.kind) == at;
+			}
+			if !gone {
+				shape = shape ++ [a.shape[at]];
+			}
+		}
+	} else {
+		let axes = wholes_of(plan, node, 1, node.integers("axes", []));
+		let next = 0;
+		for at in 0..rank + axes.len {
+			let added = false;
+			for axis in axes {
+				added = added || axis_of(axis, rank + axes.len, node.kind) == at;
+			}
+			if added {
+				shape = shape ++ [1];
+			} else {
+				shape = shape ++ [a.shape[next]];
+				next = next + 1;
+			}
+		}
+	}
+	reshaped(plan, a, node.outputs[0], shape, node.kind)
+}
+
+/// `MatMul` by a constant matrix, or by a stack of them that the tensor's blocks go through one
+/// each.
+ideal fn matmul(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let b = plan.find(node.input(1), node.kind);
+	let rank = a.shape.len;
+	let deep = b.shape.len;
+	if deep < 2 || rank == 0 || a.shape[rank - 1] != b.shape[deep - 2] {
+		fail(
+			"`MatMul` is built for rows times a constant matrix of as many rows as a row has numbers"
+		);
+	}
+	let weights = weights_of(b, node.kind);
+	let stack = count_of(b.shape[0..deep - 2]);
+	let rows = if stack == 1 { count_of(a.shape[0..rank - 1]) } else { a.shape[rank - 2] };
+	let outer = if stack == 1 { 1 } else { count_of(a.shape[0..rank - 2]) / stack };
+	if stack != 1 {
+		for back in 0..deep - 2 {
+			if back + 3 > rank || a.shape[rank - 3 - back] != b.shape[deep - 3 - back] {
+				fail(
+					"`MatMul` by a stack of matrices is built for a tensor whose blocks are laid out as the stack is: its axes before the last two end in the stack's own"
+				);
+			}
+		}
+	}
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], a.shape[0..rank - 1] ++ [b.shape[deep - 1]], false);
+	made.call(
+		false,
+		multiplied(outer, stack, rows, b.shape[deep - 2], b.shape[deep - 1]),
+		[Value::lent(0, from.field), Value::text(weights), Value::lent_mut(0, made.field)],
+	)
+}
+
+ideal fn gemm(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let b = plan.find(node.input(1), node.kind);
+	let one = 0x3F800000;
+	if node.integer("transB", 0) != 1
+		|| node.integer("transA", 0) != 0
+		|| node.float_bits("alpha", one) != one
+		|| node.float_bits("beta", one) != one
+	{
+		fail("`Gemm` is built as a layer holds it: `transB` 1, `transA` 0, `alpha` and `beta` 1");
+	}
+	if a.shape.len != 2 || b.shape.len != 2 || a.shape[1] != b.shape[1] {
+		fail("`Gemm` takes rows of as many numbers as a row of its matrix has");
+	}
+	let weights = weights_of(b, node.kind);
+	let bias = if node.input(2).len == 0 {
+		zero_bytes(4 * b.shape[0])
+	} else {
+		weights_of(plan.find(node.input(2), node.kind), node.kind)
+	};
+	if bias.len != 4 * b.shape[0] {
+		fail("`Gemm` adds a bias of ", bias.len / 4, " numbers to rows of ", b.shape[0]);
+	}
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], [a.shape[0], b.shape[0]], false);
+	made.call(
+		false,
+		affine(a.shape[0], a.shape[1], b.shape[0]),
+		[
+			Value::lent(0, from.field),
+			Value::text(weights),
+			Value::text(bias),
+			Value::lent_mut(0, made.field),
+		],
+	)
+}
+
+ideal fn gru(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let input = plan.find(node.input(1), node.kind);
+	let recurrence = plan.find(node.input(2), node.kind);
+	let hidden = node.integer("hidden_size", 0);
+	let direction = node.text("direction", "forward");
+	let directions = if direction == "bidirectional" { 2 } else { 1 };
+	let backwards = if direction == "forward" { 2 } else { directions - 1 };
+	if node.integer("linear_before_reset", 0) != 1 || node.integer("layout", 0) != 0 {
+		fail("`GRU` is built with `linear_before_reset` 1 and `layout` 0, as PyTorch exports it");
+	}
+	if node.input(4).len != 0 {
+		fail("`GRU` is built for sequences of one length, with no `sequence_lens`");
+	}
+	if a.shape.len != 3
+		|| a.shape[1] != 1
+		|| input.shape.len != 3
+		|| input.shape[0] != directions
+		|| input.shape[1] != 3 * hidden
+		|| input.shape[2] != a.shape[2]
+	{
+		fail("`GRU` takes one sequence of steps, each as many numbers as a row of its weights has");
+	}
+	let bias = if node.input(3).len == 0 {
+		zero_bytes(24 * directions * hidden)
+	} else {
+		weights_of(plan.find(node.input(3), node.kind), node.kind)
+	};
+	let start = if node.input(5).len == 0 {
+		zero_bytes(4 * directions * hidden)
+	} else {
+		weights_of(plan.find(node.input(5), node.kind), node.kind)
+	};
+	let from = plan.tensor(a, node.kind);
+	let steps = a.shape[0];
+	let every = given(
+		from,
+		if node.outputs.len > 0 { node.outputs[0] } else { "" },
+		[steps, directions, 1, hidden],
+		false,
+	);
+	let last = given(
+		every,
+		if node.outputs.len > 1 { node.outputs[1] } else { "" },
+		[directions, 1, hidden],
+		false,
+	);
+	last.call(
+		false,
+		recurrent(steps, a.shape[2], hidden, directions, backwards),
+		[
+			Value::lent(0, from.field),
+			Value::text(weights_of(input, node.kind)),
+			Value::text(weights_of(recurrence, node.kind)),
+			Value::text(bias),
+			Value::text(start),
+			Value::lent_mut(0, every.field),
+			Value::lent_mut(0, last.field),
+		],
+	)
+}
+
+ideal fn layer_norm(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let rank = a.shape.len;
+	if rank == 0 || axis_of(node.integer("axis", 0 - 1), rank, node.kind) != rank - 1 {
+		fail("`LayerNormalization` is built over the last axis");
+	}
+	let width = a.shape[rank - 1];
+	let scale = weights_of(plan.find(node.input(1), node.kind), node.kind);
+	let shift = if node.input(2).len == 0 {
+		zero_bytes(4 * width)
+	} else {
+		weights_of(plan.find(node.input(2), node.kind), node.kind)
+	};
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], a.shape, false);
+	made.call(
+		false,
+		normalized(count_of(a.shape) / width, width),
+		[
+			Value::lent(0, from.field),
+			Value::text(scale),
+			Value::text(shift),
+			Value::text(float_bytes(node.float_bits("epsilon", 0x3727C5AC))),
+			Value::lent_mut(0, made.field),
+		],
+	)
+}
+
+ideal fn conv(plan: Plan, node: Node) -> Plan {
+	let a = plan.find(node.input(0), node.kind);
+	let kernels = plan.find(node.input(1), node.kind);
+	if a.shape.len != 4 || a.shape[0] != 1 || kernels.shape.len != 4 {
+		fail(
+			"`Conv` is built for one picture at a time: a tensor of 1 by channels by height by width"
+		);
+	}
+	if node.text("auto_pad", "NOTSET") != "NOTSET" {
+		fail("`Conv` is built with its padding written out, `auto_pad` left `NOTSET`");
+	}
+	let groups = node.integer("group", 1);
+	let steps = node.integers("strides", [1, 1]);
+	let apart = node.integers("dilations", [1, 1]);
+	let pads = node.integers("pads", [0, 0, 0, 0]);
+	let maps = kernels.shape[0];
+	let tall = kernels.shape[2];
+	let wide = kernels.shape[3];
+	if kernels.shape[1] * groups != a.shape[1] {
+		fail(
+			"`Conv` has kernels ",
+			kernels.shape[1],
+			" channels deep in ",
+			groups,
+			" groups over a picture of ",
+			a.shape[1],
+		);
+	}
+	let out_height = (a.shape[2] + pads[0] + pads[2] - apart[0] * (tall - 1) - 1) / steps[0] + 1;
+	let out_width = (a.shape[3] + pads[1] + pads[3] - apart[1] * (wide - 1) - 1) / steps[1] + 1;
+	let bias = if node.input(2).len == 0 {
+		zero_bytes(4 * maps)
+	} else {
+		weights_of(plan.find(node.input(2), node.kind), node.kind)
+	};
+	let from = plan.tensor(a, node.kind);
+	let made = given(from, node.outputs[0], [1, maps, out_height, out_width], false);
+	made.call(
+		false,
+		convolved(
+			a.shape[1],
+			a.shape[2],
+			a.shape[3],
+			maps,
+			groups,
+			tall,
+			wide,
+			steps[0],
+			steps[1],
+			apart[0],
+			apart[1],
+			pads[0],
+			pads[1],
+			out_height,
+			out_width,
+		),
+		[
+			Value::lent(0, from.field),
+			Value::text(weights_of(kernels, node.kind)),
+			Value::text(bias),
+			Value::lent_mut(0, made.field),
+		],
+	)
+}
+
+/// The plan after `node`: its outputs known and the steps that compute them added.
+ideal fn lowered(plan: Plan, node: Node) -> Plan {
+	let kind = node.kind;
+	if kind == "Add" || kind == "Sub" || kind == "Mul" || kind == "Div" {
+		join(plan, node)
+	} else if kind == "Relu"
+		|| kind == "Sigmoid"
+		|| kind == "Tanh"
+		|| kind == "Sqrt"
+		|| kind == "Log"
+	{
+		change(plan, node)
+	} else if kind == "Pow" {
+		raise(plan, node)
+	} else if kind == "Reshape" || kind == "Flatten" || kind == "Squeeze" || kind == "Unsqueeze" {
+		reshape(plan, node)
+	} else if kind == "Transpose" {
+		transpose(plan, node)
+	} else if kind == "Slice" {
+		slice(plan, node)
+	} else if kind == "Split" {
+		split(plan, node)
+	} else if kind == "Gather" {
+		pick(plan, node)
+	} else if kind == "Concat" {
+		concat(plan, node)
+	} else if kind == "ReduceSum" {
+		reduce(plan, node)
+	} else if kind == "MatMul" {
+		matmul(plan, node)
+	} else if kind == "Gemm" {
+		gemm(plan, node)
+	} else if kind == "GRU" {
+		gru(plan, node)
+	} else if kind == "LayerNormalization" {
+		layer_norm(plan, node)
+	} else if kind == "Conv" {
+		conv(plan, node)
+	} else {
+		fail(
+			"the model uses the operator `",
+			kind,
+			"`, which `std::ml` has no kernel for yet; the ones it has are Add, Sub, Mul, Div, Pow, Relu, Sigmoid, Tanh, Sqrt, Log, Reshape, Flatten, Squeeze, Unsqueeze, Transpose, Slice, Split, Gather, Concat, ReduceSum, MatMul, Gemm, GRU, LayerNormalization and Conv",
+		)
+	}
+}

@@ -1,0 +1,100 @@
+use std::ml::{tensor::Tensor, weights::Weights};
+
+/// A kernel that gathers a tensor of `d0 * d1 * d2 * d3` numbers out of one of `size`: the number
+/// at `(i0, i1, i2, i3)` is the one `base + i0 * s0 + i1 * s1 + i2 * s2 + i3 * s3` into the
+/// source. A transpose, a slice, a split, one item of an axis and a broadcast (a stride of 0)
+/// are each this with their own strides.
+ideal fn gathered(
+	size: Integer,
+	base: Integer,
+	d0: Integer,
+	s0: Integer,
+	d1: Integer,
+	s1: Integer,
+	d2: Integer,
+	s2: Integer,
+	d3: Integer,
+	s3: Integer,
+) -> fn(&const Tensor(size), &mut Tensor(d0 * d1 * d2 * d3))
+	where d0 >= 1 && d1 >= 1 && d2 >= 1 && d3 >= 1
+	where s0 >= 0 && s1 >= 0 && s2 >= 0 && s3 >= 0 && base >= 0
+	where base + (d0 - 1) * s0 + (d1 - 1) * s1 + (d2 - 1) * s2 + (d3 - 1) * s3 < size
+{
+	fn(x: &const Tensor(size), y: &mut Tensor(d0 * d1 * d2 * d3)) {
+		for i0 in 0..d0 {
+			for i1 in 0..d1 {
+				for i2 in 0..d2 {
+					for i3 in 0..d3 {
+						y.values[((i0 * d1 + i1) * d2 + i2) * d3 + i3] = x.values[base
+							+ i0 * s0
+							+ i1 * s1
+							+ i2 * s2
+							+ i3 * s3];
+					}
+				}
+			}
+		}
+	}
+}
+
+/// A kernel that lays a tensor of `blocks * run` numbers into one of `size`: block `i` goes to
+/// the `run` places from `base + i * advance`. A concatenation is this once for each part.
+ideal fn laid(size: Integer, base: Integer, blocks: Integer, run: Integer, advance: Integer) -> fn(
+	&const Tensor(blocks * run),
+	&mut Tensor(size),
+)
+	where blocks >= 1 && run >= 1 && advance >= 0 && base >= 0
+	where base + (blocks - 1) * advance + run <= size
+{
+	fn(x: &const Tensor(blocks * run), y: &mut Tensor(size)) {
+		for block in 0..blocks {
+			for i in 0..run {
+				y.values[base + block * advance + i] = x.values[block * run + i];
+			}
+		}
+	}
+}
+
+/// A kernel that sums a tensor of `before` by `width` by `after` numbers along its middle axis.
+ideal fn summed(before: Integer, width: Integer, after: Integer) -> fn(
+	&const Tensor(before * width * after),
+	&mut Tensor(before * after),
+) {
+	fn(x: &const Tensor(before * width * after), y: &mut Tensor(before * after)) {
+		for i in 0..before {
+			for k in 0..after {
+				let sum: f32 = 0.0;
+				for j in 0..width {
+					sum += x.values[(i * width + j) * after + k];
+				}
+				y.values[i * after + k] = sum;
+			}
+		}
+	}
+}
+
+/// A kernel that writes the `count` numbers of `weights` into a tensor, as a model's constant
+/// is made ready once for the kernels that read tensors.
+ideal fn filled(count: Integer) -> fn(Weights, &mut Tensor(count)) {
+	fn(weights: Weights, y: &mut Tensor(count)) where weights.len == 4 * count {
+		for i in 0..count {
+			y.values[i] = weights.at(i);
+		}
+	}
+}
+
+/// A kernel that copies a tensor of `count` numbers.
+ideal fn copied(count: Integer) -> fn(&const Tensor(count), &mut Tensor(count)) {
+	fn(x: &const Tensor(count), y: &mut Tensor(count)) {
+		for i in 0..count {
+			y.values[i] = x.values[i];
+		}
+	}
+}
+
+/// A function that makes a tensor of `count` zeros.
+ideal fn blank(count: Integer) -> fn() -> Tensor(count) {
+	fn() -> Tensor(count) {
+		Tensor(count)::new()
+	}
+}

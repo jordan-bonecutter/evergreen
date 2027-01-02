@@ -1,0 +1,51 @@
+use std::ml::{dense::OutputRows, math::{four_from, four_into, sigmoid, tanh}, weights::Weights};
+
+/// One direction of a gated recurrent layer as ONNX's `GRU` with `linear_before_reset` holds it:
+/// `input` and `hidden` are three blocks of `size` rows, for the update, reset and new gates, and
+/// `bias` the six blocks of `size` numbers that go with them, `input`'s three first.
+type Gru = struct {
+	input: OutputRows;
+	hidden: OutputRows;
+	bias: Weights;
+	size: usize;
+} where {
+	fact shaped = self.input.outputs == 3 * self.size
+		&& self.hidden.outputs == 3 * self.size
+		&& self.hidden.inputs == self.size
+		&& self.bias.len == 24 * self.size;
+};
+
+impl Gru {
+	/// One step: `state` becomes the state after `x`. `gates` is room to work in and holds
+	/// nothing of use after.
+	method& step(
+		x: &const array_head(f32, n: ideal self.input.inputs),
+		state: &mut array_head(f32, n: ideal self.size),
+		gates: &mut array_head(f32, n: ideal 6 * self.size),
+	) {
+		let size = self.size;
+		for i in 0..6 * size {
+			gates[i] = self.bias.at(i);
+		}
+		self.input.add_product(&x[0..self.input.inputs], &mut gates[0..3 * size]);
+		self.hidden.add_product(&state[0..size], &mut gates[3 * size..6 * size]);
+		let from: usize = 0;
+		while from < size {
+			let update = sigmoid(
+				four_from(&gates[0..size], size, from)
+					+ four_from(&gates[3 * size..4 * size], size, from)
+			);
+			let reset = sigmoid(
+				four_from(&gates[size..2 * size], size, from)
+					+ four_from(&gates[4 * size..5 * size], size, from)
+			);
+			let new = tanh(
+				four_from(&gates[2 * size..3 * size], size, from)
+					+ reset * four_from(&gates[5 * size..6 * size], size, from)
+			);
+			let old = four_from(&state[0..size], size, from);
+			four_into(new + update * (old - new), &mut state[0..size], size, from);
+			from += 4;
+		}
+	}
+}

@@ -1,0 +1,33 @@
+/// Numbers a model was trained to: `f32`s held as their little-endian bytes, four to a number,
+/// wherever they lie, so a model file's own bytes serve with nothing copied or aligned. A
+/// literal's bytes become one where a `Weights` is wanted, in the program's read-only data.
+type Weights = struct {
+	data: &const array_head(u8, n: ideal self.len);
+	len: usize;
+};
+
+impl Weights {
+	fn from_string(data: &const array_head(u8, n: ideal len), len: usize) -> Self
+		ensures result.len == len
+	{
+		Self { data: data, len: len }
+	}
+
+	/// The bytes of `text` read as numbers.
+	fn over(text: str) -> Self ensures result.len == text.len {
+		Self { data: text.data, len: text.len }
+	}
+
+	/// The number at `at`, counted in numbers.
+	method& at(at: usize) -> f32 where at < self.len / 4 {
+		f32::read_le(&self.data[4 * at..4 * at + 4])
+	}
+
+	/// The numbers from byte `from` up to byte `to`.
+	method& slice(from: usize, to: usize) -> Weights
+		where from <= to && to <= self.len
+		ensures result.len == to - from
+	{
+		Weights { data: &self.data[from..to], len: to - from }
+	}
+}

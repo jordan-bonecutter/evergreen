@@ -1,0 +1,226 @@
+use std::ideal::{step::Step, value::Value};
+use std::ml::{moves::{filled, gathered}, onnx::shapes::{count_of, decimal, strides_of}};
+
+/// One value of a graph as the plan knows it: its name and shape, and where it is. A tensor the
+/// model computes is in the field `field`; a constant of numbers is the `bytes` the file held,
+/// and in a field too once a kernel that reads tensors has asked for it; a constant of whole
+/// numbers, which says a shape, an axis or a place, is `wholes` and never reaches the program.
+type Entry = struct {
+	name: list(Byte);
+	shape: list(Integer);
+	field: list(Byte);
+	bytes: list(Byte);
+	wholes: list(Integer);
+	constant: Boolean;
+};
+
+/// A model being laid out: the values met so far, the fields that will hold tensors and how many
+/// numbers each has, the steps that make constants ready once and the steps that run the model.
+/// `field` and `constant` say what the last request for a tensor gave.
+type Plan = struct {
+	entries: list(Entry);
+	fields: list(list(Byte));
+	counts: list(Integer);
+	ready: list(Step);
+	run: list(Step);
+	field: list(Byte);
+	constant: Boolean;
+};
+
+impl Plan {
+	ideal fn new() -> Plan {
+		Plan { entries: [], fields: [], counts: [], ready: [], run: [], field: [], constant: false }
+	}
+
+	/// The plan with `entry` known.
+	ideal fn knowing(self: Self, entry: Entry) -> Plan {
+		Plan {
+			entries: self.entries ++ [entry],
+			fields: self.fields,
+			counts: self.counts,
+			ready: self.ready,
+			run: self.run,
+			field: self.field,
+			constant: self.constant,
+		}
+	}
+
+	/// The value named `name`, which `node` asks for.
+	ideal fn find(self: Self, name: list(Byte), node: list(Byte)) -> Entry {
+		let found: list(Entry) = [];
+		for entry in self.entries {
+			if entry.name == name {
+				found = [entry];
+			}
+		}
+		if found.len == 0 {
+			fail("`", node, "` takes `", name, "`, which nothing before it in the graph gives");
+		}
+		found[0]
+	}
+
+	/// The plan with a new field of `count` numbers named `name`; `field` is its name.
+	ideal fn holding(self: Self, name: list(Byte), count: Integer) -> Plan {
+		Plan {
+			entries: self.entries,
+			fields: self.fields ++ [name],
+			counts: self.counts ++ [count],
+			ready: self.ready,
+			run: self.run,
+			field: name,
+			constant: self.constant,
+		}
+	}
+
+	/// The plan with a new field of `count` numbers for a tensor the model computes or, when
+	/// `constant`, one made ready once.
+	ideal fn fresh(self: Self, count: Integer, constant: Boolean) -> Plan {
+		self.holding((if constant { "c_" } else { "t_" }) ++ decimal(self.fields.len), count)
+			.marked(constant)
+	}
+
+	ideal fn marked(self: Self, constant: Boolean) -> Plan {
+		Plan {
+			entries: self.entries,
+			fields: self.fields,
+			counts: self.counts,
+			ready: self.ready,
+			run: self.run,
+			field: self.field,
+			constant: constant,
+		}
+	}
+
+	/// The plan with `step` after the others: among those that make constants ready when
+	/// `constant`, else among those that run the model.
+	ideal fn then(self: Self, constant: Boolean, step: Step) -> Plan {
+		Plan {
+			entries: self.entries,
+			fields: self.fields,
+			counts: self.counts,
+			ready: if constant { self.ready ++ [step] } else { self.ready },
+			run: if constant { self.run } else { self.run ++ [step] },
+			field: self.field,
+			constant: self.constant,
+		}
+	}
+
+	/// A call of `kernel` with `arguments`, as a step.
+	ideal fn call<F>(self: Self, constant: Boolean, kernel: F, arguments: list(Value)) -> Plan {
+		self.then(constant, Step::of(F, arguments, (), [], [], []))
+	}
+
+	/// The plan in which `entry` is a tensor in a field, which `field` then names: a constant of
+	/// numbers is written into a field of its own by a step run once.
+	ideal fn tensor(self: Self, entry: Entry, node: list(Byte)) -> Plan {
+		if entry.field.len != 0 {
+			return self.pointing(entry.field, entry.constant);
+		}
+		if entry.bytes.len == 0 {
+			fail(
+				"`",
+				node,
+				"` takes `",
+				entry.name,
+				"` as a tensor of numbers, and it is one of whole numbers or empty",
+			);
+		}
+		let count = count_of(entry.shape);
+		let made = self.fresh(count, true);
+		made.call(true, filled(count), [Value::text(entry.bytes), Value::lent_mut(0, made.field)])
+	}
+
+	ideal fn pointing(self: Self, field: list(Byte), constant: Boolean) -> Plan {
+		Plan {
+			entries: self.entries,
+			fields: self.fields,
+			counts: self.counts,
+			ready: self.ready,
+			run: self.run,
+			field: field,
+			constant: constant,
+		}
+	}
+
+	/// The plan with a new field gathered out of `source`, a field of `size` numbers: the number
+	/// at each place of `sides` is `base` and the place times `strides` into the source. Sides of
+	/// one are dropped and neighbours that lie in a row are joined, and what is left must be at
+	/// most four sides.
+	ideal fn gather(
+		self: Self,
+		constant: Boolean,
+		source: list(Byte),
+		size: Integer,
+		base: Integer,
+		sides: list(Integer),
+		strides: list(Integer),
+		node: list(Byte),
+	) -> Plan {
+		let kept: list(Integer) = [];
+		let apart: list(Integer) = [];
+		for at in 0..sides.len {
+			if sides[at] != 1 {
+				if kept.len != 0 && apart[apart.len - 1] == sides[at] * strides[at] {
+					kept = kept[0..kept.len - 1] ++ [kept[kept.len - 1] * sides[at]];
+					apart = apart[0..apart.len - 1] ++ [strides[at]];
+				} else {
+					kept = kept ++ [sides[at]];
+					apart = apart ++ [strides[at]];
+				}
+			}
+		}
+		if kept.len > 4 {
+			fail(
+				"`",
+				node,
+				"` moves a tensor along ",
+				kept.len,
+				" axes at once, and the kernel that gathers takes four",
+			);
+		}
+		while kept.len < 4 {
+			kept = [1] ++ kept;
+			apart = [0] ++ apart;
+		}
+		let made = self.fresh(count_of(sides), constant);
+		made.call(
+			constant,
+			gathered(
+				size,
+				base,
+				kept[0],
+				apart[0],
+				kept[1],
+				apart[1],
+				kept[2],
+				apart[2],
+				kept[3],
+				apart[3],
+			),
+			[Value::lent(0, source), Value::lent_mut(0, made.field)],
+		)
+	}
+
+	/// The plan in which the tensor in `field`, of shape `from`, is spread to the shape `to` it
+	/// broadcasts to; `field` names the result, which is the same field when the shapes hold as
+	/// many numbers.
+	ideal fn spread(
+		self: Self,
+		field: list(Byte),
+		constant: Boolean,
+		from: list(Integer),
+		to: list(Integer),
+		node: list(Byte),
+	) -> Plan {
+		if count_of(from) == count_of(to) {
+			return self.pointing(field, constant);
+		}
+		let strides: list(Integer) = [];
+		let own = strides_of(from);
+		for axis in 0..to.len {
+			let at = axis + from.len - to.len;
+			strides = strides ++ [if at < 0 || from[at] == 1 { 0 } else { own[at] }];
+		}
+		self.gather(constant, field, count_of(from), 0, to, strides, node)
+	}
+}

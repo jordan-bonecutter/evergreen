@@ -1,0 +1,119 @@
+/// How many numbers a tensor of `shape` holds.
+ideal fn count_of(shape: list(Integer)) -> Integer {
+	let count = 1;
+	for side in shape {
+		count = count * side;
+	}
+	count
+}
+
+/// How far apart in a tensor of `shape`, laid out in rows, two numbers are whose places differ
+/// by one along each axis.
+ideal fn strides_of(shape: list(Integer)) -> list(Integer) {
+	let strides: list(Integer) = [];
+	let stride = 1;
+	for back in 0..shape.len {
+		strides = [stride] ++ strides;
+		stride = stride * shape[shape.len - 1 - back];
+	}
+	strides
+}
+
+/// `axis` counted from the front of `rank` axes, where a negative one counts from the back.
+ideal fn axis_of(axis: Integer, rank: Integer, node: list(Byte)) -> Integer {
+	let found = if axis < 0 { axis + rank } else { axis };
+	if found < 0 || found >= rank {
+		fail("`", node, "` names axis ", axis, " of a tensor that has ", rank);
+	}
+	found
+}
+
+/// The shape two shapes broadcast to: lined up at their last axes, each pair of sides equal or
+/// one of them 1.
+ideal fn broadcast(a: list(Integer), b: list(Integer), node: list(Byte)) -> list(Integer) {
+	let rank = if a.len > b.len { a.len } else { b.len };
+	let shape: list(Integer) = [];
+	for axis in 0..rank {
+		let left = if axis + a.len >= rank { a[axis + a.len - rank] } else { 1 };
+		let right = if axis + b.len >= rank { b[axis + b.len - rank] } else { 1 };
+		if left != right && left != 1 && right != 1 {
+			fail(
+				"`",
+				node,
+				"` joins tensors whose shapes do not broadcast: a side of ",
+				left,
+				" meets one of ",
+				right,
+			);
+		}
+		shape = shape ++ [if left == 1 { right } else { left }];
+	}
+	shape
+}
+
+/// `number` in decimal digits.
+ideal fn decimal(number: Integer) -> list(Byte) {
+	if number < 10 {
+		[Byte::from('0' + number)]
+	} else {
+		decimal(number / 10) ++ [Byte::from('0' + number % 10)]
+	}
+}
+
+/// `count` zero bytes.
+ideal fn zero_bytes(count: Integer) -> list(Byte) {
+	if count == 0 {
+		[]
+	} else if count % 2 == 1 {
+		[0] ++ zero_bytes(count - 1)
+	} else {
+		let half = zero_bytes(count / 2);
+		half ++ half
+	}
+}
+
+/// The four bytes of the `f32` whose bits are `bits`, as a model holds it.
+ideal fn float_bytes(bits: Integer) -> list(Byte) {
+	[
+		Byte::from(bits & 0xFF),
+		Byte::from((bits >> 8) & 0xFF),
+		Byte::from((bits >> 16) & 0xFF),
+		Byte::from((bits >> 24) & 0xFF),
+	]
+}
+
+/// The whole number the `f32` with bits `bits` is, or -1 when it is not a whole number from 0
+/// to 2^23.
+ideal fn whole_float(bits: Integer) -> Integer {
+	let exponent = (bits >> 23) & 0xFF;
+	let fraction = (bits & 0x7FFFFF) | 0x800000;
+	if bits == 0 {
+		0
+	} else if bits >= 0x80000000 || exponent < 127 || exponent > 150 {
+		0 - 1
+	} else if fraction % (1 << (150 - exponent)) != 0 {
+		0 - 1
+	} else {
+		fraction >> (150 - exponent)
+	}
+}
+
+/// `name` as a field can be called: its letters, digits and `_` kept, the rest made `_`, and a
+/// letter put first where there was none.
+ideal fn field_name(name: list(Byte)) -> list(Byte) {
+	let made: list(Byte) = [];
+	for byte in name {
+		let kept = (byte >= 'a' && byte <= 'z')
+			|| (byte >= 'A' && byte <= 'Z')
+			|| (byte >= '0' && byte <= '9')
+			|| byte == '_';
+		made = made ++ [if kept { byte } else { '_' }];
+	}
+	if made.len == 0
+		|| !((made[0] >= 'a' && made[0] <= 'z') || (made[0] >= 'A' && made[0] <= 'Z'))
+	{
+		"v" ++ made
+	} else {
+		made
+	}
+}

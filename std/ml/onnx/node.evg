@@ -1,0 +1,60 @@
+use std::protobuf::message::Message;
+
+/// One node of an ONNX graph as ideal code reads it: the operator it names, the names of the
+/// values it takes and gives (an empty name is an input left out), and its attributes.
+type Node = struct {
+	kind: list(Byte);
+	inputs: list(list(Byte));
+	outputs: list(list(Byte));
+	attributes: list(Message);
+};
+
+impl Node {
+	/// The node a `NodeProto` holds.
+	ideal fn read(message: Message) -> Node {
+		Node {
+			kind: message.bytes(4),
+			inputs: message.texts(1),
+			outputs: message.texts(2),
+			attributes: message.messages(5),
+		}
+	}
+
+	/// The name of the input at `at`, empty when the node has none there.
+	ideal fn input(self: Self, at: Integer) -> list(Byte) {
+		if at < self.inputs.len { self.inputs[at] } else { [] }
+	}
+
+	/// The attribute `name`, an empty message when the node does not say it.
+	ideal fn attribute(self: Self, name: list(Byte)) -> Message {
+		let found = Message { fields: [] };
+		for attribute in self.attributes {
+			if attribute.bytes(1) == name {
+				found = attribute;
+			}
+		}
+		found
+	}
+
+	/// The whole number the attribute `name` holds, or `otherwise`.
+	ideal fn integer(self: Self, name: list(Byte), otherwise: Integer) -> Integer {
+		self.attribute(name).signed(3, otherwise)
+	}
+
+	/// The whole numbers the attribute `name` holds, or `otherwise` when it is not said.
+	ideal fn integers(self: Self, name: list(Byte), otherwise: list(Integer)) -> list(Integer) {
+		let found = self.attribute(name);
+		if found.has(8) { found.signed_run(8) } else { otherwise }
+	}
+
+	/// The text the attribute `name` holds, or `otherwise`.
+	ideal fn text(self: Self, name: list(Byte), otherwise: list(Byte)) -> list(Byte) {
+		let found = self.attribute(name);
+		if found.has(4) { found.bytes(4) } else { otherwise }
+	}
+
+	/// The bits of the `float` the attribute `name` holds, or `otherwise`.
+	ideal fn float_bits(self: Self, name: list(Byte), otherwise: Integer) -> Integer {
+		self.attribute(name).number(2, otherwise)
+	}
+}

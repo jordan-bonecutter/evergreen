@@ -1,0 +1,126 @@
+use std::ml::onnx::{node::Node, plan::{Entry, Plan}, shapes::{count_of, field_name, float_bytes}};
+use std::protobuf::{field::{little_endian, twos}, message::Message};
+
+/// The graph of the ONNX model `file` holds, which is field 7 of a `ModelProto`.
+ideal fn graph_of(file: list(Byte)) -> Message {
+	let model = Message::read(file);
+	if !model.has(7) {
+		fail("this is not an ONNX model: it has no graph");
+	}
+	model.message(7)
+}
+
+/// What the model `file` holds says under `key` in its metadata, empty when it says nothing.
+ideal fn metadata(file: list(Byte), key: list(Byte)) -> list(Byte) {
+	let found: list(Byte) = [];
+	for entry in Message::read(file).messages(14) {
+		if entry.bytes(1) == key {
+			found = entry.bytes(2);
+		}
+	}
+	found
+}
+
+/// The constant a `TensorProto` holds: numbers as the bytes of `f32`s, or whole numbers.
+ideal fn constant_of(tensor: Message) -> Entry {
+	let shape = tensor.signed_run(1);
+	let count = count_of(shape);
+	let kind = tensor.number(2, 0);
+	let raw = tensor.bytes(9);
+	let bytes: list(Byte) = [];
+	let wholes: list(Integer) = [];
+	if kind == 1 {
+		if raw.len != 0 {
+			bytes = raw;
+		} else {
+			for field in tensor.every(4) {
+				bytes = bytes
+					++ (if field.wire == 5 { float_bytes(field.value) } else { field.bytes });
+			}
+		}
+		if bytes.len != 4 * count {
+			fail(
+				"the constant `",
+				tensor.bytes(8),
+				"` says it has ",
+				count,
+				" numbers and holds ",
+				bytes.len,
+				" bytes",
+			);
+		}
+	} else if kind == 7 || kind == 6 {
+		let wide = if kind == 7 { 8 } else { 4 };
+		if raw.len != 0 {
+			for at in 0..count {
+				wholes = wholes ++ [twos(little_endian(raw, wide * at, wide), 8 * wide)];
+			}
+		} else {
+			wholes = tensor.signed_run(if kind == 7 { 7 } else { 5 });
+		}
+	}
+	Entry {
+		name: tensor.bytes(8),
+		shape: shape,
+		field: [],
+		bytes: bytes,
+		wholes: wholes,
+		constant: true,
+	}
+}
+
+/// The shape a `ValueInfoProto` gives a graph's input, every side of which must be a number.
+ideal fn shape_of(value: Message) -> list(Integer) {
+	let shape: list(Integer) = [];
+	for side in value.message(2).message(1).message(2).messages(1) {
+		if !side.has(1) {
+			fail(
+				"the input `",
+				value.bytes(1),
+				"` has a side the model leaves open (`",
+				side.bytes(2),
+				"`): a model is compiled for one shape, so export it with every side a number",
+			);
+		}
+		shape = shape ++ [side.signed(1, 0)];
+	}
+	shape
+}
+
+/// The plan with the constants and the inputs of `graph` known, each input a field named after
+/// it.
+ideal fn opened(graph: Message) -> Plan {
+	let plan = Plan::new();
+	for tensor in graph.messages(5) {
+		plan = plan.knowing(constant_of(tensor));
+	}
+	for input in graph.messages(11) {
+		let name = input.bytes(1);
+		let known = false;
+		for entry in plan.entries {
+			known = known || entry.name == name;
+		}
+		if !known {
+			let shape = shape_of(input);
+			let made = plan.holding(field_name(name), count_of(shape));
+			plan = made.knowing(Entry {
+				name: name,
+				shape: shape,
+				field: made.field,
+				bytes: [],
+				wholes: [],
+				constant: false,
+			});
+		}
+	}
+	plan
+}
+
+/// The nodes of `graph` in the order it runs them.
+ideal fn nodes_of(graph: Message) -> list(Node) {
+	let nodes: list(Node) = [];
+	for node in graph.messages(1) {
+		nodes = nodes ++ [Node::read(node)];
+	}
+	nodes
+}
