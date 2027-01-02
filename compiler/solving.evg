@@ -2445,7 +2445,7 @@ impl Solving {
 
 	/// Reads the one argument in `arguments`, a tuple, as the parameters of `signature` from
 	/// `first` on, member by member, and adds what each is passed as to `given`. False when it
-	/// is not a tuple of that many.
+	/// is not a tuple of that many. The argument is refused when a member does not fit.
 	mut method& spread(
 		typing: &mut Typing,
 		arguments: usize,
@@ -2467,10 +2467,21 @@ impl Solving {
 			self.solved.refuse(typing.evaluator.spot, at, said as Some);
 			return false;
 		}
+		let fits = true;
 		for i in 0..count {
 			let member = *typing.evaluator.types.members.try_index(info.of + i).or_panic();
 			let want = typing.evaluator.parameter(signature, first + i);
-			given.push(if typing.lendable(member, want) { member } else { want });
+			let lent = typing.lendable(member, want);
+			given.push(if lent { member } else { want });
+			if fits && !lent {
+				fits = self.fit(
+					typing,
+					member,
+					want,
+					typing.evaluator.binding(arguments, 0).value,
+					at,
+				);
+			}
 		}
 		true
 	}
@@ -3466,11 +3477,18 @@ impl Solving {
 			return Self::solved(typing.evaluator.types.unit);
 		}
 		if callee is Type && typing.evaluator.refined(callee.id()) != 0 && count == 1 {
-			self.expr(
-				typing,
-				typing.evaluator.binding(call.arguments, 0).value,
-				type_named(typing.evaluator.refined(callee.id())),
-			);
+			let given = typing.evaluator.binding(call.arguments, 0).value;
+			let base = typing.evaluator.refined(callee.id());
+			let value = self.expr(typing, given, type_named(base));
+			if value is Some {
+				self.fit(
+					typing,
+					(value as Some).ty.into_usize(),
+					base,
+					given,
+					typing.evaluator.at(given),
+				);
+			}
 			return Self::solved(callee.id());
 		}
 		if !(callee is Function) {
@@ -3829,10 +3847,23 @@ impl Solving {
 				typing.evaluator.binding(arguments, i).value,
 			);
 		}
+		let fits = true;
 		for i in 0..given.len {
-			passed.push(
-				typing.passed_as(given[i], typing.evaluator.parameter(signature, first + i), false)
+			let taken = typing.passed_as(
+				given[i],
+				typing.evaluator.parameter(signature, first + i),
+				false,
 			);
+			if fits && !plain && count == 1 {
+				fits = self.fit(
+					typing,
+					given[i],
+					taken,
+					typing.evaluator.binding(arguments, 0).value,
+					at,
+				);
+			}
+			passed.push(taken);
 		}
 		if plain {
 			self.last = Option::Some(Calling {
