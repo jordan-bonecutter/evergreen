@@ -386,7 +386,7 @@ impl Lowering {
 			.try_index(id)
 			.or_panic().signature = Option<Signature>::Some(known);
 		let room = padded(
-			self.typing.size(self.draft.result, at),
+			self.typing.evaluator.sized(self.draft.result, at),
 			self.typing.evaluator.types.word,
 		);
 		for i in 0..signature.parameters.count {
@@ -655,12 +655,12 @@ impl Lowering {
 				other = found;
 			}
 		}
-		let base = self.typing.evaluator.refined(member);
+		let base = self.typing.evaluator.refines(member, 0);
 		let word = self.typing.evaluator.types.pointer_size;
 		if info.count != 2
 			|| !self.typing.evaluator.types.has_member(subject.ty, member)
 			|| !self.typing.evaluator.types.all.try_index(other).or_panic().is_pointer()
-			|| self.typing.size(other, at) != word
+			|| self.typing.evaluator.sized(other, at) != word
 			|| base != self.typing.known.word
 		{
 			self.fail(
@@ -1303,7 +1303,7 @@ impl Lowering {
 		let whole = self.draft.locals.try_index(1).or_panic().operand;
 		for i in 0..taken - handing.own {
 			let field = self.typing.evaluator.types.field(
-				self.typing.evaluator.fields(whole.ty, at),
+				self.typing.evaluator.laid(whole.ty, at),
 				i,
 			);
 			self.operands.push(whole.part(field.ty, field.offset));
@@ -1468,7 +1468,7 @@ impl Lowering {
 		if self.is_view(ty) {
 			return true;
 		}
-		let fields = self.typing.evaluator.fields(ty, 0);
+		let fields = self.typing.evaluator.laid(ty, 0);
 		for i in 0..fields.count {
 			if self.regards(self.typing.evaluator.types.field(fields, i).ty, seen) {
 				return true;
@@ -1522,7 +1522,7 @@ impl Lowering {
 		if self.typing.kind(ty) != TypeInfo::STRUCT || !self.has_facts(ty) {
 			return false;
 		}
-		let fields = self.typing.evaluator.fields(ty, 0);
+		let fields = self.typing.evaluator.laid(ty, 0);
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.all
 				.try_index(self.typing.evaluator.types.field(fields, i).ty)
@@ -1610,7 +1610,7 @@ impl Lowering {
 			return FRAMED;
 		}
 		let found: usize = 0;
-		let fields = self.typing.evaluator.fields(ty, 0);
+		let fields = self.typing.evaluator.laid(ty, 0);
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.field(fields, i);
 			let wide = self.typing.evaluator.types.all.try_index(field.ty).or_panic().size;
@@ -1652,7 +1652,7 @@ impl Lowering {
 		if !(self.tagged[ty] as Some) {
 			return false;
 		}
-		let fields = self.typing.evaluator.fields(ty, 0);
+		let fields = self.typing.evaluator.laid(ty, 0);
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.field(fields, i);
 			if field.name == name {
@@ -1842,7 +1842,7 @@ impl Lowering {
 		while self.typing.pointee(found) != 0 {
 			found = self.typing.pointee(found);
 		}
-		if found != declared && self.typing.evaluator.refined(found) != declared {
+		if found != declared && self.typing.evaluator.refines(found, 0) != declared {
 			self.fail(
 				at,
 				"`{name}` of `{self.typing.show(ty)}` names a `{self.typing.show(declared)}`, and this path is a `{self.typing.show(found)}`".into(),
@@ -2209,7 +2209,7 @@ impl Lowering {
 			0
 		} else {
 			padded(
-				self.typing.size(signature.result, declaration.at),
+				self.typing.evaluator.sized(signature.result, declaration.at),
 				self.typing.evaluator.types.word,
 			)
 		};
@@ -2698,7 +2698,7 @@ impl Lowering {
 			}
 			let name = Access::of(&found).name;
 			let fields = if self.typing.kind(*ty) == TypeInfo::STRUCT {
-				self.typing.evaluator.fields(*ty, at)
+				self.typing.evaluator.laid(*ty, at)
 			} else {
 				Span { start: 0, count: 0 }
 			};
@@ -2707,7 +2707,10 @@ impl Lowering {
 				if field.name == name && levels.len != 0 {
 					let narrowed = levels.try_pop() as Some;
 					let low = narrowed.low + field.offset;
-					levels.push(Stretch { low: low, high: low + self.typing.size(field.ty, at) });
+					levels.push(Stretch {
+						low: low,
+						high: low + self.typing.evaluator.sized(field.ty, at),
+					});
 					*ty = field.ty;
 					return root;
 				}
@@ -2721,7 +2724,7 @@ impl Lowering {
 		if of == 0 {
 			self.fail(at, "a `modifies` dereferences only a pointer");
 		}
-		levels.push(Stretch { low: 0, high: self.typing.size(of, at) });
+		levels.push(Stretch { low: 0, high: self.typing.evaluator.sized(of, at) });
 		*ty = of;
 	}
 
@@ -3127,7 +3130,7 @@ impl Lowering {
 			inst.to = value.place;
 			self.draft.emit(inst, value.ty, at);
 		} else if self.typing.kind(value.ty) == TypeInfo::STRUCT {
-			let fields = self.typing.evaluator.fields(value.ty, 0);
+			let fields = self.typing.evaluator.laid(value.ty, 0);
 			for i in 0..fields.count {
 				let field = self.typing.evaluator.types.field(fields, i);
 				self.keep_lengths(value.part(field.ty, field.offset), at);
@@ -3437,7 +3440,8 @@ impl Lowering {
 		}
 		let value = self.expr(self.typing.evaluator.binding(call.arguments, 0).value, 0);
 		if self.typing.kind(value.ty) != TypeInfo::REF
-			|| self.typing.size(value.ty, at) != self.typing.size(self.typing.known.word, at)
+			|| self.typing.evaluator.sized(value.ty, at)
+				!= self.typing.evaluator.sized(self.typing.known.word, at)
 		{
 			self.fail(
 				at,
@@ -3550,7 +3554,7 @@ impl Lowering {
 				"the function that fills a datum takes it as its one parameter, a `&mut T`, and gives nothing back; the datum is that `T`",
 			);
 		}
-		let size = self.typing.size(self.typing.pointee(filled), at);
+		let size = self.typing.evaluator.sized(self.typing.pointee(filled), at);
 		if size == 0 {
 			self.fail(at, "a datum has bytes for C to read, and this type has none");
 		}
@@ -3615,7 +3619,7 @@ impl Lowering {
 			);
 		}
 		let function = *(named as Some);
-		if self.typing.size(value.ty, at) != 0 {
+		if self.typing.evaluator.sized(value.ty, at) != 0 {
 			self.fail(
 				at,
 				"C calls a function by its address alone, so it cannot carry what this closure captures; a C entry takes a function that captures nothing",
@@ -3690,7 +3694,7 @@ impl Lowering {
 	}
 
 	mut method& c_word(ty: usize, at: usize) -> bool {
-		let size = self.typing.size(ty, at);
+		let size = self.typing.evaluator.sized(ty, at);
 		let kind = self.typing.kind(ty);
 		(size == 1 || size == 2 || size == 4 || size == 8)
 			&& (kind == TypeInfo::MADE || kind == TypeInfo::REF)
@@ -3700,7 +3704,7 @@ impl Lowering {
 	/// integer of more than one register, which C gives in a pair of registers that starts at
 	/// an even one and Evergreen takes a word at a time.
 	mut method& c_placed(ty: usize, at: usize) -> bool {
-		self.typing.size(ty, at) <= self.typing.evaluator.types.word
+		self.typing.evaluator.sized(ty, at) <= self.typing.evaluator.types.word
 			|| self.typing.evaluator.types.all.try_index(ty).or_panic().float
 	}
 
@@ -3778,7 +3782,7 @@ impl Lowering {
 		let all = self.constant(Value::Boolean(true), at);
 		for i in 0..count {
 			let field = self.typing.evaluator.types.field(
-				self.typing.evaluator.fields(whole.ty, at),
+				self.typing.evaluator.laid(whole.ty, at),
 				i,
 			);
 			let same = self.matched(
@@ -4408,9 +4412,11 @@ impl Lowering {
 		if !self.typing.any_bytes(narrow, at) || !self.typing.any_bytes(whole, at) {
 			return false;
 		}
-		let item = self.typing.size(narrow, at);
-		let wide = self.typing.size(whole, at);
-		if self.typing.size(run.of, at) != item || self.typing.size(to.of, at) != wide {
+		let item = self.typing.evaluator.sized(narrow, at);
+		let wide = self.typing.evaluator.sized(whole, at);
+		if self.typing.evaluator.sized(run.of, at) != item
+			|| self.typing.evaluator.sized(to.of, at) != wide
+		{
 			return false;
 		}
 		if item == 0 || wide % item != 0 {
@@ -4458,7 +4464,7 @@ impl Lowering {
 
 	mut method& unviewed(narrow: usize, wide: String, count: usize, at: usize) -> never {
 		let run = self.typing.show(narrow);
-		if self.typing.size(narrow, at) == 1 {
+		if self.typing.evaluator.sized(narrow, at) == 1 {
 			self.fail(
 				at,
 				"`&array_head({run})` does not become a `&{wide}`: read the bytes, as in `{wide}::read_le(&bytes[a..a + {count}])`, and write them with `x.write_le(&mut bytes[a..a + {count}])`".into(),
@@ -4472,7 +4478,7 @@ impl Lowering {
 
 	mut method& width(ty: usize, at: usize) -> Operand {
 		if !self.typing.evaluator.tainted(ty) {
-			return self.constant(Value::count(self.typing.size(ty, at)), at);
+			return self.constant(Value::count(self.typing.evaluator.sized(ty, at)), at);
 		}
 		let answer = self.temp(self.typing.known.word, at);
 		self.draft.emit(Inst::ask(answer.place, builtin::SIZE_OF, ty), answer.ty, at);
@@ -4512,7 +4518,7 @@ impl Lowering {
 		let stated = if runs { self.typing.length(annotation) } else { NONE };
 		let bytes = runs
 			&& !self.typing.evaluator.tainted(to)
-			&& self.typing.size(self.typing.room(to), at) == 1;
+			&& self.typing.evaluator.sized(self.typing.room(to), at) == 1;
 		if runs && stated == NONE && !bytes && self.draft.trusted {
 			self.store(changed, value, at);
 			return changed;
@@ -4636,7 +4642,7 @@ impl Lowering {
 		if self.draft.ghost && self.typing.ideal_value(want) {
 			return self.frame(value, at);
 		}
-		if self.typing.size(value.ty, at) == self.typing.size(want, at) {
+		if self.typing.evaluator.sized(value.ty, at) == self.typing.evaluator.sized(want, at) {
 			let place = self.frame(value, at);
 			self.label(Operand::frame(want, place, false), value.ty, at);
 			return place;
@@ -4679,7 +4685,7 @@ impl Lowering {
 			self.draft.emit(lent, self.draft.result, at);
 			self.hold(value.guard, at);
 		}
-		let size = self.typing.size(self.draft.result, at);
+		let size = self.typing.evaluator.sized(self.draft.result, at);
 		self.draft.emit(Inst::returns(place, size), self.draft.result, at);
 	}
 
@@ -4689,7 +4695,7 @@ impl Lowering {
 		}
 		let to = self.slot(operand.ty, at);
 		self.draft.emit(
-			self.loading(to, operand, self.typing.size(operand.ty, at), at),
+			self.loading(to, operand, self.typing.evaluator.sized(operand.ty, at), at),
 			operand.ty,
 			at,
 		);
@@ -4802,7 +4808,7 @@ impl Lowering {
 	}
 
 	mut method& store(target: Operand, value: Operand, at: usize) {
-		let size = self.typing.size(value.ty, at);
+		let size = self.typing.evaluator.sized(value.ty, at);
 		if target.indirect
 			&& (self.typing.evaluator.types.all.try_index(target.ty).or_panic().is_perfect()
 				|| self.typing.evaluator.holds(target.ty))
@@ -4924,7 +4930,7 @@ impl Lowering {
 		if self.typing.kind(root) != TypeInfo::STRUCT {
 			return Option::None();
 		}
-		let fields = self.typing.evaluator.fields(root, 0);
+		let fields = self.typing.evaluator.laid(root, 0);
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.field(fields, i);
 			let size = self.typing.evaluator.types.all.try_index(field.ty).or_panic().size;
@@ -5081,7 +5087,7 @@ impl Lowering {
 
 	mut method& address(operand: Operand, at: usize) -> Place {
 		if operand.crossing {
-			self.crossed(operand, self.typing.size(operand.ty, at), false, at);
+			self.crossed(operand, self.typing.evaluator.sized(operand.ty, at), false, at);
 		}
 		if operand.indirect && operand.offset == 0 && !operand.view {
 			return operand.place;
@@ -5177,11 +5183,15 @@ impl Lowering {
 
 	mut method& formed(name: str, place: Operand, at: usize) {
 		let first = self.draft.slots.len;
-		let base: usize = if place.indirect { 0 } else { self.typing.evaluator.refined(place.ty) };
+		let base: usize = if place.indirect {
+			0
+		} else {
+			self.typing.evaluator.refines(place.ty, 0)
+		};
 		while base != 0 {
 			let slot = self.slot(base, at).slot;
 			self.draft.slots.try_index(slot).or_panic().name = name;
-			base = self.typing.evaluator.refined(base);
+			base = self.typing.evaluator.refines(base, 0);
 		}
 		if self.draft.slots.len != first {
 			self.draft.typed.push(Form {
@@ -5348,7 +5358,11 @@ impl Lowering {
 				self.materialize(self.typing.evaluator.first(value), member, at)
 			};
 		}
-		let base: usize = if expected == 0 { 0 } else { self.typing.evaluator.refined(expected) };
+		let base: usize = if expected == 0 {
+			0
+		} else {
+			self.typing.evaluator.refines(expected, 0)
+		};
 		let verdict = if base != 0 {
 			self.typing.evaluator.judge(value, expected, at)
 		} else {
@@ -5404,7 +5418,7 @@ impl Lowering {
 		let result = self.temp(ty, at);
 		if value is List {
 			let of = self.typing.evaluator.types.all.try_index(ty).or_panic().of;
-			let stride = self.typing.size(of, at);
+			let stride = self.typing.evaluator.sized(of, at);
 			for i in 0..self.typing.evaluator.store.len(value.list()) {
 				self.store(
 					result.part(of, i * stride),
@@ -5414,7 +5428,7 @@ impl Lowering {
 			}
 			return result;
 		}
-		let fields = self.typing.evaluator.fields(ty, at);
+		let fields = self.typing.evaluator.laid(ty, at);
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.field(fields, i);
 			if field.ideal {
@@ -5601,7 +5615,11 @@ impl Lowering {
 			let place = self.passed(argument, want, at);
 			self.program.arguments.push(Sized {
 				place: place,
-				size: if self.typing.ideal_value(want) { 0 } else { self.typing.size(want, at) },
+				size: if self.typing.ideal_value(want) {
+					0
+				} else {
+					self.typing.evaluator.sized(want, at)
+				},
 				ty: want,
 			});
 			if argument.guard != 0 && (argument.lent || (carried && grant == TypeInfo::PERFECT)) {
@@ -5624,7 +5642,7 @@ impl Lowering {
 				self.guard(self.operands.try_index(base + i).or_panic().guard, at);
 			}
 		}
-		let result_size = self.typing.size(signature.result, at);
+		let result_size = self.typing.evaluator.sized(signature.result, at);
 		let op = self.typing.evaluator.op_of(function);
 		if op != 0 {
 			let soft = self.typing.evaluator.ops.try_index(op).or_panic().soft;
@@ -6541,7 +6559,7 @@ impl Lowering {
 	mut method& spread(whole: Operand, signature: Signature, first: usize, at: usize) {
 		for i in 0..self.torn(whole.ty, signature.parameters.count - first, at) {
 			let field = self.typing.evaluator.types.field(
-				self.typing.evaluator.fields(whole.ty, at),
+				self.typing.evaluator.laid(whole.ty, at),
 				i,
 			);
 			let want = self.typing.evaluator.parameter(signature, first + i);
@@ -6694,7 +6712,7 @@ impl Lowering {
 		}
 		let i = found.index as Some;
 		let field = self.typing.evaluator.types.field(
-			self.typing.evaluator.fields(current.ty, at),
+			self.typing.evaluator.laid(current.ty, at),
 			i,
 		);
 		if self.typing.evaluator.holds_type_field(field) {
@@ -6805,9 +6823,13 @@ impl Lowering {
 		how: usize,
 		at: usize,
 	) -> Place {
-		let size: usize = if self.draft.ghost { 0 } else { self.typing.size(position.ty, at) };
+		let size: usize = if self.draft.ghost {
+			0
+		} else {
+			self.typing.evaluator.sized(position.ty, at)
+		};
 		let place = self.frame(position, at);
-		let stride = self.typing.size(
+		let stride = self.typing.evaluator.sized(
 			self.typing.evaluator.types.all.try_index(whole.ty).or_panic().of,
 			at,
 		);
@@ -6962,7 +6984,7 @@ impl Lowering {
 			}
 			current = self.deref(current, at);
 		}
-		self.typing.size(current.ty, at);
+		self.typing.evaluator.sized(current.ty, at);
 		let pointer = self.address(current, at);
 		self.element(current, pointer, index)
 	}
@@ -7261,7 +7283,7 @@ impl Lowering {
 		if self.typing.evaluator.types.all.try_index(target).or_panic().is_routine() {
 			return self.routine_address(cast.value, target, at);
 		}
-		let base = self.typing.evaluator.refined(target);
+		let base = self.typing.evaluator.refines(target, 0);
 		let claiming = replace(usize)(
 			&mut self.claiming,
 			if self.typing.borrowing(cast.value) { target } else { 0 },
@@ -7314,9 +7336,9 @@ impl Lowering {
 			);
 		}
 		let function = *(named as Some);
-		if self.typing.size(value.ty, at) != 0 {
+		if self.typing.evaluator.sized(value.ty, at) != 0 {
 			let captured = self.typing.evaluator.types.field(
-				self.typing.evaluator.fields(value.ty, at),
+				self.typing.evaluator.laid(value.ty, at),
 				0,
 			).name;
 			self.fail(
@@ -7400,9 +7422,9 @@ impl Lowering {
 				"`forge` copies the bytes of its value, and a `{self.typing.show(value.ty)}` owns what a copy would own twice".into(),
 			);
 		}
-		let size = self.typing.size(value.ty, at);
-		if self.typing.size(target, at) != size {
-			let bytes = self.typing.size(target, at);
+		let size = self.typing.evaluator.sized(value.ty, at);
+		if self.typing.evaluator.sized(target, at) != size {
+			let bytes = self.typing.evaluator.sized(target, at);
 			self.fail(
 				at,
 				"`forge` reads the same bytes as another type: `{made}` is {bytes} bytes, and a `{self.typing.show(value.ty)}` is {size}".into(),
@@ -7429,7 +7451,7 @@ impl Lowering {
 		answer: Option<Calling>,
 		at: usize,
 	) -> Operand {
-		let base = self.typing.evaluator.refined(target);
+		let base = self.typing.evaluator.refines(target, 0);
 		if value.ty == target {
 			return value;
 		}
@@ -7448,7 +7470,7 @@ impl Lowering {
 		if base == value.ty {
 			return self.refine(value, target, at);
 		}
-		if self.typing.evaluator.refined(value.ty) == target {
+		if self.typing.evaluator.refines(value.ty, 0) == target {
 			return self.unrefined(value, target, at);
 		}
 		if self.typing.kind(value.ty) == TypeInfo::REF
@@ -7561,7 +7583,9 @@ impl Lowering {
 			pointer.view = false;
 			return pointer;
 		}
-		if plain && self.typing.size(target, at) <= self.typing.size(value.ty, at) {
+		if plain
+			&& self.typing.evaluator.sized(target, at) <= self.typing.evaluator.sized(value.ty, at)
+		{
 			if !inward {
 				return if self.typing.narrows(value.ty, target) {
 					value.member(target)
@@ -7573,7 +7597,7 @@ impl Lowering {
 			if !value.indirect && !value.fresh {
 				view.place = self.slot(target, at);
 				self.draft.emit(
-					Inst::copy(view.place, value.place, self.typing.size(target, at)),
+					Inst::copy(view.place, value.place, self.typing.evaluator.sized(target, at)),
 					target,
 					at,
 				);
@@ -7581,7 +7605,9 @@ impl Lowering {
 			self.draft.emit(Inst::view(view.place), target, at);
 			return view;
 		}
-		if !plain && self.typing.size(target, at) != self.typing.size(value.ty, at) {
+		if !plain
+			&& self.typing.evaluator.sized(target, at) != self.typing.evaluator.sized(value.ty, at)
+		{
 			if !self.typing.narrows(value.ty, target) {
 				self.fail(
 					at,
@@ -7589,7 +7615,7 @@ impl Lowering {
 				);
 			}
 			let held = value;
-			if value.indirect && self.typing.size(target, at) == 0 {
+			if value.indirect && self.typing.evaluator.sized(target, at) == 0 {
 				held = self.temp(value.ty, at);
 				self.store(held, value, at);
 			}
@@ -7670,7 +7696,9 @@ impl Lowering {
 			lent.guard = place.guard;
 			return Option::Some(lent);
 		}
-		while self.typing.evaluator.refined(place.ty) != 0 && self.find(place.ty, name, at) == 0 {
+		while self.typing.evaluator.refines(place.ty, 0) != 0
+			&& self.find(place.ty, name, at) == 0
+		{
 			place = self.field(place, "", false, at);
 		}
 		let method = self.find(place.ty, name, at);
@@ -7742,7 +7770,7 @@ impl Lowering {
 	}
 
 	mut method& holder_literal(literal: Literal, base: usize, at: usize) -> Operand {
-		let fields = self.typing.evaluator.fields(base, at);
+		let fields = self.typing.evaluator.laid(base, at);
 		let chosen = self.typing.evaluator.initializers(base, literal.fields, at);
 		let given = self.given_types(literal, base, fields, chosen);
 		let held = self.operands.len;
@@ -7781,7 +7809,7 @@ impl Lowering {
 			self.operands.push(operand);
 		}
 		let ty = self.typing.evaluator.variant(base, grant);
-		let made = self.typing.evaluator.fields(ty, at);
+		let made = self.typing.evaluator.laid(ty, at);
 		let result = self.temp(ty, at);
 		for i in 0..self.typing.evaluator.tree.count(literal.fields) {
 			let within = self.typing.evaluator.at(
@@ -7847,7 +7875,7 @@ impl Lowering {
 		if whole && self.typing.numeric(from, at) {
 			let name = cast_named(&self.typing.evaluator.modules.sources, at, self.typing.show(to));
 			let flipped = from != self.typing.integer
-				&& self.typing.size(from, at) == self.typing.size(to, at)
+				&& self.typing.evaluator.sized(from, at) == self.typing.evaluator.sized(to, at)
 				&& (self.typing.member_fn(from, "neg", at) != 0)
 					!= (self.typing.member_fn(to, "neg", at) != 0);
 			let last = if flipped {
@@ -7940,7 +7968,7 @@ impl Lowering {
 		if self.typing.kind(ty) != TypeInfo::STRUCT {
 			self.fail(at, "`{self.typing.show(ty)}` is not a struct".into());
 		}
-		if self.typing.evaluator.refined(ty) != 0 {
+		if self.typing.evaluator.refines(ty, 0) != 0 {
 			self.fail(
 				at,
 				"a `{self.typing.show(ty)}` is made with `{self.typing.show(ty)}(...)`, which proves its `where`".into(),
@@ -7949,7 +7977,7 @@ impl Lowering {
 		if self.typing.evaluator.holds(ty) {
 			return self.holder_literal(literal, ty, at);
 		}
-		let fields = self.typing.evaluator.fields(ty, at);
+		let fields = self.typing.evaluator.laid(ty, at);
 		let result = self.temp(ty, at);
 		let chosen = self.typing.evaluator.initializers(ty, literal.fields, at);
 		let given = self.given_types(literal, ty, fields, chosen);
@@ -8091,7 +8119,7 @@ impl Lowering {
 		}
 		let ty = if known { expected } else { self.typing.evaluator.tuple(first, at) };
 		self.typing.evaluator.pending.truncate(first);
-		let fields = self.typing.evaluator.fields(ty, at);
+		let fields = self.typing.evaluator.laid(ty, at);
 		let result = self.temp(ty, at);
 		for i in 0..count {
 			let field = self.typing.evaluator.types.field(fields, i);
@@ -8154,7 +8182,7 @@ impl Lowering {
 				"expected {(self.typing.evaluator.types.all.try_index(expected) as Some).count} elements, found {count}".into(),
 			);
 		}
-		let stride = self.typing.size(of, at);
+		let stride = self.typing.evaluator.sized(of, at);
 		let result = self.temp(expected, at);
 		self.typing.evaluator.filling = repeated;
 		let constant = if repeated { self.decidable(filler) } else { Option<Value>::None() };
@@ -8399,8 +8427,8 @@ impl Lowering {
 			}
 			return answer;
 		}
-		if callee is Type && self.typing.evaluator.refined(callee as Type) != 0 {
-			let base = self.typing.evaluator.refined(callee.id());
+		if callee is Type && self.typing.evaluator.refines(callee as Type, 0) != 0 {
+			let base = self.typing.evaluator.refines(callee.id(), 0);
 			if self.typing.evaluator.tree.count(call.arguments) != 1 {
 				self.fail(
 					at,
@@ -8812,7 +8840,7 @@ impl Lowering {
 		if self.typing.evaluator.implements(ty, (lift as Some).id()) {
 			return true;
 		}
-		let base = self.typing.evaluator.refined(ty);
+		let base = self.typing.evaluator.refines(ty, 0);
 		base != 0 && self.lifts(base)
 	}
 
@@ -8916,7 +8944,7 @@ impl Lowering {
 	mut method& leaves(chain: Operand, value: Operand, at: usize) -> Operand {
 		let info = *self.typing.evaluator.types.all.try_index(value.ty).or_panic();
 		if info.kind == TypeInfo::STRUCT {
-			let fields = self.typing.evaluator.fields(value.ty, at);
+			let fields = self.typing.evaluator.laid(value.ty, at);
 			let made = chain;
 			for i in 0..fields.count {
 				let field = self.typing.evaluator.types.field(fields, i);
@@ -8928,7 +8956,7 @@ impl Lowering {
 		}
 		if info.kind == TypeInfo::ARRAY {
 			let made = chain;
-			let size = self.typing.size(info.of, at);
+			let size = self.typing.evaluator.sized(info.of, at);
 			for k in 0..info.count {
 				made = self.leaves(made, value.part(info.of, k * size), at);
 			}
@@ -9313,7 +9341,7 @@ impl Lowering {
 			if inner.crossing {
 				self.crossed(
 					inner,
-					self.typing.size(inner.ty, at),
+					self.typing.evaluator.sized(inner.ty, at),
 					grant == TypeInfo::VOLATILE,
 					at,
 				);
@@ -9324,7 +9352,7 @@ impl Lowering {
 					self.thawed(SharedWrite {
 						root: inner.root,
 						offset: inner.offset,
-						size: self.typing.size(inner.ty, at),
+						size: self.typing.evaluator.sized(inner.ty, at),
 						at: at,
 					});
 				}
@@ -9510,7 +9538,7 @@ impl Lowering {
 			if base == 0 || self.typing.kind(base) != TypeInfo::STRUCT {
 				return 0;
 			}
-			let fields = self.typing.evaluator.fields(base, at);
+			let fields = self.typing.evaluator.laid(base, at);
 			for i in 0..fields.count {
 				let field = self.typing.evaluator.types.field(fields, i);
 				if field.name == access.name {

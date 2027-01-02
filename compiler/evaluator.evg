@@ -2977,11 +2977,13 @@ impl Evaluator {
 	}
 
 	mut method& later(ty: usize, at: usize) -> Value {
+		self.error(at, self.names_itself(ty))
+	}
+
+	/// What is wrong with asking for `ty`, the result of a body still being worked out.
+	method& names_itself(ty: usize) -> String {
 		let id = *self.unfilled.get(&ty).or_panic();
-		self.error(
-			at,
-			"`{self.types.show(ty)}` is what the body of `{self.tree.declarations.try_index(self.functions.try_index(id).or_panic().declaration).or_panic().name}` gives, and it is asked for while that body is worked out; a result that names itself has no type".into(),
-		)
+		"`{self.types.show(ty)}` is what the body of `{self.tree.declarations.try_index(self.functions.try_index(id).or_panic().declaration).or_panic().name}` gives, and it is asked for while that body is worked out; a result that names itself has no type".into()
 	}
 
 	method& applied_to(scope: usize) -> String {
@@ -4036,6 +4038,34 @@ impl Evaluator {
 		fields
 	}
 
+	/// The fields of `id` as they were laid out when it was measured: a read, which lays nothing
+	/// out. A type nobody measured is a fault in the compiler.
+	method& laid(id: usize, at: usize) -> Span {
+		let info = *self.types.all.try_index(id).or_panic();
+		if info.state != TypeInfo::SIZED && info.state != TypeInfo::UNSIZED {
+			self.fail(
+				at,
+				"the compiler did not lay out `{self.types.show(id)}` before emitting a value of it, which is a fault in the compiler and not in this program".into(),
+			);
+		}
+		info.fields
+	}
+
+	/// What `ty` refines, read from its fields as they were laid out: what `refined` gives for
+	/// a type that was measured; 0 when it refines nothing.
+	method& refines(ty: usize, at: usize) -> usize {
+		let info = *self.types.all.try_index(ty).or_panic();
+		if info.kind != TypeInfo::STRUCT || info.body == 0 || self.unsealed(ty) != 0 {
+			return 0;
+		}
+		let fields = self.laid(ty, at);
+		if fields.count == 1 && self.types.field(fields, 0).name.len == 0 {
+			self.types.field(fields, 0).ty
+		} else {
+			0
+		}
+	}
+
 	mut method& parts(ty: usize) -> usize {
 		let info = *self.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::UNION {
@@ -4768,6 +4798,46 @@ impl Evaluator {
 		)
 	}
 
+	/// Measures `id` and what it points at or is an array of, so that what is emitted for a
+	/// value of it later only reads its size. A type that has no size stays without one.
+	mut method& settle_size(id: usize) {
+		let next = id;
+		while next != 0 && self.types.all.try_index(next).or_panic().kind != TypeInfo::MADE {
+			self.measure(next);
+			let info = *self.types.all.try_index(next).or_panic();
+			next = if info.is_pointer()
+				|| info.kind == TypeInfo::ARRAY
+				|| info.kind == TypeInfo::ARRAY_HEAD
+			{
+				info.of
+			} else {
+				0
+			};
+		}
+	}
+
+	/// The size of `id`, read and not worked out: it was measured when a signature that names it
+	/// was made or when the solver gave it as an answer. A type that has none is refused here.
+	method& sized(id: usize, at: usize) -> usize {
+		let info = *self.types.all.try_index(id).or_panic();
+		if info.state == TypeInfo::SIZED {
+			if info.size > TypeInfo::MOST {
+				self.oversized(id, at);
+			}
+			return info.size;
+		}
+		if self.waits(id) {
+			self.fail(at, self.names_itself(id));
+		}
+		if info.state == TypeInfo::UNSIZED {
+			self.fail(at, "`{self.types.show(id)}` has no size".into());
+		}
+		self.fail(
+			at,
+			"the compiler did not measure `{self.types.show(id)}` before emitting a value of it, which is a fault in the compiler and not in this program".into(),
+		)
+	}
+
 	mut method& layout(id: usize, at: usize) -> usize {
 		if !self.measure(id) && self.waits(id) {
 			self.later(id, at);
@@ -4829,6 +4899,11 @@ impl Evaluator {
 		}
 		self.parameter_types.extend(&types);
 		self.functions.try_index(id).or_panic().signature = Option<Signature>::Some(signature);
+		for i in 0..types.len {
+			self.settle_size(types[i]);
+		}
+		self.settle_size(signature.result);
+		self.settle_size(signature.constant);
 		signature
 	}
 
@@ -6014,41 +6089,49 @@ impl Evaluator {
 		0
 	}
 
+	/// `ty` with each place of `froms` its ties name become the one of `tos` beside it. What is
+	/// made is measured here, by who makes it, so that a value of it can be emitted.
 	mut method& rebased(ty: usize, froms: &Vec<str>, tos: &Vec<str>, at: usize) -> usize {
+		let made = self.rebuilt(ty, froms, tos, at);
+		self.settle_size(made);
+		made
+	}
+
+	mut method& rebuilt(ty: usize, froms: &Vec<str>, tos: &Vec<str>, at: usize) -> usize {
 		if !self.tied(ty) || !self.touched(ty, froms) {
 			return ty;
 		}
 		let info = *self.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::REF {
-			return self.types.lent(self.rebased(info.of, froms, tos, at), info.grant());
+			return self.types.lent(self.rebuilt(info.of, froms, tos, at), info.grant());
 		}
 		if info.is_pointer() {
 			return self.types.pointer(
 				info.kind,
-				self.rebased(info.of, froms, tos, at),
+				self.rebuilt(info.of, froms, tos, at),
 				info.mutable,
 			);
 		}
 		if info.kind == TypeInfo::SHAPE {
-			return self.types.shape(self.rebased(info.of, froms, tos, at));
+			return self.types.shape(self.rebuilt(info.of, froms, tos, at));
 		}
 		if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
 			return self.types.sequence(
 				info.kind,
-				self.rebased(info.of, froms, tos, at),
+				self.rebuilt(info.of, froms, tos, at),
 				info.count,
 			);
 		}
 		if info.is_routine() {
 			let parameters = Vec<usize>::new();
 			for i in 0..info.count - 1 {
-				parameters.push(self.rebased(self.types.taken(ty, i), froms, tos, at));
+				parameters.push(self.rebuilt(self.types.taken(ty, i), froms, tos, at));
 			}
-			let result = self.rebased(self.types.returned(ty), froms, tos, at);
+			let result = self.rebuilt(self.types.returned(ty), froms, tos, at);
 			return self.types.routine(&parameters, result);
 		}
 		if info.root != 0 && info.kind == TypeInfo::STRUCT && self.given.len != 0 {
-			let base = self.rebased(info.root, froms, tos, at);
+			let base = self.rebuilt(info.root, froms, tos, at);
 			if base != info.root {
 				return base;
 			}
@@ -6057,7 +6140,7 @@ impl Evaluator {
 			let members = Vec<usize>::new();
 			for i in 0..info.count {
 				members.push(
-					self.rebased(
+					self.rebuilt(
 						*self.types.members.try_index(info.of + i).or_panic(),
 						froms,
 						tos,
@@ -6108,7 +6191,7 @@ impl Evaluator {
 		for i in 0..count {
 			let value = bound.try_pop().or_panic();
 			if value is Type {
-				self.pending.push(Value::Type(self.rebased(value as Type, froms, tos, at)));
+				self.pending.push(Value::Type(self.rebuilt(value as Type, froms, tos, at)));
 			} else if value is Named {
 				self.pending.push(self.respelled(value, froms, tos));
 			} else {

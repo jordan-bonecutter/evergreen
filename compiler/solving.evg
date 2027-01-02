@@ -814,7 +814,7 @@ impl Solving {
 		let ty = typing.evaluator.type_at(node, self.scope);
 		let named = type_named(ty);
 		if named is Some {
-			self.solved.found.insert(node, Typed::owned(named as Some));
+			self.answer(typing, node, Typed::owned(named as Some));
 		}
 		ty
 	}
@@ -825,7 +825,7 @@ impl Solving {
 		let ty = typing.evaluator.value_type(node, self.scope);
 		let named = type_named(ty);
 		if named is Some {
-			self.solved.found.insert(node, Typed::owned(named as Some));
+			self.answer(typing, node, Typed::owned(named as Some));
 		}
 		ty
 	}
@@ -1863,6 +1863,13 @@ impl Solving {
 		}
 	}
 
+	/// Keeps `typed` as what the expression at `node` is, and measures its type, which a value
+	/// of it emitted later only reads.
+	mut method& answer(typing: &mut Typing, node: usize, typed: Typed) {
+		self.solved.found.insert(node, typed);
+		typing.evaluator.settle_size(typed.ty.into_usize());
+	}
+
 	/// What the expression at `node` gives where an `expected` is wanted. A type tied to a place
 	/// is not solved yet: lowering names the place it is tied to.
 	mut method& expr(typing: &mut Typing, node: usize, expected: Option<TypeId>) -> Option<Typed> {
@@ -1902,7 +1909,7 @@ impl Solving {
 			solved = Self::unsolved();
 		}
 		if solved is Some {
-			self.solved.found.insert(node, solved as Some);
+			self.answer(typing, node, solved as Some);
 			self.solved.reread(node);
 		}
 		if Self::calls(found.kind) && solved is Some && self.last is Some {
@@ -2353,7 +2360,7 @@ impl Solving {
 					);
 				}
 				*self.held.try_index(rank as Some).or_panic() = Walked::of(Option::Some(held));
-				self.solved.found.insert(assign.target, held);
+				self.answer(typing, assign.target, held);
 			}
 			let onto = *typing.evaluator.tree.nodes.try_index(assign.target).or_panic();
 			if given is None && onto.kind == NAME && self.holds(Named::of(&onto).name) {
