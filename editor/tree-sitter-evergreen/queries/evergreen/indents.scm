@@ -29,4 +29,5 @@
 [
   (doc_comment)
   (string)
+  (raw_string)
 ] @indent.auto

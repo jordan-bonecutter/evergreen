@@ -267,6 +267,8 @@
 
 (string) @string
 
+(raw_string) @string
+
 (string_content) @string
 
 (escape_sequence) @string.escape
@@ -330,6 +332,9 @@
 (string
   "\"" @string)
 
+(string
+  "\"\"\"" @string)
+
 (attribute) @attribute
 
 ; `Store: self.nodes`: the parameter is a type-level name, the path a value.
@@ -339,4 +344,7 @@
 (ideal_path
   (identifier) @variable)
 (cfg_test
-  value: (string) @string)
+  value: [
+    (string)
+    (raw_string)
+  ] @string)

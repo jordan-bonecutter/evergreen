@@ -1795,6 +1795,52 @@ the `impl` to write. A generic writes a `T` when its bound says `T: Format`.
 Numbers, `bool`, `str` and `String` implement it. A hole writes a value and
 not a reference to one: for `x: &T` write `{*x}`. Write `\{` for a brace.
 
+A literal is written four ways, and each is the `list(Byte)`, and so the `str`,
+that its text is:
+
+| Written | Inside it |
+|---|---|
+| `"text"` | `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, `\{`, `\}` are escapes and `{x}` is a hole |
+| `"""text"""` | the same escapes and holes; a `"` or `""` is text, and it ends at the first `"""` |
+| `` `text` `` | nothing is special: `\`, `{`, `"` and a line end are the bytes they are; it ends at the first backtick |
+| ```` ```text``` ```` | nothing is special, and a backtick or two is text; it ends at the first three |
+
+Any of them may run over lines. One rule lays out the two with three
+delimiters: when the line ends right after the opening delimiter, the text
+starts on the next line, the closing delimiter stands on a line of its own,
+and the tabs and spaces before it there, the margin, come off the front of
+every line. The line end before the closing delimiter is not text either, so
+a text that ends in one has an empty line last.
+
+```
+fn usage(name: str) {
+	print("""
+		usage: {name} [--check] file
+			--check  "prove" it too
+
+		""");
+}
+```
+
+prints `usage: ` and the name, ` [--check] file\n\t--check  "prove" it too\n`.
+A line that holds only spaces and tabs is an empty line whatever its length;
+any other line must start with the margin, byte for byte, and one that does
+not is an error that says so. The margin is taken off before escapes are read
+and is never taken from inside a hole, a line end is the file's own (`\n`, or
+`\r\n` where the file has it), and `evergreen fmt` leaves every byte between
+the delimiters alone, so moving the code does not change the text. When text
+follows the opening delimiter on its line, nothing is laid out: the literal is
+what stands between the delimiters (`"""say "hi" now"""`,
+```` ```a `tick` here``` ````).
+
+A `"""` inside `"""` is written with an escape (`\"""`), and so is a `"` that
+would touch the closing delimiter. Raw text has no escape: what holds a
+backtick goes between three, and what would end in one is laid out over
+lines. A hole holds code, literals of any kind included
+(`"{count(`}`)}"`), and a brace inside such a literal does not close
+the hole. Tests: `tests/text_blocks`, `tests/raw_strings`,
+`tests/text_block_crlf`.
+
 A literal with holes is never a `String` by itself. `.into()` makes one where
 a `String` is wanted (`let line: String = "{n} left".into();`), and
 `String::from("{n} left")` where nothing else says so, as before a method
