@@ -1,0 +1,128 @@
+use std::video::{
+	depth::Depth,
+	eight::Eight,
+	frame::Frame,
+	plane::Plane,
+};
+
+/// The samples of an image before they are colours: luma, and unless `grey` the two chroma
+/// planes at half its width and height. `signalled`, `matrix` and `full` are what the coded
+/// picture itself says of its colours.
+type Planes<D: Depth = Eight> = struct {
+	luma: Plane<D>;
+	cb: Plane<D>;
+	cr: Plane<D>;
+	grey: bool;
+	signalled: bool;
+	matrix: u8;
+	full: bool;
+};
+
+/// What says how samples become colours: the matrix coefficients of ISO/IEC 23091-2 and
+/// whether samples use the whole range of their bits.
+type Signal = struct {
+	matrix: u8;
+	full: bool;
+};
+
+/// Copies `width` by `height` samples at `from_x`, `from_y` of `from` to `x`, `y` of `to`,
+/// leaving out those that fall outside either.
+fn copy<D: Depth>(
+	from: &Plane<D>,
+	from_x: usize,
+	from_y: usize,
+	width: usize,
+	height: usize,
+	to: &mut Plane<D>,
+	x: usize,
+	y: usize,
+) {
+	if x >= to.width || y >= to.height || from_x >= from.width || from_y >= from.height {
+		return;
+	}
+	let wide = width.min(to.width - x).min(from.width - from_x);
+	let high = height.min(to.height - y).min(from.height - from_y);
+	for row in 0..high {
+		for column in 0..wide {
+			to.samples[to.at(x + column, y + row)] = from.samples[from.at(
+				from_x + column,
+				from_y + row,
+			)];
+		}
+	}
+}
+
+impl<D> Planes<D> {
+	fn new(
+		width: usize,
+		height: usize,
+		depth: u8,
+		chroma_depth: u8,
+		grey: bool,
+	) -> Option<Planes<D>> {
+		let luma = Plane<D>::filled(width, height, depth)?;
+		let across: usize = if grey { 1 } else { (width + 1) / 2 };
+		let down: usize = if grey { 1 } else { (height + 1) / 2 };
+		let cb = Plane<D>::filled(across, down, chroma_depth)?;
+		let cr = Plane<D>::filled(across, down, chroma_depth)?;
+		Option::Some(Planes<D> {
+			luma: luma,
+			cb: cb,
+			cr: cr,
+			grey: grey,
+			signalled: false,
+			matrix: 2,
+			full: false,
+		})
+	}
+
+	/// What the coded picture says of its colours, and when it says nothing what a HEIF file
+	/// without a colour property means: BT.601 in the whole range.
+	method& signal() -> Signal {
+		if self.signalled {
+			Signal { matrix: self.matrix, full: self.full }
+		} else {
+			Signal { matrix: 6, full: true }
+		}
+	}
+
+	/// Puts the shown part of `frame` with its top left at `x`, `y`, which are even.
+	mut method& paste(frame: &Frame<D>, x: usize, y: usize) {
+		copy(&frame.luma, frame.left, frame.top, frame.width, frame.height, &mut self.luma, x, y);
+		if self.grey {
+			return;
+		}
+		let wide = frame.chroma_width();
+		let high = frame.chroma_height();
+		copy(
+			&frame.cb,
+			frame.chroma_left(),
+			frame.chroma_top(),
+			wide,
+			high,
+			&mut self.cb,
+			x / 2,
+			y / 2,
+		);
+		copy(
+			&frame.cr,
+			frame.chroma_left(),
+			frame.chroma_top(),
+			wide,
+			high,
+			&mut self.cr,
+			x / 2,
+			y / 2,
+		);
+	}
+
+	/// Puts all of `other` with its top left at `x`, `y`, which are even.
+	mut method& lay(other: &Planes<D>, x: usize, y: usize) {
+		copy(&other.luma, 0, 0, other.luma.width, other.luma.height, &mut self.luma, x, y);
+		if self.grey || other.grey {
+			return;
+		}
+		copy(&other.cb, 0, 0, other.cb.width, other.cb.height, &mut self.cb, x / 2, y / 2);
+		copy(&other.cr, 0, 0, other.cr.width, other.cr.height, &mut self.cr, x / 2, y / 2);
+	}
+}

@@ -1,0 +1,339 @@
+use std::video::{depth::Depth, frame::Frame, h265::picture::Picture, plane::Plane};
+
+const ANGLES: array(i32, 35) = [
+	0, 0, 32, 26, 21, 17, 13, 9, 5, 2, 0, -2, -5, -9, -13, -17, -21, -26, -32, -26, -21, -17, -13,
+	-9, -5, -2, 0, 2, 5, 9, 13, 17, 21, 26, 32,
+];
+const INVERSES: array(i32, 15) = [
+	-4096, -1638, -910, -630, -482, -390, -315, -256, -315, -390, -482, -630, -910, -1638, -4096,
+];
+
+/// The width of a block whose logarithm is `log`: 4, 8, 16 or 32.
+fn side_of(log: usize) -> usize ensures 4 <= result && result <= 32 {
+	if log <= 2 {
+		4
+	} else if log == 3 {
+		8
+	} else if log == 4 {
+		16
+	} else {
+		32
+	}
+}
+
+fn plane_of<D: Depth>(frame: &Frame<D>, colour: usize) -> &const Plane<D> {
+	if colour == 0 {
+		&frame.luma
+	} else if colour == 1 {
+		&frame.cb
+	} else {
+		&frame.cr
+	}
+}
+
+fn sample<D: Depth>(plane: &Plane<D>, x: usize, y: usize) -> i32 {
+	if x >= plane.width || y >= plane.height {
+		return 0;
+	}
+	D::value(plane.samples[plane.at(x, y)])
+}
+
+/// The samples around the block `side` wide at `x`, `y` of plane `colour`, as clause 8.4.4.2.2
+/// gives them to prediction: from the lowest of the `2 * side` at its left up to the corner at
+/// `2 * side`, then along the `2 * side` above it, each one that is not decoded yet taking the
+/// value of the one before it.
+fn gather<D: Depth>(
+	picture: &Picture<D>,
+	colour: usize,
+	x: usize,
+	y: usize,
+	side: usize,
+	edge: &mut array(i32, 256),
+) {
+	let plane = plane_of(&picture.frame, colour);
+	let shift: usize = if colour > 0 { 1 } else { 0 };
+	let reach = 2 * side.max(4).min(32);
+	let count = 2 * reach + 1;
+	let have: array(bool, 256) = [false; 256];
+	let first = count;
+	let run = 2 - shift.min(1);
+	let group = count;
+	let decoded = false;
+	for back in 0..count {
+		let k = count - 1 - back;
+		let present = false;
+		let sx: usize = 0;
+		let sy: usize = 0;
+		let within = count;
+		if k < reach {
+			if x > 0 {
+				sx = x - 1;
+				sy = y + reach - 1 - k;
+				present = true;
+				within = k >> run;
+			}
+		} else if k == reach {
+			if x > 0 && y > 0 {
+				sx = x - 1;
+				sy = y - 1;
+				present = true;
+				within = reach;
+			}
+		} else if y > 0 {
+			sx = x + k - reach - 1;
+			sy = y - 1;
+			present = true;
+			within = reach + 1 + ((k - reach - 1) >> run);
+		}
+		if present && within != group {
+			group = within;
+			decoded = picture.available(x << shift, y << shift, sx << shift, sy << shift);
+		}
+		if present && decoded {
+			edge[(k) & 255] = sample(plane, sx, sy);
+			have[(k) & 255] = true;
+			first = k;
+		}
+	}
+	if first == count {
+		let middle = 1 << (plane.depth.into_i32() - 1);
+		for k in 0..count {
+			edge[(k) & 255] = middle;
+		}
+		return;
+	}
+	for k in 0..first {
+		edge[(k) & 255] = edge[(first) & 255];
+	}
+	for k in first + 1..count {
+		if !have[(k) & 255] {
+			edge[(k) & 255] = edge[(k - 1) & 255];
+		}
+	}
+}
+
+/// Whether a luma block `side` wide predicted in `mode` has its neighbours smoothed first.
+fn is_smoothed(mode: usize, side: usize) -> bool {
+	if mode == 1 || side == 4 {
+		return false;
+	}
+	let vertical = if mode > 26 { mode - 26 } else { 26 - mode };
+	let horizontal = if mode > 10 { mode - 10 } else { 10 - mode };
+	let limit: usize = if side == 8 { 7 } else if side == 16 { 1 } else { 0 };
+	vertical.min(horizontal) > limit
+}
+
+/// Clause 8.4.4.2.3: the neighbours filtered, or for a flat 32 wide block when `strong` is
+/// allowed, replaced by a straight line between their ends.
+fn smooth(edge: &mut array(i32, 256), side: usize, strong: bool, depth: i32) {
+	let reach = 2 * side.max(4).min(32);
+	let last = 2 * reach;
+	let corner = edge[(reach) & 255];
+	let low = edge[(0) & 255];
+	let high = edge[(last) & 255];
+	let limit = 1 << (depth - 5).max(0).min(20);
+	if strong
+		&& side == 32
+		&& (corner + high - 2 * edge[(reach + 32) & 255]).abs() < limit
+		&& (corner + low - 2 * edge[(reach - 32) & 255]).abs() < limit
+	{
+		for step in 1..64 {
+			let weight = step.into_i32_trunc();
+			edge[(64 - step) & 255] = ((64 - weight) * corner + weight * low + 32) >> 6;
+			edge[(64 + step) & 255] = ((64 - weight) * corner + weight * high + 32) >> 6;
+		}
+		return;
+	}
+	let before = edge[(0) & 255];
+	for k in 1..last {
+		let here = edge[(k) & 255];
+		edge[(k) & 255] = (before + 2 * here + edge[(k + 1) & 255] + 2) >> 2;
+		before = here;
+	}
+}
+
+fn planar(edge: &array(i32, 256), log: usize, out: &mut array(i32, 1024)) {
+	let side = side_of(log);
+	let reach = 2 * side;
+	let right = edge[(reach + 1 + side) & 255];
+	let below = edge[(reach - 1 - side) & 255];
+	for y in 0..side {
+		let left = edge[(reach - 1 - y) & 255];
+		for x in 0..side {
+			let top = edge[(reach + 1 + x) & 255];
+			let sum = (side - 1 - x).into_i32_trunc() * left
+				+ (x + 1).into_i32_trunc() * right
+				+ (side - 1 - y).into_i32_trunc() * top
+				+ (y + 1).into_i32_trunc() * below
+				+ side.into_i32_trunc();
+			out[((y << log) + x) & 1023] = sum >> (log + 1).into_i32_trunc();
+		}
+	}
+}
+
+fn flat(edge: &array(i32, 256), log: usize, softened: bool, out: &mut array(i32, 1024)) {
+	let side = side_of(log);
+	let reach = 2 * side;
+	let sum = side.into_i32_trunc();
+	for at in 0..side {
+		sum += edge[(reach + 1 + at) & 255] + edge[(reach - 1 - at) & 255];
+	}
+	let mean = sum >> (log + 1).into_i32_trunc();
+	for at in 0..side * side {
+		out[(at) & 1023] = mean;
+	}
+	if softened {
+		out[(0) & 1023] = (edge[(reach - 1) & 255] + 2 * mean + edge[(reach + 1) & 255] + 2) >> 2;
+		for at in 1..side {
+			out[(at) & 1023] = (edge[(reach + 1 + at) & 255] + 3 * mean + 2) >> 2;
+			out[(at << log) & 1023] = (edge[(reach - 1 - at) & 255] + 3 * mean + 2) >> 2;
+		}
+	}
+}
+
+fn angular(
+	edge: &array(i32, 256),
+	log: usize,
+	mode: usize,
+	softened: bool,
+	most: i32,
+	out: &mut array(i32, 1024),
+) {
+	let side = side_of(log);
+	let reach = 2 * side;
+	let upright = mode >= 18;
+	let angles = ANGLES;
+	let angle = angles[mode.min(34)];
+	let line: array(i32, 128) = [0; 128];
+	for at in 0..reach + 1 {
+		line[(32 + at) & 127] = if upright {
+			edge[(reach + at) & 255]
+		} else {
+			edge[(reach - at) & 255]
+		};
+	}
+	let lowest = (side.into_i32_trunc() * angle) >> 5;
+	if angle < 0 && lowest < -1 && mode >= 11 && mode <= 25 {
+		let inverses = INVERSES;
+		let inverse = inverses[mode - 11];
+		for step in 1..side + 1 {
+			let at = 0 - step.into_i32_trunc();
+			if at >= lowest {
+				let far = (((at * inverse + 128) >> 8).max(0).into_usize_trunc()).min(reach);
+				line[(32 - step) & 127] = if upright {
+					edge[(reach - far) & 255]
+				} else {
+					edge[(reach + far) & 255]
+				};
+			}
+		}
+	}
+	for major in 0..side {
+		let along = (major + 1).into_i32_trunc() * angle;
+		let whole = along >> 5;
+		let part = along & 31;
+		let from = (whole + 33).max(0).into_usize_trunc();
+		let row = major << log;
+		if part == 0 && upright {
+			for minor in 0..side {
+				out[(row + minor) & 1023] = line[(from + minor) & 127];
+			}
+		} else if part == 0 {
+			for minor in 0..side {
+				out[((minor << log) + major) & 1023] = line[(from + minor) & 127];
+			}
+		} else if upright {
+			for minor in 0..side {
+				out[(row + minor) & 1023] = ((32 - part) * line[(from + minor) & 127]
+					+ part * line[(from + minor + 1) & 127]
+					+ 16)
+					>> 5;
+			}
+		} else {
+			for minor in 0..side {
+				out[((minor << log) + major) & 1023] = ((32 - part) * line[(from + minor) & 127]
+					+ part * line[(from + minor + 1) & 127]
+					+ 16)
+					>> 5;
+			}
+		}
+	}
+	if softened && (mode == 26 || mode == 10) {
+		let corner = edge[(reach) & 255];
+		for at in 0..side {
+			if mode == 26 {
+				out[(at << log) & 1023] = (edge[(reach + 1) & 255]
+					+ ((edge[(reach - 1 - at) & 255] - corner) >> 1))
+					.max(0)
+					.min(most);
+			} else {
+				out[(at) & 1023] = (edge[(reach - 1) & 255]
+					+ ((edge[(reach + 1 + at) & 255] - corner) >> 1))
+					.max(0)
+					.min(most);
+			}
+		}
+	}
+}
+
+/// Clause 8.4.4.2: the block `1 << log` wide predicted in `mode` from its neighbours in `edge`.
+fn predict(
+	edge: &mut array(i32, 256),
+	log: usize,
+	mode: usize,
+	colour: usize,
+	strong: bool,
+	depth: i32,
+	out: &mut array(i32, 1024),
+) {
+	let side = side_of(log);
+	if colour == 0 && is_smoothed(mode, side) {
+		smooth(edge, side, strong, depth);
+	}
+	let softened = colour == 0 && side < 32;
+	if mode == 0 {
+		planar(edge, log, out);
+	} else if mode == 1 {
+		flat(edge, log, softened, out);
+	} else {
+		angular(edge, log, mode, softened, (1 << depth.max(1).min(16)) - 1, out);
+	}
+}
+
+/// Stores the block `1 << log` wide at `x`, `y`: the prediction, with the residual added when
+/// the block has one.
+fn place<D: Depth>(
+	plane: &mut Plane<D>,
+	x: usize,
+	y: usize,
+	log: usize,
+	prediction: &array(i32, 1024),
+	residual: &array(i32, 1024),
+	coded: bool,
+) {
+	let side = side_of(log);
+	let most = plane.most();
+	if x >= plane.width || plane.width - x < side {
+		return;
+	}
+	if y >= plane.height {
+		return;
+	}
+	for row in 0..side {
+		if row < plane.height - y {
+			let at = plane.at(x, y + row);
+			let from = row << log;
+			if coded {
+				for column in 0..side {
+					let value = prediction[(from + column) & 1023]
+						+ residual[(from + column) & 1023];
+					plane.samples[at + column] = D::sample(value.max(0).min(most));
+				}
+			} else {
+				for column in 0..side {
+					plane.samples[at + column] = D::sample(prediction[(from + column) & 1023]);
+				}
+			}
+		}
+	}
+}

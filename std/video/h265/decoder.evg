@@ -1,0 +1,116 @@
+use std::{
+	result::Result,
+	video::{
+		deep::Deep,
+		eight::Eight,
+		h264::shown::Shown,
+		h265::{
+			decoding::Decoding,
+			error::Error,
+			header::Header,
+			payload::{kind, payload},
+			pps::Pps,
+			sets::Sets,
+			sps::Sps,
+		},
+	},
+};
+
+/// Decodes the first picture of an HEVC stream from its NAL units, which must be an intra
+/// picture: `unit` takes each one in order, then `finish` gives the picture.
+type Decoder = struct {
+	sets: Sets;
+	narrow: Option<Decoding<Eight>>;
+	wide: Option<Decoding<Deep>>;
+	active: usize;
+	full: bool;
+};
+
+impl Decoder {
+	fn new() -> Decoder {
+		Decoder {
+			sets: Sets::new(),
+			narrow: Option::None(),
+			wide: Option::None(),
+			active: 0,
+			full: false,
+		}
+	}
+
+	mut method& unit(nal: str) -> Result<(), Error> {
+		let unit = kind(nal);
+		if unit == 33 {
+			self.sets.keep_sequence(Sps::parse(payload(nal).as_str())?);
+		} else if unit == 34 {
+			self.sets.keep_picture(Pps::parse(payload(nal).as_str())?);
+		} else if unit <= 9 || (unit >= 16 && unit <= 21) {
+			return self.slice(nal, unit);
+		}
+		Result::Ok(())
+	}
+
+	mut method& slice(nal: str, unit: u8) -> Result<(), Error> {
+		let data = payload(nal);
+		if data.len() == 0 {
+			return Result::Err(Error::TRUNCATED);
+		}
+		let first = data.as_str().data[0] >= 128;
+		let begun = self.narrow is Some || self.wide is Some;
+		if self.full || (first && begun) {
+			self.full = true;
+			return Result::Ok(());
+		}
+		let named = Header::names(data.as_str(), unit);
+		let pps = self.sets.picture(named).ok_or(Error::MISSING)?;
+		let sps = self.sets.sequence(pps.sps).ok_or(Error::MISSING)?;
+		if !begun {
+			if !first {
+				return Result::Err(Error::ORDER);
+			}
+			self.active = named;
+			if sps.depth > 8 || sps.chroma_depth > 8 {
+				self.wide = Option::Some(Decoding<Deep>::begin(sps)?);
+			} else {
+				self.narrow = Option::Some(Decoding<Eight>::begin(sps)?);
+			}
+		}
+		if named != self.active {
+			return Result::Err(Error::HEADER);
+		}
+		if self.narrow is Some {
+			let decoding = self.narrow.take();
+			let done = decoding.segment(data, unit, sps, pps);
+			self.narrow = Option::Some(decoding);
+			return done;
+		}
+		if self.wide is Some {
+			let decoding = self.wide.take();
+			let done = decoding.segment(data, unit, sps, pps);
+			self.wide = Option::Some(decoding);
+			return done;
+		}
+		Result::Ok(())
+	}
+
+	/// The sequence parameter set of the picture being decoded, once a slice of it came.
+	method& sequence() -> Option<&Sps> {
+		if self.narrow is None && self.wide is None {
+			return Option::None();
+		}
+		let pps = self.sets.picture(self.active)?;
+		self.sets.sequence(pps.sps)
+	}
+
+	/// The picture, when all of it came.
+	method finish() -> Result<Shown, Error> {
+		let pps = self.sets.picture(self.active).ok_or(Error::NO_PICTURE)?;
+		let sps = self.sets.sequence(pps.sps).ok_or(Error::NO_PICTURE)?;
+		if self.narrow is Some {
+			return Result::Ok(Shown::Eight((self.narrow as Some).finish(sps, pps)?));
+		}
+		if self.wide is Some {
+			return Result::Ok(Shown::Deep((self.wide as Some).finish(sps, pps)?));
+		}
+		Result::Err(Error::NO_PICTURE)
+	}
+}

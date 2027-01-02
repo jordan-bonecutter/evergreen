@@ -1,5 +1,3 @@
-use std::image::Image;
-
 const PASSES = 7;
 const LEFT: array(u8, 7) = [0, 4, 0, 2, 0, 1, 0];
 const TOP: array(u8, 7) = [0, 0, 4, 0, 2, 0, 1];
@@ -35,16 +33,26 @@ impl Pass {
 		held(height, self.top, self.down)
 	}
 
-	method& spread(pixels: str, image: &mut Image) -> str {
-		let width = image.width;
-		let height = image.height;
-		let size = image.format.channels;
+	/// Puts the pixels of this pass, `size` bytes each, where they belong in the `bytes` of an
+	/// image `width` by `height`, and gives the pixels left over.
+	method& spread(
+		pixels: str,
+		bytes: &mut Vec<u8>,
+		width: usize,
+		height: usize,
+		size: usize,
+	) -> str {
 		let rest = pixels;
 		let y = self.top;
 		while y < height {
 			let x = self.left;
 			while x < width && rest.len >= size {
-				image.set(x, y, str { data: &rest.data[0..size], len: size });
+				let at = (y * width + x) * size;
+				if at <= bytes.len && bytes.len - at >= size {
+					for channel in 0..size {
+						bytes[at + channel] = rest.data[channel];
+					}
+				}
 				rest = rest.after(size);
 				x += self.across;
 			}

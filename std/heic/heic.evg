@@ -1,0 +1,249 @@
+use std::{
+	heic::{
+		canvas::Canvas,
+		container::{brands, Container},
+		error::Error,
+		kinds::{AUXC, AUXL, CDSC, EXIF, MIME, NCLX, PREM, PROF, RICC},
+		planes::Signal,
+		view::View,
+	},
+	image::{
+		any::AnyImage,
+		decoder::{decode as decode_as, decode_any as decode_any_as, Decoder, Described},
+		layout::Pixel,
+		metadata::{Metadata, Space},
+		Image,
+	},
+	result::Result,
+	video::mp4::reader::Reader,
+};
+
+/// A HEIC file whose boxes are read: `width` and `height` are those of its primary image as
+/// it is shown, after the file's cropping and turning. The picture is decoded by the first
+/// `band`, which keeps its samples for the bands after it.
+type Heic = struct {
+	container: Container;
+	view: View;
+	width: usize;
+	height: usize;
+	alpha: Option<u32>;
+	canvas: Option<Canvas>;
+	veil: Option<Canvas>;
+	veiled: View;
+	given: Option<Signal>;
+	row: usize;
+};
+
+/// Whether `file` begins as a HEIF file does.
+fn claims(file: str) -> bool {
+	brands(file) == 1
+}
+
+/// The primary image of the HEIC file `file` in layout `F`, cropped, turned and mirrored as
+/// the file says: a picture of more than 8 bits keeps them in a deep layout.
+fn decode<F: Pixel>(file: str) -> Result<Image<F>, Error> {
+	decode_as<Heic, F>(file)
+}
+
+/// The primary image of the HEIC file `file` in the layout the file holds it in: grey or red,
+/// green and blue, with an alpha when the file holds an alpha plane for it, and 16 bits a
+/// channel when the picture has more than 8.
+fn decode_any(file: str) -> Result<AnyImage, Error> {
+	decode_any_as<Heic>(file)
+}
+
+impl Decoder for Heic {
+	type Fault = Error;
+
+	fn claims(file: str) -> bool {
+		brands(file) == 1
+	}
+
+	/// Reads the boxes of `file` and finds its primary image, decoding no picture.
+	fn open(file: str) -> Result<Heic, Error> {
+		let container = Container::parse(file)?;
+		let primary = container.primary;
+		container.kind(primary)?;
+		let view = container.view(primary)?;
+		let alpha = Option<u32>::None();
+		for at in 0..container.links.len {
+			let link = &container.links[at];
+			if link.kind == AUXL && link.to == primary && alpha is None {
+				let described = container.property(link.from, AUXC);
+				if described is Some {
+					let name = (described as Some).try_after(4).or("");
+					if name.starts_with("urn:mpeg:hevc:2015:auxid:1")
+						|| name.starts_with("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha")
+					{
+						alpha = Option::Some(link.from);
+					}
+				}
+			}
+			if link.kind == PREM && link.from == primary {
+				return Result::Err(Error::PREMULTIPLIED);
+			}
+		}
+		Result::Ok(Heic {
+			container: container,
+			view: view,
+			width: view.shown_width(),
+			height: view.shown_height(),
+			alpha: alpha,
+			canvas: Option::None(),
+			veil: Option::None(),
+			veiled: view,
+			given: Option::None(),
+			row: 0,
+		})
+	}
+
+	fn exhausted() -> Error {
+		Error::TOO_LARGE
+	}
+
+	method& described() -> Described {
+		let grey = self.container.is_grey(self.container.primary, 4);
+		let colours: usize = if grey { 1 } else { 3 };
+		Described {
+			width: self.view.width,
+			height: self.view.height,
+			channels: colours + (if self.alpha is Some { 1 } else { 0 }),
+			deep: self.container.is_deep(self.container.primary, 4),
+			orientation: self.view.orientation(),
+		}
+	}
+
+	/// What the file says of its primary image. Its orientation is the one the file's boxes
+	/// give, which a HEIF file has in place of the one in its Exif.
+	method& metadata() -> Metadata {
+		let metadata = Metadata::new();
+		let exif = self.exif();
+		if exif is Some {
+			metadata.read_exif((exif as Some).as_str());
+		}
+		metadata.orientation = self.view.orientation();
+		metadata.xmp = self.xmp();
+		let profile = self.icc();
+		if profile is Some {
+			metadata.icc = Option::Some((profile as Some).into());
+		}
+		let described = self.container.colour(self.container.primary, NCLX);
+		if described is Some {
+			let reader = Reader::over(described as Some);
+			reader.skip(4);
+			let primaries = reader.u16();
+			let transfer = reader.u16();
+			if !reader.short {
+				metadata.space = Option::Some(Space { primaries: primaries, transfer: transfer });
+			}
+		}
+		metadata
+	}
+
+	/// The first band decodes the coded picture, and the alpha plane when `F` keeps an alpha;
+	/// each band works out the colours of some rows once and stores them as `F` does.
+	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Error> {
+		let primary = self.container.primary;
+		if self.canvas is None {
+			let made = self.container.canvas(primary, 0)?;
+			let size = self.container.extent(primary)?;
+			if made.width() != size[0] || made.height() != size[1] {
+				return Result::Err(Error::SIZE);
+			}
+			let described = self.container.colour(primary, NCLX);
+			if described is Some {
+				let reader = Reader::over(described as Some);
+				reader.skip(4);
+				let matrix = reader.u16();
+				let range = reader.byte();
+				if reader.short {
+					return Result::Err(Error::BOX);
+				}
+				self.given = Option::Some(Signal {
+					matrix: matrix.min(255).into_u8_trunc(),
+					full: range >= 128,
+				});
+			}
+			if F::has_alpha() && self.alpha is Some {
+				let item = self.alpha as Some;
+				let veil = self.container.canvas(item, 0)?;
+				let view = self.container.view(item)?;
+				if view.shown_width() != self.width
+					|| view.shown_height() != self.height
+					|| veil.width() < view.left + view.width
+					|| veil.height() < view.top + view.height
+				{
+					return Result::Err(Error::ALPHA);
+				}
+				self.veiled = view;
+				self.veil = Option::Some(veil);
+			}
+			self.canvas = Option::Some(made);
+		}
+		let from = self.row;
+		let to = self.view.height.min(from + (65536 / self.view.width.max(1)).max(1));
+		let upright = View::all(self.view.width, self.view.height);
+		upright.left = self.view.left;
+		upright.top = self.view.top;
+		self.canvas.get().paint(self.given, &upright, into, from, to)?;
+		if self.veil is Some {
+			self.veil.get().veil(&self.veiled, &self.view, into, from, to);
+		}
+		self.row = to;
+		Result::Ok(to)
+	}
+}
+
+impl Heic {
+	method& has_alpha() -> bool {
+		self.alpha is Some
+	}
+
+	/// The ICC colour profile of the image, which `decode` does not apply.
+	method& icc() -> Option<str> {
+		let found = self.container.colour(self.container.primary, PROF);
+		if found is Some {
+			return found;
+		}
+		self.container.colour(self.container.primary, RICC)
+	}
+
+	/// The bytes of the first item of kind `kind` that describes the primary image, and when
+	/// `content` is not empty has that content type.
+	method& describing(kind: u32, content: str) -> Option<String> {
+		for at in 0..self.container.infos.len {
+			let info = &self.container.infos[at];
+			if info.kind == kind && (content.len == 0 || info.content == content) {
+				let described = self.container.targets(info.id, CDSC);
+				for to in 0..described.len {
+					if described[to] == self.container.primary {
+						let data = self.container.data(info.id);
+						if data is Ok {
+							return Option::Some(data as Ok);
+						}
+					}
+				}
+			}
+		}
+		Option::None()
+	}
+
+	/// The Exif of the image, from the byte its TIFF header begins at.
+	method& exif() -> Option<String> {
+		let item = self.describing(EXIF, "")?;
+		let reader = Reader::over(item.as_str());
+		let before = reader.u32();
+		if reader.short || before.into_u64() > reader.left().into_u64() {
+			return Option::None();
+		}
+		reader.skip(before.into_usize_trunc());
+		let bytes = String::new();
+		bytes.push_str(reader.rest());
+		Option::Some(bytes)
+	}
+
+	/// The XMP packet of the image.
+	method& xmp() -> Option<String> {
+		self.describing(MIME, "application/rdf+xml")
+	}
+}

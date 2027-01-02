@@ -1,0 +1,122 @@
+use std::video::h264::stream::Stream;
+
+/// A short term reference picture set: only how many pictures it names matters to an intra
+/// decoder, and the count of a set predicted from another needs that one's picture distances.
+type Rps = struct {
+	negative: array(i32, 16);
+	positive: array(i32, 16);
+	negatives: usize;
+	positives: usize;
+};
+
+impl Rps {
+	fn empty() -> Rps {
+		Rps { negative: [0; 16], positive: [0; 16], negatives: 0, positives: 0 }
+	}
+
+	method& count() -> usize {
+		self.negatives.min(16) + self.positives.min(16)
+	}
+
+	mut method& below(distance: i32) {
+		if self.negatives < 16 {
+			self.negative[self.negatives] = distance;
+			self.negatives += 1;
+		}
+	}
+
+	mut method& above(distance: i32) {
+		if self.positives < 16 {
+			self.positive[self.positives] = distance;
+			self.positives += 1;
+		}
+	}
+
+	fn coded(stream: &mut Stream) -> Rps {
+		let made = Rps::empty();
+		let negatives = stream.ue_below(17);
+		let positives = stream.ue_below(17);
+		let distance: i32 = 0;
+		for step in 0..negatives {
+			distance -= stream.ue_below(32768).into_i32() + 1;
+			stream.skip(1);
+			made.below(distance);
+		}
+		distance = 0;
+		for step in 0..positives {
+			distance += stream.ue_below(32768).into_i32() + 1;
+			stream.skip(1);
+			made.above(distance);
+		}
+		made
+	}
+
+	fn predicted(stream: &mut Stream, from: &Rps) -> Rps {
+		let negative = stream.flag();
+		let size = stream.ue_below(32768).into_i32() + 1;
+		let shift = if negative { 0 - size } else { size };
+		let below = from.negatives.min(16);
+		let above = from.positives.min(16);
+		let kept: array(bool, 33) = [false; 33];
+		for at in 0..below + above + 1 {
+			kept[at] = stream.flag() || stream.flag();
+		}
+		let made = Rps::empty();
+		for back in 0..above {
+			let at = above - 1 - back;
+			let distance = from.positive[at] + shift;
+			if distance < 0 && kept[below + at] {
+				made.below(distance);
+			}
+		}
+		if shift < 0 && kept[below + above] {
+			made.below(shift);
+		}
+		for at in 0..below {
+			let distance = from.negative[at] + shift;
+			if distance < 0 && kept[at] {
+				made.below(distance);
+			}
+		}
+		for back in 0..below {
+			let at = below - 1 - back;
+			let distance = from.negative[at] + shift;
+			if distance > 0 && kept[at] {
+				made.above(distance);
+			}
+		}
+		if shift > 0 && kept[below + above] {
+			made.above(shift);
+		}
+		for at in 0..above {
+			let distance = from.positive[at] + shift;
+			if distance > 0 && kept[below + at] {
+				made.above(distance);
+			}
+		}
+		made
+	}
+
+	/// Set `index` of the `sets` a sequence holds, or the one a slice header writes when `index`
+	/// is their count.
+	fn parse(stream: &mut Stream, sets: &Vec<Rps>, index: usize, in_slice: bool) -> Rps {
+		if index == 0 || !stream.flag() {
+			return Rps::coded(stream);
+		}
+		let back = if in_slice {
+			stream.ue_below(index.min(64).into_u32()).into_usize() + 1
+		} else {
+			1
+		};
+		if back > index {
+			stream.bad = true;
+			return Rps::empty();
+		}
+		let from = sets.try_index(index - back);
+		if from is None {
+			stream.bad = true;
+			return Rps::empty();
+		}
+		Rps::predicted(stream, from as Some)
+	}
+}

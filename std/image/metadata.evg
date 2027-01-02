@@ -1,0 +1,89 @@
+use std::image::{exif::Exif, orientation::Orientation};
+
+/// A place on the Earth in degrees: north and east are positive.
+type Place = struct {
+	latitude: f64;
+	longitude: f64;
+};
+
+/// How many pixels lie along a metre across and down a picture.
+type Density = struct {
+	across: u32;
+	down: u32;
+};
+
+/// The colours a file says its samples are in, as the code points of ITU-T H.273: 1 and 13
+/// are the primaries and the transfer of sRGB.
+type Space = struct {
+	primaries: u16;
+	transfer: u16;
+};
+
+/// What a picture file says of its picture beside the pixels, the same whichever format the
+/// file has. It owns its text; what a file does not say is `None`. `icc`, `exif` and `xmp`
+/// are the bytes of the ICC profile, of the Exif from its TIFF header, and of the XMP packet,
+/// for what the other members do not name.
+type Metadata = struct {
+	orientation: Orientation;
+	space: Option<Space>;
+	density: Option<Density>;
+	taken: Option<String>;
+	make: Option<String>;
+	model: Option<String>;
+	place: Option<Place>;
+	icc: Option<String>;
+	exif: Option<String>;
+	xmp: Option<String>;
+};
+
+fn copied(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+impl Metadata {
+	/// The metadata of a file that says nothing.
+	fn new() -> Metadata {
+		Metadata {
+			orientation: Orientation::UPRIGHT,
+			space: Option::None(),
+			density: Option::None(),
+			taken: Option::None(),
+			make: Option::None(),
+			model: Option::None(),
+			place: Option::None(),
+			icc: Option::None(),
+			exif: Option::None(),
+			xmp: Option::None(),
+		}
+	}
+
+	/// Keeps `exif`, the bytes of an Exif block from its TIFF header, and takes from it the
+	/// orientation, the maker, the model, the time taken and the place, each when it is there.
+	mut method& read_exif(exif: str) {
+		self.exif = Option::Some(copied(exif));
+		let read = Exif::parse(exif);
+		if read is None {
+			return;
+		}
+		let fields = read as Some;
+		self.orientation = fields.orientation().or(self.orientation);
+		let make = fields.make();
+		if make is Some {
+			self.make = Option::Some(copied(make as Some));
+		}
+		let model = fields.model();
+		if model is Some {
+			self.model = Option::Some(copied(model as Some));
+		}
+		let taken = fields.taken();
+		if taken is Some {
+			self.taken = Option::Some(copied(taken as Some));
+		}
+		let place = fields.place();
+		if place is Some {
+			self.place = place;
+		}
+	}
+}

@@ -1,0 +1,80 @@
+use std::{ops::{eq::Eq, format::Format}, video::h265::error::Error as Coded};
+
+/// Why a HEIC file gave no image: `code` says what was wrong with the file, and when it is
+/// `CODED` then `coded` is what the HEVC decoder said of a picture in it.
+type Error = struct {
+	code: u8;
+	coded: Coded;
+};
+
+impl Error {
+	const NOT_HEIF = Error { code: 0, coded: Coded::DATA };
+	const TRUNCATED = Error { code: 1, coded: Coded::DATA };
+	const BOX = Error { code: 2, coded: Coded::DATA };
+	const NO_PRIMARY = Error { code: 3, coded: Coded::DATA };
+	const MISSING = Error { code: 4, coded: Coded::DATA };
+	const PLACE = Error { code: 5, coded: Coded::DATA };
+	const EXTERNAL = Error { code: 6, coded: Coded::DATA };
+	const CODEC = Error { code: 7, coded: Coded::DATA };
+	const AV1 = Error { code: 8, coded: Coded::DATA };
+	const PROPERTY = Error { code: 9, coded: Coded::DATA };
+	const GRID = Error { code: 10, coded: Coded::DATA };
+	const SIZE = Error { code: 11, coded: Coded::DATA };
+	const MATRIX = Error { code: 12, coded: Coded::DATA };
+	const ALPHA = Error { code: 13, coded: Coded::DATA };
+	const APERTURE = Error { code: 14, coded: Coded::DATA };
+	const TOO_LARGE = Error { code: 15, coded: Coded::DATA };
+	const OVERLAY = Error { code: 16, coded: Coded::DATA };
+	const PROTECTED = Error { code: 17, coded: Coded::DATA };
+	const NESTED = Error { code: 18, coded: Coded::DATA };
+	const TURNED_INPUT = Error { code: 19, coded: Coded::DATA };
+	const PREMULTIPLIED = Error { code: 20, coded: Coded::DATA };
+	const CODED = Error { code: 21, coded: Coded::DATA };
+
+	fn coded(inner: Coded) -> Error {
+		Error { code: 21, coded: inner }
+	}
+
+	method& message() -> str {
+		let messages: array(str, 21) = [
+			"not a HEIF file: it does not begin with a file type box that names a HEIF brand",
+			"the HEIF file ends early",
+			"a box of the HEIF file is invalid",
+			"the HEIF file names no primary image",
+			"the HEIF file refers to an item or a property it does not hold",
+			"an item of the HEIF file lies outside the file",
+			"an item of the HEIF file is kept in another file, which this decoder does not open",
+			"the image is not coded with HEVC, the one coding this decoder reads in a HEIF file",
+			"this is an AVIF file: its image is coded with AV1, which this decoder does not read",
+			"the image has a property that must be understood and that this decoder does not know",
+			"the grid of the image is invalid: its tiles are missing, differ from each other or do not cover it",
+			"a picture of the HEIF file is not of the size the file gives for it",
+			"the image uses colour matrix coefficients this decoder does not convert: it converts BT.601, BT.709 and BT.2020 non-constant luminance",
+			"the alpha plane of the image is not of the size of the image",
+			"the clean aperture of the image is not a whole number of pixels inside it",
+			"the image is too large for this machine",
+			"the image is an overlay of other images, which this decoder does not compose",
+			"the image is encrypted",
+			"the images of the HEIF file are derived from each other too deeply",
+			"an image that is the input of another is turned, mirrored or cropped first, which this decoder does not do",
+			"the colours of the image are multiplied by its alpha, which this decoder does not undo",
+		];
+		if self.code < 21 {
+			messages[self.code.into_usize()]
+		} else {
+			self.coded.message()
+		}
+	}
+}
+
+impl Eq for Error {
+	method& eq(other: Self) -> bool {
+		self.code == other.code && (self.code != 21 || self.coded == other.coded)
+	}
+}
+
+impl Format for Error {
+	method& format<S: Sink>(to: &mut S) {
+		to.push_str(self.message());
+	}
+}

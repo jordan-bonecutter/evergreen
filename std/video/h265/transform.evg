@@ -1,0 +1,131 @@
+/// The cosines the transforms are made of, 64 sqrt(2) cos(k pi / 64) as the standard rounds
+/// them, for k from 0 to a right angle.
+const COSINES: array(i32, 33) = [
+	64, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64, 61, 57, 54, 50, 46, 43, 38,
+	36, 31, 25, 22, 18, 13, 9, 4, 0,
+];
+const SINES: array(i32, 16) = [29, 55, 74, 84, 74, 74, 0, -74, 84, -29, -74, 55, 55, -84, 74, -29];
+
+/// The inverse transforms of clause 8.6.4.2: `cosine` is the 32x32 matrix, whose every second,
+/// fourth and eighth row make the smaller ones, and `sine` the 4x4 one of intra luma blocks.
+type Transform = struct {
+	cosine: array(i32, 1024);
+	sine: array(i32, 16);
+};
+
+fn cosine(angle: usize) -> i32 {
+	let table = COSINES;
+	let turn = angle & 127;
+	if turn <= 32 {
+		table[turn]
+	} else if turn <= 64 {
+		0 - table[64 - turn]
+	} else if turn <= 96 {
+		0 - table[turn - 64]
+	} else {
+		table[128 - turn]
+	}
+}
+
+fn clipped(value: i32) -> i32 {
+	value.max(-32768).min(32767)
+}
+
+impl Transform {
+	fn new() -> Transform {
+		let made = Transform { cosine: [0; 1024], sine: SINES };
+		for row in 0..32 {
+			for column in 0..32 {
+				made.cosine[row * 32 + column] = cosine((2 * column + 1) * row);
+			}
+		}
+		made
+	}
+
+	/// Turns the coefficients of a block `1 << size` a side, held as `y << size | x` with none
+	/// outside the first `across` columns and `down` rows, into its residual for samples `depth`
+	/// bits deep.
+	method& inverse(
+		block: &mut array(i32, 1024),
+		size: usize,
+		across: usize,
+		down: usize,
+		sines: bool,
+		depth: i32,
+	) {
+		let log = size.max(2).min(5);
+		let side: usize = 1 << log;
+		let columns = across.min(side);
+		let rows = down.min(side);
+		let shift = (20 - depth).max(1).min(12);
+		let half = 1 << (shift - 1);
+		if columns <= 1 && rows <= 1 && !sines {
+			let first = clipped((64 * block[0] + 64) >> 7);
+			let flat = (64 * first + half) >> shift;
+			for at in 0..side * side {
+				block[at & 1023] = flat;
+			}
+			return;
+		}
+		let from: array(i32, 32) = [0; 32];
+		let line: array(i32, 32) = [0; 32];
+		for x in 0..columns {
+			for j in 0..rows {
+				from[j & 31] = block[((j << log) + x) & 1023];
+			}
+			self.line(&from, rows, log, sines, &mut line);
+			for i in 0..side {
+				block[((i << log) + x) & 1023] = clipped((line[i & 31] + 64) >> 7);
+			}
+		}
+		for y in 0..side {
+			for j in 0..columns {
+				from[j & 31] = block[((y << log) + j) & 1023];
+			}
+			self.line(&from, columns, log, sines, &mut line);
+			for i in 0..side {
+				block[((y << log) + i) & 1023] = (line[i & 31] + half) >> shift;
+			}
+		}
+	}
+
+	/// One inverse transform of the first `count` coefficients in `from` to the `1 << log`
+	/// sums in `line`, before they are rounded. A cosine of an even row is the same at both
+	/// ends of a line and one of an odd row is its opposite, so each pair of sums shares its
+	/// products.
+	method& line(
+		from: &array(i32, 32),
+		count: usize,
+		log: usize,
+		sines: bool,
+		line: &mut array(i32, 32),
+	) {
+		let side: usize = 1 << log.max(2).min(5);
+		if sines {
+			for i in 0..4 {
+				let sum: i32 = 0;
+				for j in 0..count.min(4) {
+					sum += self.sine[(j * 4 + i) & 15] * from[j];
+				}
+				line[i] = sum;
+			}
+			return;
+		}
+		let step: usize = 1024 >> log.max(2).min(5);
+		for i in 0..side / 2 {
+			let even: i32 = 0;
+			let odd: i32 = 0;
+			let j: usize = 0;
+			while j + 1 < count {
+				even += self.cosine[(j * step + i) & 1023] * from[j & 31];
+				odd += self.cosine[((j + 1) * step + i) & 1023] * from[(j + 1) & 31];
+				j += 2;
+			}
+			if j < count {
+				even += self.cosine[(j * step + i) & 1023] * from[j & 31];
+			}
+			line[i & 31] = even + odd;
+			line[(side - 1 - i) & 31] = even - odd;
+		}
+	}
+}

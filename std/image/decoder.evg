@@ -1,0 +1,124 @@
+use std::{
+	image::{
+		any::AnyImage,
+		grey::Grey,
+		grey16::Grey16,
+		grey_alpha::GreyAlpha,
+		grey_alpha16::GreyAlpha16,
+		layout::Pixel,
+		metadata::Metadata,
+		orientation::Orientation,
+		oriented::Oriented,
+		rgb::Rgb,
+		rgb16::Rgb16,
+		rgba::Rgba,
+		rgba16::Rgba16,
+		sampled::rendered,
+		Image,
+	},
+	ops::format::Format,
+};
+
+/// What a decoder knows of a picture once its file is opened: its `width` and `height` as
+/// the file stores it, how many `channels` the layout it is stored in has, 1 for grey, 2 for
+/// grey and alpha, 3 for red, green and blue and 4 for those and alpha, whether a channel is
+/// `deep`, more than 8 bits, and how the picture is shown.
+type Described = struct {
+	width: usize;
+	height: usize;
+	channels: usize;
+	deep: bool;
+	orientation: Orientation;
+};
+
+/// A picture format that is read: `open` reads what a file says of its picture, and `band`
+/// decodes the picture some rows at a time into an image of the layout the caller names,
+/// as the file stores it and not yet turned. `decode` is the whole of it.
+trait Decoder {
+	type Fault: Format;
+
+	/// Whether `file` begins as a file of this format does.
+	fn claims(file: str) -> bool;
+
+	fn open(file: str) -> Result<Self, Self::Fault>;
+
+	/// The fault of a picture that memory has no room for.
+	fn exhausted() -> Self::Fault;
+
+	method& described() -> Described;
+
+	method& metadata() -> Metadata;
+
+	/// Decodes the rows after those already decoded into `into`, which is as wide and high
+	/// as `described` says, and gives how many rows are decoded now: more than before each
+	/// time, and the height when the picture is whole.
+	mut method& band<F: Pixel>(into: &mut Image<F>) -> Result<usize, Self::Fault>;
+}
+
+/// The picture `decoder` has opened in layout `F`, shown as its file says.
+fn whole<D: Decoder, F: Pixel>(decoder: D) -> Result<Image<F>, D::Fault> {
+	let described = decoder.described();
+	let made = Image<F>::try_new(described.width, described.height);
+	if made is Err {
+		return Result::Err(D::exhausted());
+	}
+	let image = made as Ok;
+	let rows: usize = 0;
+	while rows < described.height {
+		let now = decoder.band<F>(&mut image)?;
+		if now <= rows {
+			break;
+		}
+		rows = now;
+	}
+	if described.orientation.is_upright() {
+		return Result::Ok(image);
+	}
+	let shown = Oriented<Image<F>> { stored: image, orientation: described.orientation };
+	rendered<Oriented<Image<F>>, F>(&shown).ok_or(D::exhausted())
+}
+
+/// The picture of `file`, which is of the format `D` reads, in layout `F`.
+fn decode<D: Decoder, F: Pixel>(file: str) -> Result<Image<F>, D::Fault> {
+	whole<D, F>(D::open(file)?)
+}
+
+/// The picture `decoder` has opened in the layout of the channels its file holds, 16 bits
+/// each when `deep` and else 8.
+fn held<D: Decoder>(decoder: D, deep: bool) -> Result<AnyImage, D::Fault> {
+	let channels = decoder.described().channels;
+	if deep {
+		return if channels == 1 {
+			Result::Ok(AnyImage::Grey16(whole<D, Grey16>(decoder)?))
+		} else if channels == 2 {
+			Result::Ok(AnyImage::GreyAlpha16(whole<D, GreyAlpha16>(decoder)?))
+		} else if channels == 3 {
+			Result::Ok(AnyImage::Rgb16(whole<D, Rgb16>(decoder)?))
+		} else {
+			Result::Ok(AnyImage::Rgba16(whole<D, Rgba16>(decoder)?))
+		};
+	}
+	if channels == 1 {
+		Result::Ok(AnyImage::Grey(whole<D, Grey>(decoder)?))
+	} else if channels == 2 {
+		Result::Ok(AnyImage::GreyAlpha(whole<D, GreyAlpha>(decoder)?))
+	} else if channels == 3 {
+		Result::Ok(AnyImage::Rgb(whole<D, Rgb>(decoder)?))
+	} else {
+		Result::Ok(AnyImage::Rgba(whole<D, Rgba>(decoder)?))
+	}
+}
+
+/// The picture of `file`, which is of the format `D` reads, in the layout the file holds it
+/// in: a deep one for a file of more than 8 bits a channel.
+fn decode_any<D: Decoder>(file: str) -> Result<AnyImage, D::Fault> {
+	let decoder = D::open(file)?;
+	let deep = decoder.described().deep;
+	held<D>(decoder, deep)
+}
+
+/// The picture of `file`, which is of the format `D` reads, with the channels the file holds
+/// and 8 bits in each, narrowed by the decoder when the file holds more.
+fn decode_eight<D: Decoder>(file: str) -> Result<AnyImage, D::Fault> {
+	held<D>(D::open(file)?, false)
+}

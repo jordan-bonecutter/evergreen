@@ -1,0 +1,281 @@
+use std::video::{
+	depth::Depth,
+	h265::{block::Block, coder::put, intra::sample, picture::{EXEMPT, Picture}, sps::Sps},
+	plane::Plane,
+};
+
+fn sign(value: i32) -> i32 {
+	if value > 0 {
+		1
+	} else if value < 0 {
+		-1
+	} else {
+		0
+	}
+}
+
+/// Whether the offsets of the sample in block `here` may look at a sample in block `there`.
+fn reaches<D: Depth>(picture: &Picture<D>, here: usize, there: usize) -> bool {
+	let a = picture.blocks.try_index(here);
+	let b = picture.blocks.try_index(there);
+	if a is None || b is None {
+		return false;
+	}
+	let mine = a as Some;
+	let other = b as Some;
+	mine.slice == other.slice || (if there < here { mine.across } else { other.across })
+}
+
+/// The edge offset of the sample at `x`, `y` of a plane halved `shift` times, or 0 where a
+/// neighbour it compares with is outside the picture or may not be looked at.
+fn edged<D: Depth>(
+	picture: &Picture<D>,
+	source: &Plane<D>,
+	shift: usize,
+	x: usize,
+	y: usize,
+	class: u8,
+	offsets: &array(i16, 12),
+	base: usize,
+) -> i32 {
+	let dx: usize = if class == 1 { 0 } else { 1 };
+	let dy: usize = if class == 0 { 0 } else { 1 };
+	let wide = picture.width >> shift;
+	let high = picture.height >> shift;
+	if (dx == 1 && (x == 0 || x + 1 >= wide)) || (dy == 1 && (y == 0 || y + 1 >= high)) {
+		return 0;
+	}
+	let ax = if class == 3 { x + 1 } else { x - dx };
+	let bx = if class == 3 { x - 1 } else { x + dx };
+	let here = picture.block_at(x << shift, y << shift);
+	let before = picture.block_at(ax << shift, (y - dy) << shift);
+	let after = picture.block_at(bx << shift, (y + dy) << shift);
+	if (before != here && !reaches(picture, here, before))
+		|| (after != here && !reaches(picture, here, after))
+	{
+		return 0;
+	}
+	let value = sample(source, x, y);
+	let found = sign(value - sample(source, ax, y - dy)) + sign(value - sample(source, bx, y + dy));
+	if found == 0 {
+		return 0;
+	}
+	let at: usize = if found == -2 {
+		0
+	} else if found == -1 {
+		1
+	} else if found == 1 {
+		2
+	} else {
+		3
+	};
+	offsets[(base + at) % 12].into_i32()
+}
+
+/// The edge offsets of `count` samples of one row that all have both their neighbours in
+/// their own block: the first is at `here` of `source`, its neighbours at `before` and
+/// `after`, and its place in `plane` is `to`. When `guard` is not 0 the row begins at column
+/// `x` of row `y` of a plane halved `guard - 1` times, and exempt samples are left alone.
+fn run<D: Depth>(
+	picture: &Picture<D>,
+	source: &Plane<D>,
+	plane: &mut Plane<D>,
+	before: usize,
+	here: usize,
+	after: usize,
+	to: usize,
+	count: usize,
+	steps: &array(i32, 5),
+	most: i32,
+	guard: usize,
+	x: usize,
+	y: usize,
+)
+	where before <= source.samples.len
+		&& count <= source.samples.len - before
+		&& after <= source.samples.len
+		&& count <= source.samples.len - after
+		&& here <= source.samples.len
+		&& count <= source.samples.len - here
+		&& to <= plane.samples.len
+		&& count <= plane.samples.len - to
+{
+	for column in 0..count {
+		if guard == 0 || picture.flag((x + column) << (guard - 1), y << (guard - 1)) & EXEMPT == 0 {
+			let value = D::value(source.samples[here + column]);
+			let a = D::value(source.samples[before + column]);
+			let b = D::value(source.samples[after + column]);
+			let change = steps[(2 + sign(value - a) + sign(value - b)).into_usize_trunc() % 5];
+			if change != 0 {
+				plane.samples[to + column] = D::sample((value + change).max(0).min(most));
+			}
+		}
+	}
+}
+
+/// The offsets of one colour of every block: `source` is the deblocked plane they are worked
+/// out from and `plane` the copy of it they are added to. `guarded` says some samples may be
+/// exempt from filtering.
+fn colour<D: Depth>(
+	picture: &Picture<D>,
+	source: &Plane<D>,
+	plane: &mut Plane<D>,
+	tint: usize,
+	depth: i32,
+	guarded: bool,
+) {
+	let shift: usize = if tint > 0 { 1 } else { 0 };
+	let side: usize = (1 << picture.shift) >> shift;
+	let wide = (picture.width >> shift).min(source.width).min(plane.width);
+	let high = (picture.height >> shift).min(source.height).min(plane.height);
+	let most = (1 << depth.max(1).min(16)) - 1;
+	let narrow = (depth - 5).max(0).min(16);
+	for address in 0..picture.blocks.len {
+		let block = picture.blocks[address];
+		let kind = block.kinds[tint % 3];
+		let band = block.bands[tint % 3];
+		let left = (address % picture.columns.max(1)) * side;
+		let top = (address / picture.columns.max(1)) * side;
+		let right = (left + side).min(wide);
+		let bottom = (top + side).min(high);
+		let table: array(i32, 32) = [0; 32];
+		for at in 0..4 {
+			table[(band.into_usize() + at) & 31] = block.offsets[(tint * 4 + at) % 12].into_i32();
+		}
+		let steps: array(i32, 5) = [
+			block.offsets[(tint * 4) % 12].into_i32(),
+			block.offsets[(tint * 4 + 1) % 12].into_i32(),
+			0,
+			block.offsets[(tint * 4 + 2) % 12].into_i32(),
+			block.offsets[(tint * 4 + 3) % 12].into_i32(),
+		];
+		if kind != 0 {
+			for y in top..bottom {
+				let inner = kind == 2
+					&& y > top
+					&& bottom - y >= 2
+					&& left < right
+					&& right - left >= 2;
+				let first = if inner { left + 1 } else { right };
+				let last = if inner { right - 1 } else { right };
+				for x in left..right {
+					if (x < first || x >= last || kind == 1)
+						&& (!guarded || picture.flag(x << shift, y << shift) & EXEMPT == 0)
+					{
+						let value = D::value(source.samples[source.at(x, y)]);
+						let change = if kind == 1 {
+							table[((value >> narrow) & 31).into_usize_trunc() & 31]
+						} else {
+							edged(picture, source, shift, x, y, band, &block.offsets, tint * 4)
+						};
+						if change != 0 {
+							plane.samples[plane.at(x, y)] = D::sample(
+								(value + change).max(0).min(most)
+							);
+						}
+					}
+				}
+				if inner && right <= source.width && right <= plane.width {
+					let here = source.at(left, y);
+					let above = source.at(left, y - 1);
+					let below = source.at(left, y + 1);
+					let to = plane.at(left, y);
+					let count = right - left - 2;
+					let guard = if guarded { shift + 1 } else { 0 };
+					if band == 0 {
+						run(
+							picture,
+							source,
+							plane,
+							here,
+							here + 1,
+							here + 2,
+							to + 1,
+							count,
+							&steps,
+							most,
+							guard,
+							left + 1,
+							y,
+						);
+					} else if band == 1 {
+						run(
+							picture,
+							source,
+							plane,
+							above + 1,
+							here + 1,
+							below + 1,
+							to + 1,
+							count,
+							&steps,
+							most,
+							guard,
+							left + 1,
+							y,
+						);
+					} else if band == 2 {
+						run(
+							picture,
+							source,
+							plane,
+							above,
+							here + 1,
+							below + 2,
+							to + 1,
+							count,
+							&steps,
+							most,
+							guard,
+							left + 1,
+							y,
+						);
+					} else {
+						run(
+							picture,
+							source,
+							plane,
+							above + 2,
+							here + 1,
+							below,
+							to + 1,
+							count,
+							&steps,
+							most,
+							guard,
+							left + 1,
+							y,
+						);
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Clause 8.7.3: the sample adaptive offsets of every block, added to the deblocked picture.
+fn offset<D: Depth>(picture: &mut Picture<D>, sps: &Sps, guarded: bool) {
+	let luma = false;
+	let chroma = false;
+	for address in 0..picture.blocks.len {
+		let kinds = picture.blocks[address].kinds;
+		luma = luma || kinds[0] != 0;
+		chroma = chroma || kinds[1] != 0 || kinds[2] != 0;
+	}
+	if luma {
+		let source = picture.frame.luma.clone();
+		let plane = picture.frame.luma.clone();
+		colour(picture, &source, &mut plane, 0, sps.depth.into_i32(), guarded);
+		picture.frame.luma = plane;
+	}
+	if chroma && sps.chroma != 0 {
+		let source = picture.frame.cb.clone();
+		let plane = picture.frame.cb.clone();
+		colour(picture, &source, &mut plane, 1, sps.chroma_depth.into_i32(), guarded);
+		picture.frame.cb = plane;
+		let other = picture.frame.cr.clone();
+		let made = picture.frame.cr.clone();
+		colour(picture, &other, &mut made, 2, sps.chroma_depth.into_i32(), guarded);
+		picture.frame.cr = made;
+	}
+}

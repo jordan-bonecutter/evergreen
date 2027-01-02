@@ -1,0 +1,380 @@
+use std::{
+	result::Result,
+	video::{h264::stream::Stream, h265::{error::Error, rps::Rps, scaling::Scaling}},
+};
+
+type Sps = struct {
+	id: usize;
+	chroma: u8;
+	depth: u8;
+	chroma_depth: u8;
+	width: usize;
+	height: usize;
+	left: usize;
+	top: usize;
+	shown_width: usize;
+	shown_height: usize;
+	order_bits: u64;
+	ctb: usize;
+	min_cb: usize;
+	min_tb: usize;
+	max_tb: usize;
+	split_depth: usize;
+	scaled: bool;
+	scaling: Scaling;
+	sao: bool;
+	pcm: bool;
+	pcm_depth: u8;
+	pcm_chroma_depth: u8;
+	pcm_min: usize;
+	pcm_max: usize;
+	pcm_unfiltered: bool;
+	sets: Vec<Rps>;
+	long_term: bool;
+	long_terms: u32;
+	temporal: bool;
+	strong: bool;
+	described: bool;
+	primaries: u8;
+	transfer: u8;
+	matrix: u8;
+	full: bool;
+} where {
+	fact sized = self.id < 16
+		&& self.chroma <= 1
+		&& 8 <= self.depth
+		&& self.depth <= 12
+		&& 8 <= self.chroma_depth
+		&& self.chroma_depth <= 12
+		&& 4 <= self.ctb
+		&& self.ctb <= 6
+		&& 3 <= self.min_cb
+		&& self.min_cb <= self.ctb
+		&& 2 <= self.min_tb
+		&& self.min_tb < self.min_cb
+		&& self.min_tb <= self.max_tb
+		&& self.max_tb <= 5
+		&& 8 <= self.width
+		&& self.width <= 16384
+		&& 8 <= self.height
+		&& self.height <= 16384
+		&& 4 <= self.order_bits
+		&& self.order_bits <= 16
+		&& self.left + self.shown_width <= self.width
+		&& self.top + self.shown_height <= self.height
+		&& 1 <= self.shown_width
+		&& 1 <= self.shown_height;
+};
+
+fn profile(stream: &mut Stream, layers: usize) {
+	stream.skip(8);
+	stream.skip(32);
+	stream.skip(32);
+	stream.skip(24);
+	let profiles: array(bool, 8) = [false; 8];
+	let levels: array(bool, 8) = [false; 8];
+	for layer in 0..layers.min(7) {
+		profiles[layer] = stream.flag();
+		levels[layer] = stream.flag();
+	}
+	if layers > 0 {
+		for layer in layers.min(7)..8 {
+			stream.skip(2);
+		}
+	}
+	for layer in 0..layers.min(7) {
+		if profiles[layer] {
+			stream.skip(32);
+			stream.skip(32);
+			stream.skip(24);
+		}
+		if levels[layer] {
+			stream.skip(8);
+		}
+	}
+}
+
+fn sub_layer_hrd(stream: &mut Stream, count: u32, sub_pictures: bool) {
+	for entry in 0..count {
+		stream.ue();
+		stream.ue();
+		if sub_pictures {
+			stream.ue();
+			stream.ue();
+		}
+		stream.skip(1);
+	}
+}
+
+fn hrd(stream: &mut Stream, layers: usize) {
+	let nal = stream.flag();
+	let vcl = stream.flag();
+	let sub_pictures = false;
+	if nal || vcl {
+		sub_pictures = stream.flag();
+		if sub_pictures {
+			stream.skip(19);
+		}
+		stream.skip(8);
+		if sub_pictures {
+			stream.skip(4);
+		}
+		stream.skip(15);
+	}
+	for layer in 0..layers.min(7) + 1 {
+		let fixed = stream.flag();
+		let within = fixed || stream.flag();
+		let low_delay = false;
+		if within {
+			stream.ue();
+		} else {
+			low_delay = stream.flag();
+		}
+		let count: u32 = if low_delay { 1 } else { stream.ue_below(32) + 1 };
+		if nal {
+			sub_layer_hrd(stream, count, sub_pictures);
+		}
+		if vcl {
+			sub_layer_hrd(stream, count, sub_pictures);
+		}
+	}
+}
+
+type Colour = struct {
+	described: bool;
+	primaries: u8;
+	transfer: u8;
+	matrix: u8;
+	full: bool;
+};
+
+fn usability(stream: &mut Stream, layers: usize) -> Colour {
+	let colour = Colour { described: false, primaries: 2, transfer: 2, matrix: 2, full: false };
+	if stream.flag() && stream.read(8) == 255 {
+		stream.skip(32);
+	}
+	if stream.flag() {
+		stream.skip(1);
+	}
+	if stream.flag() {
+		stream.skip(3);
+		colour.described = true;
+		colour.full = stream.flag();
+		if stream.flag() {
+			colour.primaries = stream.read(8).into_u8_trunc();
+			colour.transfer = stream.read(8).into_u8_trunc();
+			colour.matrix = stream.read(8).into_u8_trunc();
+		}
+	}
+	if stream.flag() {
+		stream.ue();
+		stream.ue();
+	}
+	stream.skip(3);
+	if stream.flag() {
+		stream.ue();
+		stream.ue();
+		stream.ue();
+		stream.ue();
+	}
+	if stream.flag() {
+		stream.skip(32);
+		stream.skip(32);
+		if stream.flag() {
+			stream.ue();
+		}
+		if stream.flag() {
+			hrd(stream, layers);
+		}
+	}
+	if stream.flag() {
+		stream.skip(3);
+		stream.ue();
+		stream.ue();
+		stream.ue();
+		stream.ue();
+		stream.ue();
+	}
+	colour
+}
+
+fn edge(stream: &mut Stream, cropped: bool, unit: usize) -> usize ensures result <= 32768 {
+	if !cropped {
+		return 0;
+	}
+	(stream.ue_below(16384).into_usize() * unit).min(32768)
+}
+
+impl Sps {
+	method& columns() -> usize ensures 1 <= result && result <= 1024 {
+		let side: usize = 1 << self.ctb;
+		((self.width + side - 1) >> self.ctb).max(1).min(1024)
+	}
+
+	method& rows() -> usize ensures 1 <= result && result <= 1024 {
+		let side: usize = 1 << self.ctb;
+		((self.height + side - 1) >> self.ctb).max(1).min(1024)
+	}
+
+	fn parse(payload: str) -> Result<Sps, Error> {
+		let stream = Stream::over(payload);
+		stream.skip(4);
+		let layers = stream.read(3).into_usize();
+		stream.skip(1);
+		if layers > 6 {
+			return Result::Err(Error::HEADER);
+		}
+		profile(&mut stream, layers);
+		let id = stream.ue_below(16).into_usize();
+		let chroma = stream.ue_below(4).into_u8();
+		if chroma == 3 && stream.flag() {
+			return Result::Err(Error::PLANES);
+		}
+		if chroma > 1 {
+			return Result::Err(Error::CHROMA);
+		}
+		let width = stream.ue_below(16385).into_usize();
+		let height = stream.ue_below(16385).into_usize();
+		let unit: usize = if chroma == 1 { 2 } else { 1 };
+		let cropped = stream.flag();
+		let left = edge(&mut stream, cropped, unit);
+		let right = edge(&mut stream, cropped, unit);
+		let top = edge(&mut stream, cropped, unit);
+		let bottom = edge(&mut stream, cropped, unit);
+		let luma_depth = stream.ue_below(9) + 8;
+		let chroma_depth = stream.ue_below(9) + 8;
+		if luma_depth > 12 || chroma_depth > 12 {
+			return Result::Err(Error::DEPTH);
+		}
+		let order_bits = stream.ue_below(13).into_u64() + 4;
+		let every = stream.flag();
+		let first: usize = if every { 0 } else { layers };
+		for layer in first..layers + 1 {
+			stream.ue();
+			stream.ue();
+			stream.ue();
+		}
+		let min_cb = stream.ue_below(4).into_usize() + 3;
+		let ctb = min_cb + stream.ue_below(4).into_usize();
+		let min_tb = stream.ue_below(4).into_usize() + 2;
+		let max_tb = min_tb + stream.ue_below(4).into_usize();
+		stream.ue_below(5);
+		let split_depth = stream.ue_below(5).into_usize();
+		if ctb < 4 || ctb > 6 || min_tb >= min_cb || max_tb > 5 || max_tb > ctb {
+			return Result::Err(Error::HEADER);
+		}
+		if split_depth > ctb - min_tb {
+			return Result::Err(Error::HEADER);
+		}
+		let scaled = stream.flag();
+		let scaling = if scaled && stream.flag() {
+			Scaling::parse(&mut stream)
+		} else {
+			Scaling::standard()
+		};
+		stream.skip(1);
+		let sao = stream.flag();
+		let pcm = stream.flag();
+		let pcm_depth: u8 = 8;
+		let pcm_chroma_depth: u8 = 8;
+		let pcm_min: usize = 3;
+		let pcm_max: usize = 3;
+		let pcm_unfiltered = false;
+		if pcm {
+			pcm_depth = (stream.read(4) + 1).into_u8_trunc();
+			pcm_chroma_depth = (stream.read(4) + 1).into_u8_trunc();
+			pcm_min = stream.ue_below(3).into_usize() + 3;
+			pcm_max = pcm_min + stream.ue_below(3).into_usize();
+			pcm_unfiltered = stream.flag();
+			if pcm_depth.into_u32() > luma_depth
+				|| pcm_chroma_depth.into_u32() > chroma_depth
+				|| pcm_max > ctb.min(5)
+				|| pcm_min < min_cb.min(5)
+			{
+				return Result::Err(Error::HEADER);
+			}
+		}
+		let sets = Vec<Rps>::new();
+		let count = stream.ue_below(65).into_usize();
+		for index in 0..count {
+			let set = Rps::parse(&mut stream, &sets, index, false);
+			sets.push(set);
+		}
+		let long_term = stream.flag();
+		let long_terms: u32 = 0;
+		if long_term {
+			long_terms = stream.ue_below(33);
+			for entry in 0..long_terms {
+				stream.skip(order_bits);
+				stream.skip(1);
+			}
+		}
+		let temporal = stream.flag();
+		let strong = stream.flag();
+		let colour = if stream.flag() {
+			usability(&mut stream, layers)
+		} else {
+			Colour { described: false, primaries: 2, transfer: 2, matrix: 2, full: false }
+		};
+		if stream.flag() {
+			let range = stream.flag();
+			let others = stream.read(7);
+			if others & 0x70 != 0 {
+				return Result::Err(Error::EXTENSION);
+			}
+			if range {
+				let tools = stream.read(9);
+				if tools & 0x1fb != 0 {
+					return Result::Err(Error::EXTENSION);
+				}
+			}
+		}
+		if stream.failed() {
+			return Result::Err(Error::HEADER);
+		}
+		let side: usize = 1 << min_cb;
+		if width < 8 || height < 8 || width & (side - 1) != 0 || height & (side - 1) != 0 {
+			return Result::Err(Error::HEADER);
+		}
+		if left + right >= width || top + bottom >= height {
+			return Result::Err(Error::HEADER);
+		}
+		Result::Ok(Sps {
+			id: id,
+			chroma: chroma,
+			depth: luma_depth.into_u8(),
+			chroma_depth: chroma_depth.into_u8(),
+			width: width,
+			height: height,
+			left: left,
+			top: top,
+			shown_width: width - left - right,
+			shown_height: height - top - bottom,
+			order_bits: order_bits,
+			ctb: ctb,
+			min_cb: min_cb,
+			min_tb: min_tb,
+			max_tb: max_tb,
+			split_depth: split_depth,
+			scaled: scaled,
+			scaling: scaling,
+			sao: sao,
+			pcm: pcm,
+			pcm_depth: pcm_depth,
+			pcm_chroma_depth: pcm_chroma_depth,
+			pcm_min: pcm_min,
+			pcm_max: pcm_max,
+			pcm_unfiltered: pcm_unfiltered,
+			sets: sets,
+			long_term: long_term,
+			long_terms: long_terms,
+			temporal: temporal,
+			strong: strong,
+			described: colour.described,
+			primaries: colour.primaries,
+			transfer: colour.transfer,
+			matrix: colour.matrix,
+			full: colour.full,
+		})
+	}
+}

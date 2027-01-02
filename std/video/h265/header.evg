@@ -1,0 +1,184 @@
+use std::{
+	result::Result,
+	video::{h264::stream::Stream, h265::{error::Error, pps::Pps, rps::Rps, sets::Sets, sps::Sps}},
+};
+
+/// What a slice segment header says that an intra decoder uses, and the byte of the payload its
+/// coded data begins at.
+type Header = struct {
+	first: bool;
+	dependent: bool;
+	address: usize;
+	pps: usize;
+	sao_luma: bool;
+	sao_chroma: bool;
+	qp: i32;
+	cb_offset: i32;
+	cr_offset: i32;
+	unfiltered: bool;
+	beta: i32;
+	tc: i32;
+	across: bool;
+	data: usize;
+};
+
+fn bits_for(count: usize) -> u64 ensures result <= 32 {
+	if count <= 1 {
+		return 0;
+	}
+	(64 - (count - 1).into_u64().leading_zeros()).min(32)
+}
+
+fn references(stream: &mut Stream, sps: &Sps) {
+	stream.skip(sps.order_bits);
+	if !stream.flag() {
+		Rps::parse(stream, &sps.sets, sps.sets.len, true);
+	} else {
+		stream.skip(bits_for(sps.sets.len));
+	}
+	if sps.long_term {
+		let listed: u32 = if sps.long_terms > 0 { stream.ue_below(33) } else { 0 };
+		let written = stream.ue_below(33);
+		for entry in 0..listed + written {
+			if entry < listed {
+				stream.skip(bits_for(sps.long_terms.into_usize()));
+			} else {
+				stream.skip(sps.order_bits);
+				stream.skip(1);
+			}
+			if stream.flag() {
+				stream.ue();
+			}
+		}
+	}
+	if sps.temporal {
+		stream.skip(1);
+	}
+}
+
+impl Header {
+	fn blank() -> Header {
+		Header {
+			first: true,
+			dependent: false,
+			address: 0,
+			pps: 0,
+			sao_luma: false,
+			sao_chroma: false,
+			qp: 26,
+			cb_offset: 0,
+			cr_offset: 0,
+			unfiltered: false,
+			beta: 0,
+			tc: 0,
+			across: false,
+			data: 0,
+		}
+	}
+
+	/// The picture parameter set a slice segment of kind `unit` names.
+	fn names(payload: str, unit: u8) -> usize {
+		let stream = Stream::over(payload);
+		stream.skip(1);
+		if unit >= 16 && unit <= 23 {
+			stream.skip(1);
+		}
+		stream.ue_below(64).into_usize()
+	}
+
+	fn parse(
+		payload: str,
+		unit: u8,
+		sps: &Sps,
+		pps: &Pps,
+		before: &Header,
+	) -> Result<Header, Error> {
+		let stream = Stream::over(payload);
+		let made = *before;
+		made.first = stream.flag();
+		if unit >= 16 && unit <= 23 {
+			stream.skip(1);
+		}
+		made.pps = stream.ue_below(64).into_usize();
+		made.dependent = false;
+		made.address = 0;
+		let blocks = sps.columns() * sps.rows();
+		if !made.first {
+			made.dependent = pps.dependent && stream.flag();
+			made.address = stream.read(bits_for(blocks)).into_usize();
+			if made.address >= blocks || made.address == 0 {
+				return Result::Err(Error::ORDER);
+			}
+		}
+		if !made.dependent {
+			stream.skip(pps.extra_bits);
+			if stream.ue_below(3) != 2 {
+				return if stream.failed() {
+					Result::Err(Error::HEADER)
+				} else {
+					Result::Err(Error::INTER)
+				};
+			}
+			if pps.output_flag {
+				stream.skip(1);
+			}
+			if unit != 19 && unit != 20 {
+				references(&mut stream, sps);
+			}
+			made.sao_luma = sps.sao && stream.flag();
+			made.sao_chroma = sps.sao && sps.chroma != 0 && stream.flag();
+			let lowest = 0 - 6 * (sps.depth.into_i32() - 8);
+			made.qp = pps.initial_qp + stream.se_within(-87, 77);
+			if made.qp < lowest || made.qp > 51 {
+				return Result::Err(Error::HEADER);
+			}
+			made.cb_offset = pps.cb_offset;
+			made.cr_offset = pps.cr_offset;
+			if pps.slice_offsets {
+				made.cb_offset += stream.se_within(-12, 12);
+				made.cr_offset += stream.se_within(-12, 12);
+				if made.cb_offset.abs() > 12 || made.cr_offset.abs() > 12 {
+					return Result::Err(Error::HEADER);
+				}
+			}
+			made.unfiltered = pps.unfiltered;
+			made.beta = pps.beta;
+			made.tc = pps.tc;
+			if pps.override_deblocking && stream.flag() {
+				made.unfiltered = stream.flag();
+				if !made.unfiltered {
+					made.beta = stream.se_within(-6, 6) * 2;
+					made.tc = stream.se_within(-6, 6) * 2;
+				}
+			}
+			made.across = pps.across_slices;
+			if pps.across_slices && (made.sao_luma || made.sao_chroma || !made.unfiltered) {
+				made.across = stream.flag();
+			}
+		}
+		if pps.tiles || pps.synchronized {
+			let entries = stream.ue_below(22529);
+			if entries > 0 {
+				let length = stream.ue_below(32).into_u64() + 1;
+				for entry in 0..entries {
+					stream.skip(length);
+				}
+			}
+		}
+		if pps.header_extension {
+			let length = stream.ue_below(257);
+			for entry in 0..length {
+				stream.skip(8);
+			}
+		}
+		if !stream.flag() {
+			return Result::Err(Error::HEADER);
+		}
+		stream.align();
+		if stream.failed() {
+			return Result::Err(Error::TRUNCATED);
+		}
+		made.data = (stream.position() / 8).min(payload.len.into_u64()).into_usize_trunc();
+		Result::Ok(made)
+	}
+}

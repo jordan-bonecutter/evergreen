@@ -1,0 +1,80 @@
+use std::image::{
+	any::AnyImage,
+	colour::{Colour, Colour16},
+	layout::{interleaved, rows, Interleaved, Layout, Pixel},
+	Image,
+};
+
+/// Eight bytes a pixel: red, green, blue, alpha, each 16 bits with the less significant byte first.
+type Rgba16 = struct {};
+
+impl Layout for Rgba16 {
+	prop sized(length, width, height) = rows(length, width, height, 8);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		interleaved(width, height, 8)
+	}
+}
+
+impl Interleaved for Rgba16 {
+	fn channels() -> usize ensures 1 <= result && result <= 4 {
+		4
+	}
+
+	fn size() -> usize ensures 1 <= result && result <= 8 {
+		8
+	}
+}
+
+impl Pixel for Rgba16 {
+	fn is_deep() -> bool {
+		true
+	}
+
+	fn is_plain() -> bool {
+		true
+	}
+
+	fn has_alpha() -> bool {
+		true
+	}
+
+	fn put(bytes: &mut Vec<u8>, at: usize, colour: Colour) ensures bytes.len == old(bytes.len) {
+		Self::put16(bytes, at, colour.widened());
+	}
+
+	fn get(bytes: str, at: usize) -> Colour {
+		Self::get16(bytes, at).narrowed()
+	}
+
+	fn put16(bytes: &mut Vec<u8>, at: usize, colour: Colour16) ensures bytes.len == old(bytes.len) {
+		if at > bytes.len || bytes.len - at < 8 {
+			return;
+		}
+		bytes[at] = (colour.red & 255).into_u8_trunc();
+		bytes[at + 1] = (colour.red >> 8).into_u8_trunc();
+		bytes[at + 2] = (colour.green & 255).into_u8_trunc();
+		bytes[at + 3] = (colour.green >> 8).into_u8_trunc();
+		bytes[at + 4] = (colour.blue & 255).into_u8_trunc();
+		bytes[at + 5] = (colour.blue >> 8).into_u8_trunc();
+		bytes[at + 6] = (colour.alpha & 255).into_u8_trunc();
+		bytes[at + 7] = (colour.alpha >> 8).into_u8_trunc();
+	}
+
+	fn get16(bytes: str, at: usize) -> Colour16 {
+		Colour16::plain(bytes.try_after(at).or(""), 4)
+	}
+
+	fn own(image: AnyImage) -> Result<Image<Rgba16>, AnyImage> {
+		if image is Rgba16 {
+			return Result::Ok(image as Rgba16);
+		}
+		Result::Err(image)
+	}
+
+	fn any(image: Image<Rgba16>) -> AnyImage {
+		AnyImage::Rgba16(image)
+	}
+}

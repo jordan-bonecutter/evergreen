@@ -1,0 +1,76 @@
+use std::image::{
+	any::AnyImage,
+	colour::{Colour, Colour16},
+	layout::{interleaved, rows, Interleaved, Layout, Pixel},
+	Image,
+};
+
+/// One byte a pixel: how light it is.
+type Grey = struct {};
+
+impl Layout for Grey {
+	prop sized(length, width, height) = rows(length, width, height, 1);
+
+	fn length(width: usize, height: usize) -> Option<usize>
+		ensures result is Some => sized(result as Some, width, height)
+	{
+		interleaved(width, height, 1)
+	}
+}
+
+impl Interleaved for Grey {
+	fn channels() -> usize ensures 1 <= result && result <= 4 {
+		1
+	}
+
+	fn size() -> usize ensures 1 <= result && result <= 8 {
+		1
+	}
+}
+
+impl Pixel for Grey {
+	fn is_deep() -> bool {
+		false
+	}
+
+	fn is_plain() -> bool {
+		true
+	}
+
+	fn has_alpha() -> bool {
+		false
+	}
+
+	fn put(bytes: &mut Vec<u8>, at: usize, colour: Colour) ensures bytes.len == old(bytes.len) {
+		if at > bytes.len || bytes.len - at < 1 {
+			return;
+		}
+		bytes[at] = colour.light();
+	}
+
+	fn get(bytes: str, at: usize) -> Colour {
+		if at > bytes.len || bytes.len - at < 1 {
+			return Colour { red: 0, green: 0, blue: 0, alpha: 0 };
+		}
+		Colour::grey(bytes[at], 255)
+	}
+
+	fn put16(bytes: &mut Vec<u8>, at: usize, colour: Colour16) ensures bytes.len == old(bytes.len) {
+		Self::put(bytes, at, colour.narrowed());
+	}
+
+	fn get16(bytes: str, at: usize) -> Colour16 {
+		Self::get(bytes, at).widened()
+	}
+
+	fn own(image: AnyImage) -> Result<Image<Grey>, AnyImage> {
+		if image is Grey {
+			return Result::Ok(image as Grey);
+		}
+		Result::Err(image)
+	}
+
+	fn any(image: Image<Grey>) -> AnyImage {
+		AnyImage::Grey(image)
+	}
+}
