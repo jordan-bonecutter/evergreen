@@ -373,6 +373,7 @@ the `==` on a `Pair<Opaque>` is refused, saying that `Opaque` is not one.
 | `(A, B)` | a tuple: a struct with the fields `0` and `1` and no name |
 | `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members are a set: `A \| B \| A` is `A \| B` and `T \| T` is `T` |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
+| `mut S`, `const S` | a struct that holds a `&T`, as built from `&mut` or from `&const`; see Perfect references |
 | `&volatile T` | a read-only view another thread may change; see Volatile views |
 | `Volatile(T)` | a whole `T` that one thread at a time sees consistent; `consistent(x)`, `inconsistent(x)`; see `doc/LOGIC.md`, A transition |
 | `owned(T)` | a pointer that owns what it points at |
@@ -1171,14 +1172,22 @@ let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
 - A receiver that is borrowed for you lends such a struct a `&const`:
   `values.iter()` reads. Write the borrow for the other:
   `(&mut values).iter()`, `for item in &mut values`.
-- A form fits where one that writes less is wanted. The `&mut` form is not
-  `Copy`. Errors print the form as `VecIter<usize>` built from `&mut` (or `&const`).
+- The forms have names, the words a reference has: `mut VecIter<usize>` is
+  the one built from `&mut`, `const VecIter<usize>` the one that never
+  writes, and the bare name the perfect one. A parameter, a result, a local
+  or a field may say one. The word speaks of what the references inside
+  reach, not of the struct: a `const Slice<u8>` may itself be reassigned.
+- A form fits where one that writes less is wanted. The `mut` form is not
+  `Copy`.
 - A `&T` field is given when its struct is built. Assigning it, or the whole
   struct, behind a pointer is refused: it could be given one that writes
   less. A fact does not read through it.
-- A function that takes `&mut VecIter<usize>` takes the perfect form and
-  cannot write through it. One that must write takes a generic, `<I:
-  Iterator>`, which is given the form itself.
+- A function that takes `VecIter<usize>` or `&mut VecIter<usize>` takes the
+  perfect form and cannot write through it. One that must write says so,
+  `fn fill(into: mut Slice<u8>)`, or takes a generic, `<I: Iterator>`, which
+  is given the form itself.
+- A function with no `&T` to take a form from says which it gives:
+  `fn arguments() -> const Slice<Ended>`.
 - Members for the `&mut` form alone go in an `impl` that says so. There
   `Self` is that form, and the field is a `&mut`:
 
@@ -1189,7 +1198,7 @@ impl<T> Cursor<T> where writable(Self) {
 ```
 
 ```
-`Cursor<usize> over &const` has no method `put`: it is a member only where the `&T` this holds is a `&mut`, and here it is not
+`const Cursor<usize>` has no method `put`: it is a member only where the `&T` this holds is a `&mut`, and here it is not
 ```
 
 A `&T` result into a struct with facts is checked like a `&mut`: the facts
@@ -1830,7 +1839,7 @@ Only `std::option` and `std::result` sit at the library's root; every other file
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`. Every allocating constructor is a pair: the plain one ends in `out of memory`, its `try_` sibling (`Box::try_new`, `Vec::try_with_capacity`, `Vec::try_filled`, `HashMap::try_new`, `Image::try_new`, ...) returns a `Result<_, OutOfMemory>` instead, also for a size past a `usize`; growing (`push`, `reserve`, `insert`) still ends in `out of memory`. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
 | `std::io` | `print` and `eprint` take any `S: StringLike` (a literal, `str`, `String`) and allocate nothing to write it; `panic` |
 | `std::fs`, `std::env` | Each fallible call is a `Result<_, IoError>` (`std::io::io_error`: `"{error}"` prints the system's code, `not_found()`, `timed_out()`, `would_block()`): `read_file(path)` and `read_all(descriptor)` (a `String`), `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `write_executable(path, bytes)`, `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), each `()`; `open_path(path, how)`: the descriptor, `how` an `open_flags::OpenFlags` (`Read`, `ReadWrite`, `Directory`, `Create(mode)` empties or makes, `Append(mode)`), `mode::Mode` the permission bits (`Mode::FILE` `rw-r--r--`, `Mode::EXECUTABLE`); `path::Path { text }` has these as methods (`open` gives a `file::File`, `Write`, `read_to_end`, `close()` its `Result<(), IoError>`; `read`, `write`, `append`, `is_file`, `is_directory`, `list`); `file_size(path)`: a `u64` from `stat`, following a link (a directory gives `stat`'s size for it, not what it holds); `list_directory(path)`: a `Vec<String>` of the names in it, without `.` and `..`, in no order. Where absence is normal, `.to_option()` or `.or(fallback)` says so. `make_directory_path(path)` (`mkdir -p`) is a `bool`, true when `path` is a directory afterwards; `is_file`, `is_directory`; `arguments()` an `Arguments` whose `argument(i)` needs `i < len` proven, `try_argument(i)` an `Option`. On wasm32-wasi and iOS `rename`, `remove`, `list_directory` and `file_size` fail, and on wasm32-wasi `make_directory_path` |
-| `std::mem::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
+| `std::mem::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len`, held by a `&T`, so `mut Slice<T>` writes its items and `const Slice<T>` never does; `slice[i]`, `try_index`, `slice(from, to)` |
 | `std::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option<String>`: zlib streams (RFC 1950/1951) |
 | `std::mem::zeroed` | `zeroed(count) -> Vec<u8>`: `count` zero bytes, written 16 at a time |
 | `std::hash::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |

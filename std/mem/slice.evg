@@ -1,4 +1,30 @@
+/// A run of `T` somewhere else and how many there are. What it may do to them is told where it
+/// is made: built from a `&mut` it is a `mut Slice<T>` and writes them, built from a `&const` a
+/// `const Slice<T>`, and a `Slice<T>` in a signature takes either and reads.
 type Slice<T> = struct {
-	data: &const array_head(T, n: ideal self.len);
+	data: &array_head(T, n: ideal self.len);
 	len: usize;
 };
+
+impl<T> Slice<T> {
+	/// The item at `at`, which must be proven below `len`; `slice[i]` calls this.
+	method& index(at: usize) -> &T
+		where at < self.len
+		ensures plane(result) == plane(self.data[at])
+	{
+		&self.data[at]
+	}
+
+	/// The item at `at`, or `None` when `at` is past the end.
+	method& try_index(at: usize) -> Option<&T> ensures result is Some <=> at < self.len {
+		if at < self.len { Option<&T>::Some(&self.data[at]) } else { Option<&T>::None() }
+	}
+
+	/// The items from `from` up to `to`, which must be proven in order and inside.
+	method& slice(from: usize, to: usize) -> Slice<T>
+		where from <= to && to <= self.len
+		ensures result.len == to - from
+	{
+		Slice<T> { data: &self.data[from..to], len: to - from }
+	}
+}

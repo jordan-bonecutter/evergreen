@@ -8338,10 +8338,23 @@ impl Evaluator {
 		if unary.operator == DEREF {
 			return self.actual(at);
 		}
-		if unary.operator == SEALED {
+		if unary.operator == SEALED || unary.operator == WRITING {
+			let word = if unary.operator == SEALED { "const" } else { "mut" };
+			let named = self.eval(unary.operand, scope);
+			if named is Type && self.holds(self.types.root(named.id())) {
+				let grant: usize = if unary.operator == SEALED {
+					TypeInfo::CONSTANT
+				} else {
+					TypeInfo::MUTABLE
+				};
+				return Value::Type(self.types.variant(self.types.root(named.id()), grant));
+			}
+			if !(named is Type) {
+				return self.error(at, "`{word}` here goes before a type".into());
+			}
 			return self.error(
 				at,
-				"`const T` is only the pointee of `owned(...)`: `owned(const T)` owns a `T` it may read and free but never write",
+				"`{word} T` says which references a struct that holds a `&T` was built from, and `{self.types.show(named.id())}` holds none{if unary.operator == SEALED { "; `owned(const T)` is the other place `const T` is written" } else { "" }}".into(),
 			);
 		}
 		if unary.operator == CROSSING {

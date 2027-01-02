@@ -841,6 +841,10 @@ impl Parser {
             }
             return wrap(self, &|inner| ExprKind::Ref(mutable, inner));
         }
+        if (self.word("mut") || self.word("const")) && matches!(self.ahead(1), Tok::Ident(_)) {
+            self.at += 1;
+            return self.unary(literals);
+        }
         self.postfix(literals)
     }
 

@@ -1297,10 +1297,11 @@ impl Typing {
 		if to.kind == TypeInfo::UNION {
 			return self.evaluator.types.has_member(want, found);
 		}
+		if from.kind == TypeInfo::STRUCT && from.root == 0 {
+			return to.root == found && to.constant && !to.volatile;
+		}
 		if from.kind == TypeInfo::STRUCT {
-			return from.root != 0
-				&& from.root == self.evaluator.types.root(want)
-				&& from.grant() > to.grant();
+			return from.root == self.evaluator.types.root(want) && from.grant() > to.grant();
 		}
 		if from.kind == TypeInfo::OWNED {
 			return to.kind == TypeInfo::OWNED && !from.constant && to.constant && from.of == to.of;
@@ -1420,6 +1421,8 @@ impl Typing {
 			"this is behind a `&volatile`, a view that is not consistent: it may be read but not written, and an atomic transition is how a write earns consistency"
 		} else if place.sealed {
 			"this is behind an `owned(const …)`: its owner frees it but never writes it, so it cannot be assigned; reads are free"
+		} else if place.perfect {
+			"this is behind a `&T`, which reads where it is taken, so it cannot be assigned: what writes through one takes a `&mut T`, or a `mut` struct where a struct holds it, as `mut Slice<u8>`"
 		} else {
 			"this is behind a `&`, so it cannot be assigned"
 		}

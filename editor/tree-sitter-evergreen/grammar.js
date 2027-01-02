@@ -123,6 +123,7 @@ function expressions(bare) {
     [p + 'operand']: ($) => choice(
       node($, 'unary_expression'),
       node($, 'borrow_expression'),
+      node($, 'form_expression'),
       postfix($),
     ),
 
@@ -154,6 +155,13 @@ function expressions(bare) {
       field('operator', choice('-', '!', '*')),
       field('operand', operand($)),
     ),
+
+    // `mut Slice<T>`, `const Slice<T>`: which references a struct that
+    // holds a `&T` was built from.
+    [name('form_expression')]: ($) => prec(-1, seq(
+      choice($.mutable_specifier, 'const'),
+      field('type', operand($)),
+    )),
 
     [name('borrow_expression')]: ($) => seq(
       '&',
@@ -621,6 +629,7 @@ module.exports = grammar({
 
     _type_operand: ($) => choice(
       alias($._type_borrow, $.borrow_expression),
+      alias($._type_form, $.form_expression),
       $.function_type,
       $._type_postfix,
     ),
@@ -630,6 +639,11 @@ module.exports = grammar({
       optional(choice($.mutable_specifier, 'const', 'volatile')),
       field('value', $._type_operand),
     ),
+
+    _type_form: ($) => prec(-1, seq(
+      choice($.mutable_specifier, 'const'),
+      field('type', $._type_operand),
+    )),
 
     _type_postfix: ($) => choice(
       $.identifier,
