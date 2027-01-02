@@ -13,7 +13,7 @@ use std::{
 
 type Response = struct {
 	status: u16;
-	reason: String;
+	said: String;
 	minor: u8;
 	headers: Headers;
 	body: String;
@@ -85,22 +85,39 @@ fn reason_of(status: u16) -> str {
 	""
 }
 
+/// More than the status line, `Date`, `Content-Length` and `Connection: close` come to.
+const HEAD_ROOM: usize = 192;
+
 impl Response {
 	fn new(status: u16) -> Self where 100 <= status && status <= 999 {
 		Self {
 			status: status,
-			reason: "{reason_of(status)}".into(),
+			said: String::new(),
 			minor: 1,
 			headers: Headers::new(),
 			body: String::new(),
 		}
 	}
 
-	fn text(status: u16, body: str) -> Self where 100 <= status && status <= 999 {
+	/// A response whose body is the text `body` writes: `"{total}"` as well as a `str`. Its one
+	/// field is written as the line it is, which `Headers::add` would only find well formed.
+	fn text<M: StringBuilder>(status: u16, body: M) -> Self where 100 <= status && status <= 999 {
 		let response = Self::new(status);
-		response.headers.add("Content-Type", "text/plain; charset=utf-8");
-		response.body.push_str(body);
+		response.headers.lines.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+		body.write(&mut response.body);
 		response
+	}
+
+	/// Room for the whole response on the wire: its fields and body, and `HEAD_ROOM` for the
+	/// lines a server adds around them.
+	method& room() -> usize {
+		HEAD_ROOM + self.headers.lines.len() + self.body.len()
+	}
+
+	/// The reason phrase: what the peer `said` when this was read off the wire, else the usual
+	/// words for the status.
+	method& reason() -> str {
+		if self.said.len() != 0 { self.said.as_str() } else { reason_of(self.status) }
 	}
 
 	method& has_no_body() -> bool {
@@ -112,15 +129,25 @@ impl Response {
 	}
 
 	method& write_start(to: &mut String) {
-		to.push_str(String::from("HTTP/1.{self.minor} {self.status} {self.reason}\r\n").as_str());
+		"HTTP/1.{self.minor} {self.status} {self.reason()}\r\n".write(to);
 		self.headers.write_unframed(to);
 	}
 
-	method& write_head(to: &mut String) {
-		self.write_start(to);
+	method& write_length(to: &mut String) {
 		if !self.has_no_body() {
-			to.push_str(String::from("Content-Length: {self.body.len()}\r\n").as_str());
+			"Content-Length: {self.body.len()}\r\n".write(to);
 		}
+	}
+
+	/// The head as a server sends it: stamped with `date`, and saying `Connection: close` when
+	/// the connection is `closing` and the response does not say so itself.
+	method& write_head(to: &mut String, date: str, closing: bool) {
+		self.write_start(to);
+		"Date: {date}\r\n".write(to);
+		if closing && self.keeps_alive() {
+			to.push_str("Connection: close\r\n");
+		}
+		self.write_length(to);
 		to.push_str("\r\n");
 	}
 
@@ -131,7 +158,9 @@ impl Response {
 	}
 
 	method& write_to(to: &mut String) {
-		self.write_head(to);
+		self.write_start(to);
+		self.write_length(to);
+		to.push_str("\r\n");
 		self.write_body(to);
 	}
 
@@ -141,12 +170,12 @@ impl Response {
 		let version = if self.minor == 0 { Version::Http10() } else { Version::Http11() };
 		let heading = ready.respond(
 			session,
-			String::from("{self.status} {self.reason}").as_str(),
+			String::from("{self.status} {self.reason()}").as_str(),
 			version,
 		)?;
-		for field in self.headers.fields.iter() {
-			if !is_framing(field.name.as_str()) {
-				heading = heading.add(session, field.name.as_str(), field.value.as_str())?;
+		for field in self.headers.iter() {
+			if !is_framing(field.name) {
+				heading = heading.add(session, field.name, field.value)?;
 			}
 		}
 		if self.has_no_body() {

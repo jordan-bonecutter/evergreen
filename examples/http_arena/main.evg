@@ -1,0 +1,167 @@
+use std::{
+	async::{one_of::OneOf, ready::{Ready, ready}, sleep::sleep},
+	env::try_argument,
+	fs::read_file,
+	http::{
+		asked::Asked,
+		compressed::compressed,
+		response::Response,
+		service::Service,
+		serving::Serving,
+		threaded::{tls::Tls, workers::serve_async},
+	},
+	io::io_error::IoError,
+	json::serde::{decode, encode, read},
+	net::socket_addr_v4::SocketAddrV4,
+	sync::arc::Arc,
+	thread::{available::available_threads, both},
+	tls::identity::Identity,
+	time::{duration::Milliseconds, instant::Instant},
+};
+use {item::Item, listing::Listing, reorder::reorder};
+
+/// The HttpArena entry: the routes of the HTTP/1.1 profiles, plain and over TLS, over the dataset each worker
+/// holds its own copy of.
+type Arena = derive(Clone) struct {
+	items: Vec<Item>;
+};
+
+/// `a + b` of the query, plus the number a body holds.
+fn sum(request: &Asked) -> Option<u64> {
+	let a = u64::parse(request.parameter("a")?)?;
+	let b = u64::parse(request.parameter("b")?)?;
+	if request.body.len == 0 {
+		return Option::Some(a + b);
+	}
+	Option::Some(a + b + u64::parse(request.body.trim())?)
+}
+
+/// `/baseline11?a=1&b=2`: the sum as text.
+fn baseline(request: &Asked) -> Response {
+	let total = sum(request);
+	if total is None {
+		return Response::text(400, "a, b and the body are numbers\n");
+	}
+	Response::text(200, "{total as Some}")
+}
+
+/// `/delay/{ms}`: the number, once that many milliseconds have passed.
+fn waited(ms: i64) -> infer {
+	sleep(Milliseconds { count: ms }.into_nanos()).map(fn(woke: Instant) -> Response {
+		Response::text(200, "{ms}")
+	})
+}
+
+/// `/json/{count}?m={multiplier}`: the first `count` items priced with the multiplier, as JSON,
+/// gzipped for a client that takes it.
+fn listed(items: &Vec<Item>, request: &Asked, count: str) -> Response {
+	let count = usize::parse(count);
+	let multiplier = u64::parse(request.parameter("m").or("1"));
+	if count is None || multiplier is None {
+		return Response::text(400, "the count and m are numbers\n");
+	}
+	let response = Response::new(200);
+	response.headers.add("Content-Type", "application/json");
+	response.body = encode(&Listing::of(items, count as Some, multiplier as Some));
+	compressed(request, response)
+}
+
+/// `POST /json?k=`: the document the body holds with every array reversed and turned `k`
+/// places, as JSON; a body that is no JSON document is refused.
+fn reordered(request: &Asked) -> Response {
+	let k = usize::parse(request.parameter("k").or("0"));
+	let document = decode(request.body);
+	if k is None || document is Err {
+		return Response::text(400, "the body is a JSON document and k a number\n");
+	}
+	let data = document as Ok;
+	reorder(&mut data, k as Some);
+	let response = Response::new(200);
+	response.headers.add("Content-Type", "application/json");
+	response.body = encode(&data);
+	response
+}
+
+/// `POST /echo`: the body, as it came.
+fn echoed(request: &Asked) -> Response {
+	let response = Response::new(200);
+	response.headers.add("Content-Type", "application/octet-stream");
+	response.body = String::from(request.body);
+	response
+}
+
+impl Service for Arena {
+	type Answer = OneOf<Ready<Response>, returnof(waited)>;
+
+	mut method& call(request: &Asked) -> Self::Answer {
+		let path = request.path();
+		if path == "/baseline11" {
+			return Self::Answer::Left(ready(baseline(request)));
+		}
+		if path == "/json" && request.method == "POST" {
+			return Self::Answer::Left(ready(reordered(request)));
+		}
+		if path == "/echo" && request.method == "POST" {
+			return Self::Answer::Left(ready(echoed(request)));
+		}
+		if path.starts_with("/json/") {
+			return Self::Answer::Left(ready(listed(&self.items, request, path.after(6))));
+		}
+		if path.starts_with("/delay/") {
+			let ms = i64::parse(path.after(7));
+			if ms is Some && (ms as Some) >= 0 {
+				return Self::Answer::Right(waited(ms as Some));
+			}
+		}
+		Self::Answer::Left(ready(Response::text(404, "no such page\n")))
+	}
+}
+
+/// The items of the dataset at `path`.
+fn dataset(path: str) -> Result<Vec<Item>, String> {
+	let text = read_file(path).context("cannot read {path}")?;
+	read<Vec<Item>>(text.as_str()).context("{path} is not a list of items")
+}
+
+/// The identity the PEM files `server.crt` and `server.key` under `directory` give a server
+/// that speaks HTTP/1.1, or none when the directory holds no certificate.
+fn identity(directory: str) -> Result<Option<Arc<Identity>>, String> {
+	let certificates = read_file(String::from("{directory}/server.crt").as_str());
+	if certificates is Err {
+		return Result::Ok(Option<Arc<Identity>>::None());
+	}
+	let key = read_file(String::from("{directory}/server.key").as_str()).context(
+		"cannot read {directory}/server.key"
+	)?;
+	let read = Identity::from_pem((certificates as Ok).as_str(), key.as_str()).context(
+		"{directory} does not hold a server's identity"
+	)?;
+	Result::Ok(Option::Some(Arc<Identity>::new(read.speaking("http/1.1"))))
+}
+
+/// `http_arena [address [workers [dataset [secure [certificates]]]]]`: serves `address`,
+/// 0.0.0.0:8080 unless said, on `workers` threads, one for each processor the process may use
+/// unless said; and, when the directory `certificates`, `/certs` unless said, holds
+/// `server.crt` and `server.key`, the same over TLS at `secure`, 0.0.0.0:8081 unless said, on
+/// as many threads again.
+fn main() -> Result<(), String> {
+	let address = SocketAddrV4::parse(try_argument(1).or("0.0.0.0:8080")).context("the address")?;
+	let workers = usize::parse(try_argument(2).or("")).or(available_threads());
+	let arena = Arena { items: dataset(try_argument(3).or("/data/dataset.json"))? };
+	let secure = SocketAddrV4::parse(try_argument(4).or("0.0.0.0:8081")).context("the address")?;
+	let proven = identity(try_argument(5).or("/certs"))?;
+	if proven is None {
+		return serve_async(address, workers, arena, Serving::usual()).context(
+			"cannot serve {address}"
+		);
+	}
+	let secured = Serving::usual().over(Tls { identity: proven as Some });
+	let over_tls = arena.clone();
+	let (plain, sealed) = both(fn() -> Result<(), IoError> {
+		serve_async(address, workers, arena, Serving::usual())
+	}, fn() -> Result<(), IoError> {
+		serve_async(secure, workers, over_tls, secured)
+	});
+	plain.context("cannot serve {address}")?;
+	sealed.context("cannot serve {secure}")
+}

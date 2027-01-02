@@ -1,41 +1,40 @@
 use std::{
-	async::{context::Context, future::Future, spawn::Spawn},
+	async::{context::Context, future::Future},
 	epoll::listener::Listener,
-	http::{
-		connection::Connection, limits::Limits, served::Served, server_task::ServerTask,
-		serving::serving,
-	},
-	time::duration::Nanoseconds,
+	http::turn::Turn,
+	time::{duration::Milliseconds, instant::Instant},
 };
 
-/// The accept loop of `serve_async`: each connection `listener` accepts is spawned as a task
-/// serving it, `room` more before it stops and gives the listener back.
+/// A worker's accept loop: each poll gives the next connection its listener has. After an
+/// error, such as the process being out of descriptors, it rests a moment before it asks again.
 type Accepting = struct {
-	listener: Option<Listener>;
-	limits: Limits;
-	idle: Nanoseconds;
-	room: usize;
+	listener: Listener;
+	resting: Option<Instant>;
 };
+
+impl Accepting {
+	fn on(listener: Listener) -> Self {
+		Self { listener: listener, resting: Option<Instant>::None() }
+	}
+}
 
 impl Future for Accepting {
-	type Out = Spawn<ServerTask, Served>;
+	type Out = Turn;
 
-	mut method& poll(context: &mut Context) -> Option<Spawn<ServerTask, Served>> {
-		if self.listener is None {
+	mut method& poll(context: &mut Context) -> Option<Turn> {
+		if self.resting is Some && context.now < (self.resting as Some) {
+			context.wake_at(self.resting as Some);
 			return Option::None();
 		}
-		if self.room == 0 {
-			return Option::Some(
-				Spawn<ServerTask, Served>::Done(Served::Full(self.listener.take()))
-			);
+		self.resting = Option<Instant>::None();
+		match self.listener.accept(context)? {
+			Ok(stream) => Option::Some(Turn::Accepted(stream)),
+			Err(error) => {
+				self.resting = Option<Instant>::Some(
+					context.now + Milliseconds { count: 10 }.into_nanos()
+				);
+				Option::Some(Turn::Refused(error))
+			}
 		}
-		let accepted = (&mut self.listener as Some).accept(context)?;
-		if accepted is Err {
-			let refused = (self.listener.take(), accepted as Err);
-			return Option::Some(Spawn<ServerTask, Served>::Done(Served::Refused(refused)));
-		}
-		self.room -= 1;
-		let connection = Connection::new(accepted as Ok, self.limits, self.idle);
-		Option::Some(Spawn<ServerTask, Served>::Child(ServerTask::Serving(serving(connection))))
 	}
 }

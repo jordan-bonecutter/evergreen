@@ -85,6 +85,51 @@ ideal fn Montgomery(N: Integer) -> type {
 			self.out(&result)
 		}
 
+		/// `value`, a number of twice the modulus's limbs, as what is left of it by the modulus,
+		/// in Montgomery form: its high half lifted over its low half.
+		method& residue(value: &array(u64, N)) -> array(u64, N) where 2 * self.count <= N {
+			let low: array(u64, N) = [0; N];
+			let high: array(u64, N) = [0; N];
+			for at in 0..self.count {
+				low[at] = value[at];
+				high[at] = value[self.count + at];
+			}
+			let lifted = self.mul(&self.mul(&high, &self.square), &self.square);
+			self.add(&lifted, &self.mul(&low, &self.square))
+		}
+
+		/// `base` to the `exponent`, a secret number of the modulus's limbs; `base` and the
+		/// result are in Montgomery form. Four bits of the exponent at a time: four squarings
+		/// and one product by a power of `base` picked from sixteen by reading all sixteen, so
+		/// neither the steps taken nor the places read tell anything of the exponent.
+		method& power_of(base: &array(u64, N), exponent: &array(u64, N)) -> array(u64, N) {
+			let powers: array(u64, 16 * N) = [0; 16 * N];
+			let power = self.one();
+			for entry in 0..16 {
+				for limb in 0..N {
+					powers[entry * N + limb] = power[limb];
+				}
+				power = self.mul(&power, base);
+			}
+			let result = self.one();
+			for step in 0..8 * self.count {
+				let at = 8 * self.count - 1 - step;
+				for square in 0..4 {
+					result = self.mul(&result, &result);
+				}
+				let digit = (exponent[at / 8] >> (4 * (at % 8)).into_u64()) & 15;
+				let picked: array(u64, N) = [0; N];
+				for entry in 0..16 {
+					let same = 0 - (((entry.into_u64() ^ digit) - 1) >> 63);
+					for limb in 0..self.count {
+						picked[limb] = picked[limb] | (powers[entry * N + limb] & same);
+					}
+				}
+				result = self.mul(&result, &picked);
+			}
+			result
+		}
+
 		/// `a + b` below the modulus.
 		method& add(a: &array(u64, N), b: &array(u64, N)) -> array(u64, N) {
 			let sum = *a;

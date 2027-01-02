@@ -1,122 +1,63 @@
 use std::{
-	json::{json_error::JsonError, member::Member, parser::parse, value::{Value, quote}},
+	json::{
+		json_error::{JsonError, refuse},
+		json_fault::JsonFault,
+		member::Member,
+		parser::{DEPTH, Parser, malformed, number},
+		value::Value,
+		writer::Writer,
+	},
 	result::Result,
-	serde::{data::Data, entry::Entry, field::Field},
+	serde::{
+		data::Data, data_error::DataError, deserialize::Deserialize, field::Field,
+		serialize::Serialize,
+	},
+	utf8::valid,
 };
 
-/// `data` as JSON text: a struct is an object, a variant an object of its one name, a
+/// `value` as JSON text: a struct is an object, a variant an object of its one name, a
 /// sequence, bytes or a map (as `[key, value]` pairs) an array, `Unit` and a float that is
-/// not finite `null`.
-fn encode(data: &Data) -> String {
+/// not finite `null`. The value is walked straight into the text; `Data` is a value too.
+fn encode<T: Serialize>(value: &T) -> String {
 	let text = String::new();
-	write(data, &mut text);
+	write(value, &mut text);
 	text
 }
 
-/// Appends `data` as JSON text to `to`.
-fn write(data: &Data, to: &mut String) {
-	match data {
-		Unit => to.push_str("null"),
-		Bool(flag) => to.push_str(if *flag { "true" } else { "false" }),
-		Unsigned(number) => (*number).format(to),
-		Signed(number) => (*number).format(to),
-		Float(number) => {
-			if *number - *number != 0.0 {
-				to.push_str("null");
-			} else {
-				(*number).format(to);
-			}
-		}
-		Text(text) => quote(text.as_str(), to),
-		Bytes(bytes) => {
-			to.push('[');
-			for at in 0..bytes.len {
-				if at != 0 {
-					to.push(',');
-				}
-				bytes[at].format(to);
-			}
-			to.push(']');
-		}
-		Sequence(items) => {
-			to.push('[');
-			for at in 0..items.len {
-				if at != 0 {
-					to.push(',');
-				}
-				write(&items[at], to);
-			}
-			to.push(']');
-		}
-		Map(entries) => {
-			to.push('[');
-			for at in 0..entries.len {
-				if at != 0 {
-					to.push(',');
-				}
-				to.push('[');
-				write(&entries[at].key, to);
-				to.push(',');
-				write(&entries[at].value, to);
-				to.push(']');
-			}
-			to.push(']');
-		}
-		Struct(fields) => {
-			to.push('{');
-			for at in 0..fields.len {
-				if at != 0 {
-					to.push(',');
-				}
-				quote(fields[at].name.as_str(), to);
-				to.push(':');
-				write(&fields[at].value, to);
-			}
-			to.push('}');
-		}
-		Variant(tagged) => {
-			to.push('{');
-			quote(tagged.name.as_str(), to);
-			to.push(':');
-			write(tagged.value.get(), to);
-			to.push('}');
-		}
+/// Writes `value` as JSON text to `to`.
+fn write<T: Serialize, S: Sink>(value: &T, to: &mut S) {
+	let writer = Writer<S>::new(to);
+	value.serialize_into(&mut writer);
+}
+
+/// The `T` JSON `text` holds, read straight out of the text: a field the type does not have
+/// is passed over, and text after the value is malformed.
+fn read<T: Deserialize>(text: str) -> Result<T, DataError> {
+	if !valid(text) {
+		return Result::Err(
+			DataError::Malformed("{JsonError { kind: JsonFault::NotUtf8(), at: 0 }}".into())
+		);
 	}
+	let parser = Parser::over(text);
+	let value = T::deserialize_from(&mut parser)?;
+	malformed(parser.ended())?;
+	Result::Ok(value)
 }
 
 /// The data JSON `text` holds: an object is a struct (a variant reads as the struct of its
 /// one name), an array a sequence, a whole number `Unsigned` or `Signed` when it fits 64
 /// bits and any other number `Float`, `null` `Unit`.
 fn decode(text: str) -> Result<Data, JsonError> {
-	let parsed = parse(text)?;
-	Result::Ok(data_of(&parsed))
-}
-
-fn whole(digits: str) -> bool {
-	for at in 0..digits.len {
-		let byte = digits.data[at];
-		if byte == '.' || byte == 'e' || byte == 'E' {
-			return false;
-		}
+	if !valid(text) {
+		return refuse<Data>(JsonFault::NotUtf8(), 0);
 	}
-	true
+	let parser = Parser::over(text);
+	let data = parser.datum(DEPTH)?;
+	parser.ended()?;
+	Result::Ok(data)
 }
 
-fn number(digits: str) -> Data {
-	if whole(digits) && digits.len != 0 && digits.data[0] == '-' {
-		let signed = i64::parse(digits);
-		if signed is Some {
-			return Data::Signed(signed as Some);
-		}
-	} else if whole(digits) {
-		let unsigned = u64::parse(digits);
-		if unsigned is Some {
-			return Data::Unsigned(unsigned as Some);
-		}
-	}
-	Data::Float(f64::parse(digits).or(0.0))
-}
-
+/// `value` as the data it stands for, as `decode` reads its text.
 fn data_of(value: &Value) -> Data {
 	match value {
 		Null => Data::Unit(),

@@ -1,9 +1,11 @@
-/// Why data did not decode as a type. Names are the type's own, so a caller can match on them.
+/// Why data did not decode as a type. Names are the type's own, so a caller can match on them;
+/// `Malformed` is input that is not its format at all, in the format's own words.
 type DataError = pattern {
 	Missing(str),
 	Wrong((str, str)),
 	Unknown((str, String)),
 	Broken((str, str)),
+	Malformed(String),
 };
 
 impl DataError {
@@ -31,13 +33,20 @@ impl Format for DataError {
 	method& format<S: Sink>(to: &mut S) {
 		match self {
 			Missing(field) => to.push_str(String::from("`{*field}` is missing").as_str()),
-			Wrong(what) => to.push_str(String::from("`{what.0}` is not {what.1}").as_str()),
+			Wrong(what) => {
+				if what.0.len == 0 {
+					to.push_str(String::from("the value is not {what.1}").as_str());
+				} else {
+					to.push_str(String::from("`{what.0}` is not {what.1}").as_str());
+				}
+			}
 			Unknown(what) => to.push_str(
 				String::from("`{what.0}` has no variant `{what.1}`").as_str()
 			),
 			Broken(what) => to.push_str(
 				String::from("the decoded `{what.0}` breaks its fact `{what.1}`").as_str()
 			),
+			Malformed(why) => to.push_str(why.as_str()),
 		}
 	}
 }

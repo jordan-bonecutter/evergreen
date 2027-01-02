@@ -1,0 +1,132 @@
+use std::{
+	async::{executor::Executor, task::Task},
+	epoll::{Epoll, listener::Listener},
+	http::{
+		accepting::Accepting,
+		asked::Asked,
+		connection::Connection,
+		date::Dated,
+		exchange::refusal,
+		limits::Limits,
+		request_reader::{Framed, dechunk, read_request},
+		response::Response,
+		server_task::ServerTask,
+		service::Service,
+		serving::Serving,
+		transfer_error::TransferError,
+		turn::Turn,
+		welcome::Welcome,
+	},
+	io::io_error::IoError,
+	result::Result,
+};
+
+/// One thread of a server: a listener, the connections it accepted and the service answering
+/// them, all on a reactor of its own, so nothing is shared with the other workers.
+type Worker<S: Service, W: Welcome> = struct {
+	executor: Executor<ServerTask<S::Answer, W::Carried>, Epoll>;
+	service: S;
+	serving: Serving<W>;
+	dated: Dated;
+	chunks: String;
+} where S::Answer::Out == Response;
+
+impl<S, W> Worker<S, W> {
+	fn new(listener: Listener, service: S, serving: Serving<W>) -> Result<Self, IoError> {
+		let executor = Executor<ServerTask<S::Answer, W::Carried>, Epoll>::new(Epoll::new()?);
+		let dated = Dated::at(executor.context.now);
+		executor.spawn(ServerTask<S::Answer, W::Carried>::Accepting(Accepting::on(listener)));
+		Result::Ok(Self {
+			executor: executor,
+			service: service,
+			serving: serving,
+			dated: dated,
+			chunks: String::new(),
+		})
+	}
+
+	/// Does what the task filed under `task` came back for, and has it polled again.
+	mut method& take(task: Task, turn: Turn) {
+		match turn {
+			Accepted(stream) => {
+				let connection = Connection<S::Answer, W::Carried>::new(
+					self.serving.welcome.welcome(stream),
+					self.serving.idle,
+				);
+				self.executor.spawn(ServerTask<S::Answer, W::Carried>::Serving(connection));
+			}
+			Refused(error) => {}
+			Received => self.serve(task, Option<Response>::None()),
+			Answered(response) => self.serve(task, Option<Response>::Some(response)),
+			Over => {
+				self.executor.tasks.remove(task);
+				return;
+			}
+		}
+		self.executor.woken.push(task);
+	}
+
+	/// Hands the connection filed under `task` what it came back for: the response it was
+	/// `answered` with, written, or else its service's answer to the request it received.
+	mut method& serve(task: Task, answered: Option<Response>) {
+		let spawned = self.executor.tasks.get(task);
+		if spawned is None {
+			return;
+		}
+		let date = self.dated.stamp(self.executor.context.now);
+		let limits = self.serving.limits;
+		match &mut (spawned as Some).future {
+			Accepting(accepting) => {}
+			Serving(connection) => {
+				if answered is Some {
+					connection.send(&answered as Some, date);
+				} else {
+					answer_next<S, W>(
+						connection,
+						&mut self.service,
+						&mut self.chunks,
+						limits,
+						date,
+					);
+				}
+			}
+		}
+	}
+
+	/// Serves until no task is left, which a worker that accepts never reaches.
+	mut method& run() {
+		let turned = self.executor.turn();
+		while turned is Some {
+			let (task, turn) = turned as Some;
+			self.take(task, turn);
+			turned = self.executor.turn();
+		}
+	}
+}
+
+/// Reads the request at the front of what `connection` received and has `service` answer it;
+/// one that is not all there waits for the rest, and bytes that are no request are refused.
+fn answer_next<S: Service, W: Welcome>(
+	connection: &mut Connection<S::Answer, W::Carried>,
+	service: &mut S,
+	chunks: &mut String,
+	limits: Limits,
+	date: str,
+)
+	where S::Answer::Out == Response
+{
+	match read_request(connection.waiting(), limits) {
+		Partial(needed) => connection.needs(needed),
+		Refused(error) => connection.refuse(&refusal(TransferError::Http(error)), date),
+		Whole(read) => {
+			let asked = read.asked;
+			if read.chunked {
+				dechunk(asked.body, chunks);
+				asked.body = chunks.as_str();
+			}
+			let bodiless = asked.method == "HEAD";
+			let answer = service.call(&asked);
+			connection.answer(answer, read.used, read.last, bodiless);
+		}
+	}
+}

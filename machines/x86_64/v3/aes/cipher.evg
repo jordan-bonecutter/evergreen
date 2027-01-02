@@ -1,0 +1,40 @@
+use machine::{cipher_folds, register::*, simd::*, types::*};
+
+const ROUND: Byte = 0xDC;
+const LAST_ROUND: Byte = 0xDD;
+const HALVES_PRODUCT: Byte = 0x44;
+
+ideal fn round_of(opcode: Byte) -> ideal fn(Register, Register, Register) -> list(Byte) {
+	ideal fn(result: Register, state: Register, key: Register) -> list(Byte) {
+		sized(16, LANES, MAP_38, opcode, result, state, key)
+	}
+}
+
+ideal fn halves_product(first: Integer, second: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		sized(16, LANES, MAP_3A, HALVES_PRODUCT, result, a, b)
+			++ [Byte::from(first | (second << 4))]
+	}
+}
+
+fn aes_round(state: u8x16, key: u8x16) -> u8x16
+	= register_op(round_of(ROUND), fold: cipher_folds::round);
+
+fn aes_last_round(state: u8x16, key: u8x16) -> u8x16
+	= register_op(round_of(LAST_ROUND), fold: cipher_folds::last_round);
+
+fn carryless_low(a: u64x2, b: u64x2) -> u64x2
+	= register_op(halves_product(0, 0), fold: cipher_folds::product(0, 0));
+
+fn carryless_high(a: u64x2, b: u64x2) -> u64x2
+	= register_op(halves_product(1, 1), fold: cipher_folds::product(1, 1));
+
+fn carryless_low_high(a: u64x2, b: u64x2) -> u64x2
+	= register_op(halves_product(0, 1), fold: cipher_folds::product(0, 1));
+
+fn carryless_high_low(a: u64x2, b: u64x2) -> u64x2
+	= register_op(halves_product(1, 0), fold: cipher_folds::product(1, 0));

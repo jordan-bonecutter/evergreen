@@ -1,54 +1,21 @@
 use std::{
-	async::{spawning::Spawning, system_reactor::SystemReactor},
 	epoll::listener::Listener,
 	http::{
-		handler::Handler, limits::Limits, served::Served, server_task::ServerTask, serving::serving,
+		response::Response, service::Service, serving::Serving, welcome::Welcome, worker::Worker,
 	},
 	io::io_error::IoError,
-	time::duration::Nanoseconds,
+	result::Result,
 };
 
-/// Serves every connection `listener` accepts with `handler` on one thread: the accept loop is
-/// a task spawning one task per connection, each folding its session's events into requests
-/// answered here. At most `most` tasks run at once; each connection closes after `idle` without
-/// progress. Returns the error accepting gave once nothing else is running.
-fn serve_async<H: Handler>(
+/// Serves the connections `listener` accepts with `service` on this thread, and returns only
+/// the error that kept it from starting.
+fn serve_here<S: Service, W: Welcome>(
 	listener: Listener,
-	handler: &mut H,
-	limits: Limits,
-	idle: Nanoseconds,
-	most: usize,
-) -> IoError {
-	let made = SystemReactor::new();
-	if made is Err {
-		return made as Err;
-	}
-	let executor = Spawning<ServerTask, SystemReactor, Served>::new(made as Ok);
-	executor.spawn(ServerTask::accepting(listener, limits, idle, most.max(2) - 1));
-	let full = Option<Listener>::None();
-	while true {
-		let served = executor.next().expect("a server always has a task or has returned");
-		match served {
-			Asked(asked) => {
-				let (connection, request) = asked;
-				connection.answer(&request, handler.handle(&request));
-				executor.spawn(ServerTask::Serving(serving(connection)));
-			}
-			Parted => {}
-			Full(listener) => {
-				full = Option<Listener>::Some(listener);
-			}
-			Refused(refused) => {
-				let (listener, error) = refused;
-				if executor.len() == 0 {
-					return error;
-				}
-				full = Option<Listener>::Some(listener);
-			}
-		}
-		if full is Some && executor.len() < most {
-			let room = (most - executor.len()).max(2) - 1;
-			executor.spawn(ServerTask::accepting(full.take(), limits, idle, room));
-		}
-	}
+	service: S,
+	serving: Serving<W>,
+) -> Result<(), IoError>
+	where S::Answer::Out == Response
+{
+	Worker<S, W>::new(listener, service, serving)?.run();
+	Result::Ok(())
 }

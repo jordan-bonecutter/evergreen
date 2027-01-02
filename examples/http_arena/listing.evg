@@ -1,0 +1,54 @@
+use item::Item;
+use std::serde::{serialize::Serialize, serializer::Serializer};
+
+/// What `/json/{count}` answers with: the first `count` of `items`, each with what its
+/// quantity costs at its price times `multiplier`. Nothing is copied to make it: it is walked
+/// straight into the response.
+type Listing = struct {
+	items: &const Vec<Item>;
+	count: usize;
+	multiplier: u64;
+} where {
+	fact within = self.count <= self.items.len;
+};
+
+impl Listing {
+	fn of(items: &const Vec<Item>, count: usize, multiplier: u64) -> Self {
+		Self { items: items, count: count.min(items.len), multiplier: multiplier }
+	}
+}
+
+impl Serialize for Listing {
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.begin_struct();
+		to.field("items");
+		to.begin_sequence();
+		for at in 0..self.count {
+			let item = &self.items[at];
+			to.begin_struct();
+			to.field("id");
+			to.unsigned(item.id);
+			to.field("name");
+			to.text(item.name.as_str());
+			to.field("category");
+			to.text(item.category.as_str());
+			to.field("price");
+			to.unsigned(item.price);
+			to.field("quantity");
+			to.unsigned(item.quantity);
+			to.field("active");
+			to.bool(item.active);
+			to.field("tags");
+			item.tags.serialize_into(to);
+			to.field("rating");
+			item.rating.serialize_into(to);
+			to.field("total");
+			to.unsigned(item.price * item.quantity * self.multiplier);
+			to.end_struct();
+		}
+		to.end_sequence();
+		to.field("count");
+		to.unsigned(self.count.into_u64());
+		to.end_struct();
+	}
+}

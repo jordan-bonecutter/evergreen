@@ -1,0 +1,65 @@
+use std::{
+	env::try_argument,
+	fs::read_file,
+	io::{read::Read, write::Write},
+	net::{socket_addr_v4::SocketAddrV4, tcp_listener::TcpListener, tcp_stream::TcpStream},
+	ops::close::abandon,
+	tls::{identity::Identity, server::Server},
+};
+
+/// Takes one connection through its handshake and answers the one request it sends.
+fn serve(stream: TcpStream, identity: &Identity) -> Result<(), String> {
+	let server = Server<TcpStream>::begin(stream);
+	let advanced = server.advance(identity);
+	if advanced is Err {
+		abandon(server);
+		return Result::Err("{advanced as Err}".into());
+	}
+	let suite = server.session.suite();
+	let room: array(u8, 4096) = [0; 4096];
+	let got = server.read(&mut room[0..4096], 4096);
+	if got is Err {
+		abandon(server);
+		return Result::Err("reading failed");
+	}
+	let count = (got as Ok).min(4096);
+	let asked = str { data: &room[0..count], len: count };
+	let line = asked.try_slice(0, asked.find('\r').or(asked.len)).or("");
+	print("{line} with {suite}\n");
+	let body: String = "hello over {suite}\n".into();
+	let answer: String = "HTTP/1.1 200 OK\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}".into();
+	if server.write_all(answer.as_str()) is Some {
+		abandon(server);
+		return Result::Err("the answer was not sent");
+	}
+	let closed = server.session.notify_close();
+	abandon(server);
+	Result::Ok(())
+}
+
+/// `serve PORT CERTIFICATES KEY TURNS`: answers `TURNS` connections on the loopback port, one
+/// after another, as the server the PEM files name, saying what each asked and over which
+/// suite, or why its handshake failed.
+fn main() -> Result<(), String> {
+	let port = u16::parse(try_argument(1).or("0")).or(0);
+	let certificates = read_file(try_argument(2).or("")).context("no certificates")?;
+	let key = read_file(try_argument(3).or("")).context("no key")?;
+	let turns = usize::parse(try_argument(4).or("1")).or(1);
+	let identity = Identity::from_pem(certificates.as_str(), key.as_str())
+		.context("no identity")?
+		.speaking("http/1.1");
+	let listener = TcpListener::bind(SocketAddrV4::loopback(port)).context("cannot listen")?;
+	for turn in 0..turns {
+		match listener.accept() {
+			Ok(stream) => {
+				let served = serve(stream, &identity);
+				if served is Err {
+					print("{served as Err}\n");
+				}
+			}
+			Err(error) => print("cannot accept: {error}\n"),
+		}
+	}
+	abandon(listener);
+	Result::Ok(())
+}

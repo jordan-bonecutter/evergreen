@@ -177,6 +177,19 @@ wide_tests() {
 	done
 	echo "x86_64/v3 tests pass"
 }
+cipher() {
+	./build/stage2 "tests/$1.evg" --machine x86_64/v3/aes --check -o "build/x86_64-v3-aes/$1" &&
+		"build/x86_64-v3-aes/$1" | cmp - "tests/$1.out"
+}
+cipher_tests() {
+	local source name
+	mkdir -p build/x86_64-v3-aes
+	for source in tests/crypto_*.evg tests/tls_*.evg tests/folds.evg tests/byte_order.evg; do
+		name=$(basename "$source" .evg)
+		cached "x86_64-v3-aes/$name" "file tests/$name.out" -- cipher "$name"
+	done
+	echo "x86_64/v3/aes tests pass"
+}
 arm() {
 	./build/stage2 "tests/$1.evg" --machine aarch64 --platform android/aarch64 --check -o "build/aarch64/$1" &&
 		{ [ -z "$2" ] || "$2" "build/aarch64/$1" | cmp - "tests/$1.out"; }
@@ -265,6 +278,10 @@ lacking=
 for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
 done
+plain=$lacking
+for flag in aes pclmulqdq; do
+	grep -qw "$flag" /proc/cpuinfo || plain=$flag
+done
 mkdir -p build/aarch64 build/arm32
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 arm32=$(command -v qemu-arm || command -v qemu-arm-static || true)
@@ -278,6 +295,11 @@ if [ -z "$lacking" ]; then
 	lane wide_tests
 else
 	echo "x86_64/v3 tests skipped: this processor has no $lacking"
+fi
+if [ -z "$plain" ]; then
+	lane cipher_tests
+else
+	echo "x86_64/v3/aes tests skipped: this processor has no $plain"
 fi
 lane arm_compiler "$arm" "$commit"
 lane arm32_compiler "$arm32" "$commit"

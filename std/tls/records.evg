@@ -12,6 +12,11 @@ use std::{
 const MESSAGE_MOST = 1 << 17;
 const CHANGES_MOST = 2;
 
+/// The record layer of a TLS 1.3 connection over `S`: records read and opened, handshake
+/// messages gathered from them, and records sealed into `outbox` until the stream takes them.
+/// `greeting` is the low byte of the version a handshake record goes out under before there
+/// are keys: 1 from a client, whose first record servers of every version must read, and 3
+/// from a server.
 type Records<S: Read + Write> = struct {
 	reader: BufReader<S>;
 	incoming: Option<Protection>;
@@ -19,6 +24,7 @@ type Records<S: Read + Write> = struct {
 	messages: String;
 	outbox: String;
 	changes: usize;
+	greeting: u8;
 };
 
 fn closing(body: str) -> TlsError {
@@ -40,6 +46,7 @@ impl<S> Records<S> {
 			messages: String::new(),
 			outbox: String::new(),
 			changes: 0,
+			greeting: 1,
 		}
 	}
 
@@ -165,7 +172,7 @@ impl<S> Records<S> {
 			} else {
 				self.outbox.push(kind);
 				self.outbox.push(3);
-				self.outbox.push(if kind == HANDSHAKE { 1 } else { 3 });
+				self.outbox.push(if kind == HANDSHAKE { self.greeting } else { 3 });
 				self.outbox.push((piece.len >> 8).into_u8_trunc());
 				self.outbox.push(piece.len.into_u8_trunc());
 				self.outbox.push_str(piece);

@@ -1,0 +1,31 @@
+use std::{
+	http::{asked::Asked, headers::listed, response::Response},
+	str::same_ignoring_case,
+	zlib::gzip::gzip,
+};
+
+/// Whether `request` takes a response body coded as `coding`, which its `Accept-Encoding`
+/// lists without refusing it (`;q=0`).
+fn accepts(request: &Asked, coding: str) -> bool {
+	for field in request.headers() {
+		if same_ignoring_case(field.name, "Accept-Encoding") && listed(field.value, coding) {
+			return true;
+		}
+	}
+	false
+}
+
+/// `response` as `request` would rather have it: its body gzipped, and said to be, when the
+/// request accepts gzip and the response has a body not already coded; else as it is.
+fn compressed(request: &Asked, response: Response) -> Response {
+	if response.body.len() == 0
+		|| response.headers.get("Content-Encoding") is Some
+		|| !accepts(request, "gzip")
+	{
+		return response;
+	}
+	response.body = gzip(response.body.as_str());
+	response.headers.add("Content-Encoding", "gzip");
+	response.headers.add("Vary", "Accept-Encoding");
+	response
+}

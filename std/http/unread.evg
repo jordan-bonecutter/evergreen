@@ -1,0 +1,41 @@
+use std::{http::head::line_of, mem::position::position};
+
+/// The bytes a connection holds, read from the front: `at` counts those already taken, and
+/// `needed` is how many there must be before a read that came up short can succeed.
+type Unread = struct {
+	text: str;
+	at: usize;
+	needed: usize;
+} where {
+	fact inside = self.at <= self.text.len;
+};
+
+impl Unread {
+	fn of(text: str) -> Self {
+		Self { text: text, at: 0, needed: 0 }
+	}
+
+	/// The next line without its ending, or `None` when its end has not come.
+	mut method& line() -> Option<str> ensures self.at >= old(self.at) {
+		let rest = self.text.after(self.at);
+		let end = position(rest, '\n')?;
+		self.at += end + 1;
+		Option::Some(line_of(rest.slice(0, end)))
+	}
+
+	/// The bytes taken since `from` of them had been.
+	method& since(from: usize) -> str where from <= self.at {
+		self.text.slice(from, self.at)
+	}
+
+	/// The next `count` bytes, or `None` when they are not all there.
+	mut method& take(count: usize) -> Option<str> ensures self.at >= old(self.at) {
+		let rest = self.text.after(self.at);
+		if count > rest.len {
+			self.needed = self.at + count;
+			return Option::None();
+		}
+		self.at += count;
+		Option::Some(rest.slice(0, count))
+	}
+}

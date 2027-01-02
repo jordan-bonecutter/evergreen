@@ -1,6 +1,6 @@
 use platform::{
 	epoll::{NON_BLOCKING, NO_DELAY, SET_STATUS, TCP_LEVEL, fcntl},
-	sockets::{setsockopt, INTERNET, IN_PROGRESS},
+	sockets::{receive_into_spare, setsockopt, INTERNET, IN_PROGRESS},
 };
 use std::{
 	async::context::Context,
@@ -64,6 +64,36 @@ impl<A> Stream<A> {
 
 	method& stop_writing() -> Option<IoError> {
 		self.watched.socket.stop_writing()
+	}
+
+	/// Appends what the socket holds to `text`, at most `room` bytes, read straight into the
+	/// storage `text` keeps past its end: how many came, 0 at the end of the peer's bytes.
+	mut method& receive_onto(
+		context: &mut Context,
+		text: &mut String,
+		room: usize,
+	) -> Option<Result<usize, IoError>>
+		where room > 0
+	{
+		text.bytes.reserve(room);
+		let len = text.bytes.len;
+		let count: isize = 0;
+		update text.bytes.initialized_up_to_length by {
+			count = receive_into_spare(
+				self.watched.socket.descriptor,
+				&mut text.bytes.data[len..len + room],
+				room,
+			);
+			if count > 0 {
+				text.bytes.len += count.into_usize();
+			}
+		}
+		let received = if count < 0 {
+			Result<usize, IoError>::Err(IoError::of(count))
+		} else {
+			Result<usize, IoError>::Ok(count.into_usize())
+		};
+		self.watched.settle(context, received)
 	}
 
 	/// The stream as two halves, for a task that reads and another that writes: each is woken

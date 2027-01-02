@@ -1,5 +1,12 @@
-use std::crypto::aes_planes::{blocks, mix_columns, planes, shift_rows, sub_bytes};
+use std::crypto::{
+	aes_planes::{blocks, mix_columns, planes, shift_rows, sub_bytes},
+	rounds::encrypted_by_rounds,
+};
 
+/// AES with a 16 or 32-byte key, four blocks at a time. `keys` holds each round's key as the
+/// machine takes it: its two words where the machine has AES rounds
+/// (`machine::has::AES_ROUNDS`), and otherwise eight planes of bits over four blocks, which
+/// the rounds are then worked out on so that no table is indexed by secret data.
 type Aes = struct {
 	rounds: usize;
 	keys: array(u64, 120);
@@ -39,6 +46,12 @@ impl Aes {
 			}
 		}
 		let keys: array(u64, 120) = [0; 120];
+		if machine::has::AES_ROUNDS {
+			for word in 0..2 * rounds + 2 {
+				keys[word] = u64::read_le(&schedule[8 * word..8 * word + 8]);
+			}
+			return Self { rounds: rounds, keys: keys };
+		}
 		for round in 0..rounds + 1 {
 			let copies: array(u8, 64) = [0; 64];
 			for at in 0..64 {
@@ -52,7 +65,11 @@ impl Aes {
 		Self { rounds: rounds, keys: keys }
 	}
 
+	/// The four blocks of `input`, each encrypted.
 	method& encrypt(input: array(u8, 64)) -> array(u8, 64) {
+		if machine::has::AES_ROUNDS {
+			return encrypted_by_rounds(&self.keys, self.rounds, input);
+		}
 		let q = self.keyed(planes(input), 0);
 		for round in 1..self.rounds {
 			q = self.keyed(mix_columns(shift_rows(sub_bytes(q))), round);

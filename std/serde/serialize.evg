@@ -1,13 +1,26 @@
-use std::serde::data::Data;
+use std::serde::{data::Data, data_builder::DataBuilder, serializer::Serializer};
 
-/// A value written into the data model; `derive(Serialize)` writes `serialize` field by field.
+/// A value that can be written in any format; `derive(Serialize)` writes `serialize_into`
+/// field by field. There are two ways to use it. `serialize_into` walks the value straight
+/// into a `Serializer`, which writes each piece as it is told of it: the way to write a
+/// response or a file, with nothing built in between. `serialize` gives the value whole as
+/// `Data`, a tree to keep, look into or change before it is written: it is the same walk,
+/// into the serializer that builds the tree.
 trait Serialize {
+	/// Walks the value into `to`.
+	method& serialize_into<S: Serializer>(to: &mut S);
+
 	/// The value as data, whole.
-	method& serialize() -> Data;
+	method& serialize() -> Data {
+		let builder = DataBuilder::new();
+		self.serialize_into(&mut builder);
+		builder.finish()
+	}
 }
 
-/// How `derive(Serialize)` writes the field `field`, a `T`: by its `serialize`.
-ideal fn encoder(T: type, field: list(Byte)) -> fn(&T) -> Data {
+/// How `derive(Serialize)` writes the field `field`, a `T`, into an `S`: by its
+/// `serialize_into`.
+ideal fn encoder(T: type, S: type, field: list(Byte)) -> fn(&T, &mut S) {
 	if !implements(T, Serialize) {
 		fail(
 			"`derive(Serialize)`: the field `",
@@ -17,112 +30,155 @@ ideal fn encoder(T: type, field: list(Byte)) -> fn(&T) -> Data {
 			"`, which does not implement `std::serde::serialize::Serialize`",
 		);
 	}
-	fn(value: &T) -> Data { value.serialize() }
+	fn(value: &T, to: &mut S) { value.serialize_into(to) }
 }
 
 impl<T: Serialize> Serialize for Vec<T> {
 	/// A sequence of the items.
-	method& serialize() -> Data {
-		let items = Vec<Data>::new();
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.begin_sequence();
 		for i in 0..self.len {
-			items.push(self[i].serialize());
+			self[i].serialize_into(to);
 		}
-		Data::Sequence(items)
+		to.end_sequence();
 	}
 }
 
 impl Serialize for u8 {
-	method& serialize() -> Data {
-		Data::Unsigned((*self).into_u64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.unsigned((*self).into_u64());
 	}
 }
 
 impl Serialize for u16 {
-	method& serialize() -> Data {
-		Data::Unsigned((*self).into_u64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.unsigned((*self).into_u64());
 	}
 }
 
 impl Serialize for u32 {
-	method& serialize() -> Data {
-		Data::Unsigned((*self).into_u64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.unsigned((*self).into_u64());
 	}
 }
 
 impl Serialize for u64 {
-	method& serialize() -> Data {
-		Data::Unsigned(*self)
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.unsigned(*self);
 	}
 }
 
 impl Serialize for usize {
-	method& serialize() -> Data {
-		Data::Unsigned((*self).into_u64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.unsigned((*self).into_u64());
 	}
 }
 
 impl Serialize for i8 {
-	method& serialize() -> Data {
-		Data::Signed((*self).into_i64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.signed((*self).into_i64());
 	}
 }
 
 impl Serialize for i16 {
-	method& serialize() -> Data {
-		Data::Signed((*self).into_i64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.signed((*self).into_i64());
 	}
 }
 
 impl Serialize for i32 {
-	method& serialize() -> Data {
-		Data::Signed((*self).into_i64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.signed((*self).into_i64());
 	}
 }
 
 impl Serialize for i64 {
-	method& serialize() -> Data {
-		Data::Signed(*self)
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.signed(*self);
 	}
 }
 
 impl Serialize for isize {
-	method& serialize() -> Data {
-		Data::Signed((*self).into_i64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.signed((*self).into_i64());
 	}
 }
 
 impl Serialize for bool {
-	method& serialize() -> Data {
-		Data::Bool(*self)
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.bool(*self);
 	}
 }
 
 impl Serialize for f64 {
-	method& serialize() -> Data {
-		Data::Float(*self)
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.float(*self);
 	}
 }
 
 impl Serialize for f32 {
-	method& serialize() -> Data {
-		Data::Float((*self).into_f64())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.float((*self).into_f64());
 	}
 }
 
 impl Serialize for String {
-	method& serialize() -> Data {
-		Data::Text(self.clone())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.text(self.as_str());
 	}
 }
 
 impl Serialize for str {
-	method& serialize() -> Data {
-		Data::Text("{*self}".into())
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		to.text(*self);
 	}
 }
 
 impl Serialize for Data {
-	/// The data itself, so data built by hand sits inside a derived type.
+	/// The data walked as what it stands for, so data built by hand sits inside a derived type.
+	method& serialize_into<S: Serializer>(to: &mut S) {
+		match self {
+			Unit => to.unit(),
+			Bool(flag) => to.bool(*flag),
+			Unsigned(number) => to.unsigned(*number),
+			Signed(number) => to.signed(*number),
+			Float(number) => to.float(*number),
+			Text(text) => to.text(text.as_str()),
+			Bytes(bytes) => to.bytes(bytes),
+			Sequence(items) => {
+				to.begin_sequence();
+				for at in 0..items.len {
+					items[at].serialize_into(to);
+				}
+				to.end_sequence();
+			}
+			Map(entries) => {
+				to.begin_map();
+				for at in 0..entries.len {
+					to.begin_entry();
+					entries[at].key.serialize_into(to);
+					entries[at].value.serialize_into(to);
+					to.end_entry();
+				}
+				to.end_map();
+			}
+			Struct(fields) => {
+				to.begin_struct();
+				for at in 0..fields.len {
+					to.field(fields[at].name.as_str());
+					fields[at].value.serialize_into(to);
+				}
+				to.end_struct();
+			}
+			Variant(tagged) => {
+				to.begin_variant(tagged.name.as_str());
+				tagged.value.get().serialize_into(to);
+				to.end_variant();
+			}
+		}
+	}
+
+	/// The data itself.
 	method& serialize() -> Data {
 		self.clone()
 	}

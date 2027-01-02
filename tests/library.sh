@@ -11,10 +11,11 @@ if [ -n "$links" ]; then
 	exit 1
 fi
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
+CIPHER='/std/crypto/rounds\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|callbacks|env|field|frame|global|loader|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/(android|parts/gles)/[a-z_]+\.evg$'
 LINUX='/std/(net|epoll|http|wayland|audio/pulse|process|ui/desktop_font)/|/std/tls/(connect|handshaking)\.evg$|/std/mem/shared_memory\.evg$|/std/web/serve\.evg$'
-STATIC='/std/(sync/channel|region|kernel|async/threaded)/|/std/sync/mutex\.evg$|/std/thread/'
+STATIC='/std/(sync/channel|region|kernel|async/threaded|http/threaded)/|/std/sync/mutex\.evg$|/std/thread/'
 WEB='/std/(ui|html|download|event_field)/'
 OBJC='/std/objc/'
 LOADER='/platforms/x86_64-linux/(loader|library|egl|gbm)\.evg$|/platforms/parts/(gles|renderbuffer)/'
@@ -54,17 +55,18 @@ library() {
 	} | sort -u | grep -Ev "$3")
 	cached "library/$1 on $2" -- verified "$1" "$2" $files
 }
-library x86_64 x86_64-linux "$WEB|$JNI|$WIDE|$OBJC"
-library x86_64/v3 x86_64-linux "$WEB|$JNI|$OBJC"
-library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC|$LOADER"
-library aarch64 android/aarch64 "$X11|$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC"
-library aarch64/shared android/aarch64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC"
-library x86_64/shared android/x86_64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC"
-library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$ZONEINFO"
-library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$ZONEINFO"
-library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
-library x86_64 x86_64-windows "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
-library arm32 arm32-linux "$WEB|$JNI|$WIDE|$OBJC"
+library x86_64 x86_64-linux "$WEB|$JNI|$WIDE|$OBJC|$CIPHER"
+library x86_64/v3 x86_64-linux "$WEB|$JNI|$OBJC|$CIPHER"
+library x86_64/v3/aes x86_64-linux "$WEB|$JNI|$OBJC"
+library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC|$LOADER|$CIPHER"
+library aarch64 android/aarch64 "$X11|$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC|$CIPHER"
+library aarch64/shared android/aarch64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC|$CIPHER"
+library x86_64/shared android/x86_64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC|$CIPHER"
+library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$ZONEINFO|$CIPHER"
+library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$ZONEINFO|$CIPHER"
+library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$CIPHER"
+library x86_64 x86_64-windows "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC|$CIPHER"
+library arm32 arm32-linux "$WEB|$JNI|$WIDE|$OBJC|$CIPHER"
 shadowed() {
 	local platform
 	for platform in $(printf '%s\n' "${platforms[@]}" | sort -u); do

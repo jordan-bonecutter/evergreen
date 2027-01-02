@@ -2,7 +2,9 @@ use std::crypto::{aes::Aes, ghash::Ghash};
 
 const TAG = 16;
 
-/// AES-GCM (NIST SP 800-38D) with a 16 or 32-byte key, bitsliced so no table is indexed by secret data.
+/// AES-GCM (NIST SP 800-38D) with a 16 or 32-byte key. No table is indexed by secret data: the
+/// machine's own AES rounds and carry-less multiply where it has them, and bit planes and
+/// whole-number products where it does not.
 type AesGcm = struct {
 	cipher: Aes;
 	hash_key: array(u8, 16);
@@ -45,24 +47,39 @@ impl AesGcm {
 		Option::Some(self.counted(nonce, text))
 	}
 
+	/// The key stream of the four blocks counted `first` and after under `nonce`.
 	method& counters(nonce: str, first: u32) -> array(u8, 64) where nonce.len == 12 {
 		let blocks: array(u8, 64) = [0; 64];
+		let head = u64::read_le(&nonce.data[0..8]);
+		let tail = u32::read_le(&nonce.data[8..12]);
 		for block in 0..4 {
-			for at in 0..12 {
-				blocks[16 * block + at] = nonce.data[at];
-			}
-			let count = first + block.into_u32();
-			for at in 0..4 {
-				blocks[16 * block + 12 + at] = (count >> (24 - 8 * at).into_u32()).into_u8_trunc();
-			}
+			head.write_le(&mut blocks[16 * block..16 * block + 8]);
+			tail.write_le(&mut blocks[16 * block + 8..16 * block + 12]);
+			(first + block.into_u32()).write_be(&mut blocks[16 * block + 12..16 * block + 16]);
 		}
 		self.cipher.encrypt(blocks)
 	}
 
 	method& counted(nonce: str, bytes: str) -> String where nonce.len == 12 {
 		let out = String::new();
+		out.bytes.reserve(bytes.len + TAG);
 		let at: usize = 0;
 		let next: u32 = 2;
+		fact inside = at <= bytes.len;
+		while bytes.len - at >= 64 {
+			let stream = self.counters(nonce, next);
+			let mixed: array(u8, 64) = [0; 64];
+			for block in 0..4 {
+				let from = 16 * block;
+				let plain = u8x16::read_le(&bytes.data[at + from..at + from + 16]);
+				(plain ^ u8x16::read_le(&stream[from..from + 16])).write_le(
+					&mut mixed[from..from + 16]
+				);
+			}
+			out.push_str(str { data: &mixed[0..64], len: 64 });
+			at += 64;
+			next += 4;
+		}
 		while at < bytes.len {
 			let stream = self.counters(nonce, next);
 			let take = (bytes.len - at).min(64);

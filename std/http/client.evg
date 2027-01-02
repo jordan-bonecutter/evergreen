@@ -64,12 +64,8 @@ fn ask(method: str, link: str, headers: &Headers, body: str) -> Result<Response,
 	if !is_token(method) {
 		return refused(HttpWireError::BadStartLine());
 	}
-	for at in 0..headers.fields.len {
-		if !is_token(headers.fields[at].name.as_str())
-			|| !is_value(headers.fields[at].value.as_str())
-		{
-			return refused(HttpWireError::BadHeader());
-		}
+	if headers.flawed {
+		return refused(HttpWireError::BadHeader());
 	}
 	let parsed = Url::parse(link);
 	if parsed is Err {
@@ -87,8 +83,8 @@ fn ask(method: str, link: str, headers: &Headers, body: str) -> Result<Response,
 	if headers.get("Connection") is None {
 		request.headers.add("Connection", "close");
 	}
-	for at in 0..headers.fields.len {
-		request.headers.add(headers.fields[at].name.as_str(), headers.fields[at].value.as_str());
+	for field in headers.iter() {
+		request.headers.add(field.name, field.value);
 	}
 	request.body.push_str(body);
 	send_to(request, address as Some, Limits::usual())

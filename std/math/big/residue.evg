@@ -9,15 +9,25 @@ fn negated_inverse(odd: u64) -> u64 {
 	(0 - inverse) & LIMB_MASK
 }
 
-/// Takes the `count` limbs of `modulus` from `value` with `top` above it once when that leaves no borrow.
+/// Takes the `count` limbs of `modulus` from `value` with `top`, 0 or 1, above it once when
+/// that leaves no borrow. The same steps are taken whether it does or not, so how long it takes
+/// tells nothing of the numbers.
 fn reduce_in(
 	value: &mut array_head(u64, n: ideal count),
 	top: u64,
 	modulus: &array_head(u64, n: ideal count),
 	count: usize,
 ) {
-	if top != 0 || !less(value, modulus, count) {
-		sub_in(value, modulus, count, count);
+	let below: u64 = 0;
+	for at in 0..count {
+		below = (value[at] - modulus[at] - below) >> 63;
+	}
+	let taken = 0 - ((top | (1 - below)) & 1);
+	let borrow: u64 = 0;
+	for at in 0..count {
+		let total = value[at] - (modulus[at] & taken) - borrow;
+		value[at] = total & LIMB_MASK;
+		borrow = total >> 63;
 	}
 }
 
@@ -49,13 +59,32 @@ fn modular_sub_in(
 	modulus: &array_head(u64, n: ideal count),
 	count: usize,
 ) {
-	if sub_in(to, b, count, count) != 0 {
-		add_in(to, modulus, count, count);
+	let added = 0 - sub_in(to, b, count, count);
+	let carry: u64 = 0;
+	for at in 0..count {
+		let total = to[at] + (modulus[at] & added) + carry;
+		to[at] = total & LIMB_MASK;
+		carry = total >> 32;
 	}
 }
 
 /// Writes the Montgomery product `a * b / 2^(32 * count)` below `modulus` into `to` for an odd `modulus`, all of `count` limbs.
 fn montgomery_into(
+	to: &mut array_head(u64, n: ideal count),
+	a: &array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+) where 1 <= count {
+	let words = count / 2;
+	if 1 <= words && words <= WORDS && 2 * words == count {
+		return montgomery_by_words(to, a, b, modulus, count, words);
+	}
+	montgomery_by_limbs(to, a, b, modulus, count);
+}
+
+/// The Montgomery product as `montgomery_into` gives it, a 32-bit limb at a time.
+fn montgomery_by_limbs(
 	to: &mut array_head(u64, n: ideal count),
 	a: &array_head(u64, n: ideal count),
 	b: &array_head(u64, n: ideal count),
@@ -87,6 +116,86 @@ fn montgomery_into(
 		let shifted = (top & LIMB_MASK) + carry;
 		to[count - 1] = shifted & LIMB_MASK;
 		high = higher + (shifted >> 32);
+	}
+	reduce_in(to, high, modulus, count);
+}
+
+/// The most 64-bit words `montgomery_by_words` works on: a modulus of 4096 bits.
+const WORDS: usize = 64;
+
+/// The `count` 32-bit limbs at `limbs`, two to a word.
+fn paired(limbs: &array_head(u64, n: ideal 2 * words), words: usize) -> array(u64, WORDS)
+	where words <= WORDS
+{
+	let pairs: array(u64, WORDS) = [0; WORDS];
+	for at in 0..words {
+		pairs[at] = limbs[2 * at] | limbs[2 * at + 1] << 32;
+	}
+	pairs
+}
+
+/// A number of two words.
+type Pair = struct {
+	low: u64;
+	high: u64;
+};
+
+/// `a * b + c + d`, which cannot overflow two words: the largest such number is `2^128 - 1`.
+fn product_and_two(a: u64, b: u64, c: u64, d: u64) -> Pair {
+	let low = a * b;
+	let high = a.mul_high(b);
+	let sum = low + c;
+	let carried = high + (sum < c).into_u64();
+	let total = sum + d;
+	Pair { low: total, high: carried + (total < d).into_u64() }
+}
+
+/// The Montgomery product as `montgomery_into` gives it, for a `count` of twice `words`,
+/// worked out on 64-bit words: a quarter of the steps. Each word of `b` is multiplied in and
+/// the lowest word of the sum cleared by a multiple of the modulus in one pass, which leaves
+/// the sum a word lower and under twice the modulus. Every step is taken whatever the numbers
+/// are.
+fn montgomery_by_words(
+	to: &mut array_head(u64, n: ideal count),
+	a: &array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+	words: usize,
+)
+	where 1 <= words && words <= WORDS && count == 2 * words
+{
+	let first = paired(a, words);
+	let second = paired(b, words);
+	let over = paired(modulus, words);
+	let inverse: u64 = 1;
+	for step in 0..6 {
+		inverse = inverse * (2 - over[0] * inverse);
+	}
+	inverse = 0 - inverse;
+	let sum: array(u64, WORDS) = [0; WORDS];
+	let high: u64 = 0;
+	for i in 0..words {
+		let factor = second[i];
+		let step = product_and_two(first[0], factor, sum[0], 0);
+		let reducer = step.low * inverse;
+		let carry = step.high;
+		let lowered = product_and_two(reducer, over[0], step.low, 0).high;
+		for j in 1..words {
+			let step = product_and_two(first[j], factor, sum[j], carry);
+			let reduced = product_and_two(reducer, over[j], step.low, lowered);
+			sum[j - 1] = reduced.low;
+			carry = step.high;
+			lowered = reduced.high;
+		}
+		let top = high + carry;
+		let shifted = top + lowered;
+		sum[words - 1] = shifted;
+		high = (top < carry).into_u64() + (shifted < lowered).into_u64();
+	}
+	for at in 0..words {
+		to[2 * at] = sum[at] & LIMB_MASK;
+		to[2 * at + 1] = sum[at] >> 32;
 	}
 	reduce_in(to, high, modulus, count);
 }

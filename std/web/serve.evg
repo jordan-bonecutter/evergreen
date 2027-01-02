@@ -1,30 +1,13 @@
 use std::{
 	epoll::listener::Listener,
-	http::{handler::Handler, limits::Limits},
-	io::io_error::IoError,
+	http::{async_server::serve_here, handled::handled, handler::Handler, serving::Serving},
 	net::socket_addr_v4::SocketAddrV4,
 	result::Result,
-	time::duration::Seconds,
 };
 
-fn serve<H: Handler>(address: SocketAddrV4, handler: &mut H) -> Result<(), String> {
-	let bound = Listener::bind(address);
-	if bound is Err {
-		return Result::Err("cannot listen: {bound as Err}".into());
-	}
-	let listener = bound as Ok;
-	let local = listener.local_addr();
-	if local is Err {
-		return Result::Err("cannot tell the port: {local as Err}".into());
-	}
-	print("listening on {local as Ok}\n");
-	let limits = Limits { head: 1 << 14, body: 1 << 20 };
-	let failed = std::http::async_server::serve_async<H>(
-		listener,
-		handler,
-		limits,
-		Seconds { count: 30 }.into_nanos(),
-		4096,
-	);
-	Result::Err("cannot accept: {failed}".into())
+fn serve<H: Handler>(address: SocketAddrV4, handler: H) -> Result<(), String> {
+	let listener = Listener::bind(address).context("cannot listen")?;
+	let address = listener.local_addr().context("cannot tell the port")?;
+	print("listening on {address}\n");
+	serve_here(listener, handled(handler), Serving::usual()).context("cannot serve")
 }

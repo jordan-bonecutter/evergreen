@@ -1,0 +1,68 @@
+use std::{
+	async::{context::Context, source::Source},
+	epoll::stream::Stream,
+	io::io_error::IoError,
+	result::Result,
+};
+
+/// What a server's connection reads requests from and writes responses to: a socket, or
+/// something that carries the bytes over one, as TLS does. Nothing here waits: what cannot be
+/// done yet is `None`, with the task asked to be woken when it can.
+trait Transport {
+	/// Appends up to `room` of the bytes that came to `text`: how many, 0 when the peer has
+	/// sent its last.
+	mut method& read_onto(
+		context: &mut Context,
+		text: &mut String,
+		room: usize,
+	) -> Option<Result<usize, IoError>>
+		where room > 0;
+
+	/// Takes some of `bytes` to send: how many.
+	mut method& write_some(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>>;
+
+	/// Sees everything `write_some` took onto the socket.
+	mut method& finish(context: &mut Context) -> Option<Result<(), IoError>>;
+
+	/// Asks for the task to be woken when the peer's next bytes come, without looking for any.
+	mut method& await_bytes(context: &mut Context);
+
+	/// Whether a `read_onto` that gave `received` bytes into `room` left nothing waiting, so
+	/// that the next one would find nothing.
+	method& emptied(received: usize, room: usize) -> bool;
+
+	/// Tells the peer nothing more will be written.
+	mut method& end_writing();
+}
+
+impl Transport for Stream {
+	mut method& read_onto(
+		context: &mut Context,
+		text: &mut String,
+		room: usize,
+	) -> Option<Result<usize, IoError>>
+		where room > 0
+	{
+		self.receive_onto(context, text, room)
+	}
+
+	mut method& write_some(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>> {
+		self.send(context, bytes)
+	}
+
+	mut method& finish(context: &mut Context) -> Option<Result<(), IoError>> {
+		Option::Some(Result<(), IoError>::Ok(()))
+	}
+
+	mut method& await_bytes(context: &mut Context) {
+		context.wake_on(Source(self.watched.socket.descriptor), &mut self.watched.watcher);
+	}
+
+	method& emptied(received: usize, room: usize) -> bool {
+		received < room
+	}
+
+	mut method& end_writing() {
+		self.stop_writing();
+	}
+}

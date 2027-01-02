@@ -20,6 +20,19 @@ impl<A> Listener<A> {
 		Result::Ok(Self { watched: Watched::new(socket.kept_unless(failed)?)? })
 	}
 
+	/// Listens on `address` beside every other listener bound to it this way, each getting its
+	/// own share of the connections and holding as many of them not yet accepted as the system
+	/// allows.
+	fn bind_shared(address: A) -> Result<Listener<A>, IoError> {
+		let socket = Socket::stream<A>()?;
+		let failed = socket.share_port();
+		let socket = socket.kept_unless(failed)?;
+		let failed = socket.listen(address);
+		let socket = socket.kept_unless(failed)?;
+		let failed = socket.hold(65535);
+		Result::Ok(Self { watched: Watched::new(socket.kept_unless(failed)?)? })
+	}
+
 	method& local_addr() -> Result<A, IoError> {
 		self.watched.socket.local_addr<A>()
 	}

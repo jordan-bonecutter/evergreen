@@ -13,10 +13,33 @@ fn hex_digit(nibble: u8) -> u8 {
 	if nibble < 10 { '0' + nibble } else { 'a' + (nibble & 15) - 10 }
 }
 
+/// Whether each byte stands for itself inside a JSON string: every one but the quote, the
+/// backslash and the control bytes below the space.
+const PLAIN: array(bool, 256) = plain_bytes();
+
+ideal fn plain_bytes() -> list(Boolean) {
+	let all: list(Boolean) = [];
+	for byte in 0..256 {
+		all = all ++ [byte >= 32 && byte != 34 && byte != 92];
+	}
+	all
+}
+
+/// Writes `text` to `to` as a JSON string: each run of bytes that stand for themselves at
+/// once, and an escape for each byte between the runs.
 fn quote<S: Sink>(text: str, to: &mut S) {
 	to.push('"');
-	for at in 0..text.len {
+	let from: usize = 0;
+	let at: usize = 0;
+	fact ordered = from <= at && at <= text.len;
+	while at < text.len {
 		let byte = text.data[at];
+		at += 1;
+		if PLAIN[byte.into_usize()] {
+			continue;
+		}
+		to.push_str(text.slice(from, at - 1));
+		from = at;
 		if byte == '"' || byte == '\\' {
 			to.push('\\');
 			to.push(byte);
@@ -26,14 +49,13 @@ fn quote<S: Sink>(text: str, to: &mut S) {
 			to.push_str("\\r");
 		} else if byte == '\t' {
 			to.push_str("\\t");
-		} else if byte < ' ' {
+		} else {
 			to.push_str("\\u00");
 			to.push(hex_digit(byte >> 4));
 			to.push(hex_digit(byte & 15));
-		} else {
-			to.push(byte);
 		}
 	}
+	to.push_str(text.slice(from, text.len));
 	to.push('"');
 }
 

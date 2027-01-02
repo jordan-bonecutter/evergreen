@@ -1,15 +1,27 @@
 use std::{
 	json::{json_error::{JsonError, refuse}, json_fault::JsonFault, member::Member, value::Value},
 	result::Result,
+	serde::{
+		data::Data, data_error::DataError, data_reader::WHOLE, deserializer::Deserializer,
+		field::Field,
+	},
 	str::{hex_value, is_digit},
 	utf8::valid,
 };
 
-const DEPTH = 64;
+const DEPTH: usize = 64;
 
+/// A reader of JSON text: what is at `at` is read next. `parse` reads a whole `Value` with it,
+/// and it is the `Deserializer` that reads a type straight out of the text
+/// (`std::json::serde::read`). `opened` is whether an array or object was opened and nothing of it
+/// read yet, so no comma comes before what is read next; `named` is the name read last
+/// when it is in `text` as it reads, and `unescaped` that name when it had an escape in it.
 type Parser = struct {
 	text: str;
 	at: usize;
+	opened: bool;
+	named: Option<str>;
+	unescaped: String;
 };
 
 fn parse(text: str) -> Result<Value, JsonError> {
@@ -20,16 +32,10 @@ fn parse_within(text: str, depth: usize) -> Result<Value, JsonError> {
 	if !valid(text) {
 		return refuse<Value>(JsonFault::NotUtf8(), 0);
 	}
-	let parser = Parser { text: text, at: 0 };
-	let value = parser.value(depth);
-	if value is Err {
-		return value;
-	}
-	parser.skip_space();
-	if parser.at < text.len {
-		return refuse<Value>(JsonFault::Trailing(), parser.at);
-	}
-	value
+	let parser = Parser::over(text);
+	let value = parser.value(depth)?;
+	parser.ended()?;
+	Result::Ok(value)
 }
 
 fn push_scalar(scalar: u32, to: &mut String) {
@@ -72,7 +78,48 @@ fn meaning(escape: u8) -> Option<u8> {
 	Option::None()
 }
 
+/// `read`, malformed text told as a `DataError` in the words of its `JsonError`.
+fn malformed<T>(read: Result<T, JsonError>) -> Result<T, DataError> {
+	read.map_error(fn(error: JsonError) -> DataError { DataError::Malformed("{error}".into()) })
+}
+
+fn number(digits: str) -> Data {
+	let whole = digits.find('.') is None && digits.find('e') is None && digits.find('E') is None;
+	if whole && digits.len != 0 && digits.data[0] == '-' {
+		let signed = i64::parse(digits);
+		if signed is Some {
+			return Data::Signed(signed as Some);
+		}
+	} else if whole {
+		let unsigned = u64::parse(digits);
+		if unsigned is Some {
+			return Data::Unsigned(unsigned as Some);
+		}
+	}
+	Data::Float(f64::parse(digits).or(0.0))
+}
+
 impl Parser {
+	/// A reader at the start of `text`, which is UTF-8.
+	fn over(text: str) -> Self {
+		Self {
+			text: text,
+			at: 0,
+			opened: false,
+			named: Option<str>::None(),
+			unescaped: String::new(),
+		}
+	}
+
+	/// That nothing but space is left.
+	mut method& ended() -> Result<(), JsonError> {
+		self.skip_space();
+		if self.at < self.text.len {
+			return refuse<()>(JsonFault::Trailing(), self.at);
+		}
+		Result::Ok(())
+	}
+
 	method& peek() -> Option<u8> {
 		if self.at < self.text.len {
 			return Option::Some(self.text.data[self.at]);
@@ -121,26 +168,31 @@ impl Parser {
 	}
 
 	mut method& number() -> Result<Value, JsonError> {
+		let digits = self.numeral()?;
+		Result::Ok(Value::Number("{digits}".into()))
+	}
+
+	/// The text of the number here.
+	mut method& numeral() -> Result<str, JsonError> {
 		let from = self.at;
 		self.eat('-');
 		let leading = self.peek().or(0);
 		let count = self.digits();
 		if count == 0 || (leading == '0' && count > 1) {
-			return refuse<Value>(JsonFault::BadNumber(), from);
+			return refuse<str>(JsonFault::BadNumber(), from);
 		}
 		if self.eat('.') && self.digits() == 0 {
-			return refuse<Value>(JsonFault::BadNumber(), from);
+			return refuse<str>(JsonFault::BadNumber(), from);
 		}
 		if self.eat('e') || self.eat('E') {
 			if !self.eat('+') {
 				self.eat('-');
 			}
 			if self.digits() == 0 {
-				return refuse<Value>(JsonFault::BadNumber(), from);
+				return refuse<str>(JsonFault::BadNumber(), from);
 			}
 		}
-		let digits = self.text.try_slice(from, self.at).or("");
-		Result::Ok(Value::Number("{digits}".into()))
+		Result::Ok(self.text.try_slice(from, self.at).or(""))
 	}
 
 	mut method& hex() -> Option<u32> {
@@ -195,7 +247,33 @@ impl Parser {
 		true
 	}
 
+	/// The string that starts at the quote here when it has no escape in it: the bytes
+	/// between its quotes, read where they are. `None`, with nothing passed, for any other.
+	mut method& plain() -> Option<str> {
+		if self.at >= self.text.len {
+			return Option::None();
+		}
+		let from = self.at + 1;
+		let end = from;
+		fact ordered = from <= end && end <= self.text.len;
+		while end < self.text.len && self.text.data[end] != '"' {
+			if self.text.data[end] == '\\' || self.text.data[end] < ' ' {
+				return Option::None();
+			}
+			end += 1;
+		}
+		if end >= self.text.len {
+			return Option::None();
+		}
+		self.at = end + 1;
+		Option::Some(self.text.slice(from, end))
+	}
+
 	mut method& string() -> Result<String, JsonError> {
+		let plain = self.plain();
+		if plain is Some {
+			return Result::Ok("{plain as Some}".into());
+		}
 		self.at += 1;
 		let text = String::new();
 		while true {
@@ -304,5 +382,245 @@ impl Parser {
 			return self.number();
 		}
 		self.failed<Value>(JsonFault::Unexpected())
+	}
+
+	/// That what comes next is not the `kind` asked for: malformed if it is not JSON at all.
+	mut method& unlike<T>(kind: str) -> Result<T, DataError> ensures result is Err {
+		let passed = self.pass(DEPTH);
+		if passed is Err {
+			return Result::Err(DataError::Malformed("{passed as Err}".into()));
+		}
+		Result::Err(DataError::Wrong(("", kind)))
+	}
+
+	/// Whether the array or object the reader is in has another part: passes the comma before
+	/// it, or the `closer`.
+	mut method& another(closer: u8) -> Result<bool, JsonError> {
+		self.skip_space();
+		if self.eat(closer) {
+			self.opened = false;
+			return Result::Ok(false);
+		}
+		if self.opened {
+			self.opened = false;
+			return Result::Ok(true);
+		}
+		if !self.eat(',') {
+			return self.failed<bool>(JsonFault::Unexpected());
+		}
+		Result::Ok(true)
+	}
+
+	/// Reads the name here and the colon after it; `name` gives it until the next is read.
+	mut method& label() -> Result<(), JsonError> {
+		self.skip_space();
+		if self.peek().or(0) != '"' {
+			return self.failed<()>(JsonFault::Unexpected());
+		}
+		self.named = self.plain();
+		if self.named is None {
+			self.unescaped = self.string()?;
+		}
+		self.skip_space();
+		if !self.eat(':') {
+			return self.failed<()>(JsonFault::Unexpected());
+		}
+		Result::Ok(())
+	}
+
+	/// Passes over the value here, at most `room` arrays and objects deep.
+	mut method& pass(room: usize) -> Result<(), JsonError> {
+		self.skip_space();
+		let byte = self.peek().or(0);
+		if byte == '"' {
+			if self.plain() is None {
+				self.string()?;
+			}
+			return Result::Ok(());
+		}
+		if byte == '-' || is_digit(byte) {
+			self.numeral()?;
+			return Result::Ok(());
+		}
+		if byte != '[' && byte != '{' {
+			self.value(0)?;
+			return Result::Ok(());
+		}
+		if room == 0 {
+			return self.failed<()>(JsonFault::TooDeep());
+		}
+		self.at += 1;
+		self.opened = true;
+		let closer: u8 = if byte == '[' { ']' } else { '}' };
+		while self.another(closer)? {
+			if byte == '{' {
+				self.label()?;
+			}
+			self.pass(room - 1)?;
+		}
+		Result::Ok(())
+	}
+
+	/// The value here as data, at most `room` arrays and objects deep: an object is a struct,
+	/// an array a sequence, a whole number `Unsigned` or `Signed` when it fits 64 bits and any
+	/// other number `Float`, `null` `Unit`.
+	mut method& datum(room: usize) -> Result<Data, JsonError> {
+		self.skip_space();
+		let byte = self.peek().or(0);
+		if byte == '"' {
+			return Result::Ok(Data::Text(self.string()?));
+		}
+		if byte == '-' || is_digit(byte) {
+			return Result::Ok(number(self.numeral()?));
+		}
+		if byte == 't' || byte == 'f' {
+			self.value(0)?;
+			return Result::Ok(Data::Bool(byte == 't'));
+		}
+		if byte != '[' && byte != '{' {
+			self.value(0)?;
+			return Result::Ok(Data::Unit());
+		}
+		if room == 0 {
+			return self.failed<Data>(JsonFault::TooDeep());
+		}
+		self.at += 1;
+		self.opened = true;
+		if byte == '[' {
+			let items = Vec<Data>::new();
+			while self.another(']')? {
+				items.push(self.datum(room - 1)?);
+			}
+			return Result::Ok(Data::Sequence(items));
+		}
+		let fields = Vec<Field>::new();
+		while self.another('}')? {
+			self.label()?;
+			let held: String = "{self.name()}".into();
+			fields.push(Field { name: held, value: self.datum(room - 1)? });
+		}
+		Result::Ok(Data::Struct(fields))
+	}
+
+	/// Whether the byte `opener` comes next, passed if so.
+	mut method& opens(opener: u8) -> bool {
+		self.skip_space();
+		self.opened = self.eat(opener);
+		self.opened
+	}
+}
+
+impl Deserializer for Parser {
+	mut method& unit() -> Result<(), DataError> {
+		self.skip_space();
+		if self.peek().or(0) != 'n' {
+			return self.unlike<()>("nothing");
+		}
+		malformed(self.value(0))?;
+		Result::Ok(())
+	}
+
+	mut method& bool() -> Result<bool, DataError> {
+		self.skip_space();
+		let byte = self.peek().or(0);
+		if byte != 't' && byte != 'f' {
+			return self.unlike<bool>("true or false");
+		}
+		malformed(self.value(0))?;
+		Result::Ok(byte == 't')
+	}
+
+	mut method& unsigned() -> Result<u64, DataError> {
+		self.skip_space();
+		if !is_digit(self.peek().or(0)) {
+			return self.unlike<u64>(WHOLE);
+		}
+		let digits = malformed(self.numeral())?;
+		u64::parse(digits).ok_or(DataError::Wrong(("", WHOLE)))
+	}
+
+	mut method& signed() -> Result<i64, DataError> {
+		self.skip_space();
+		let byte = self.peek().or(0);
+		if byte != '-' && !is_digit(byte) {
+			return self.unlike<i64>(WHOLE);
+		}
+		let digits = malformed(self.numeral())?;
+		i64::parse(digits).ok_or(DataError::Wrong(("", WHOLE)))
+	}
+
+	mut method& float() -> Result<f64, DataError> {
+		self.skip_space();
+		let byte = self.peek().or(0);
+		if byte != '-' && !is_digit(byte) {
+			return self.unlike<f64>("a number");
+		}
+		let digits = malformed(self.numeral())?;
+		f64::parse(digits).ok_or(DataError::Wrong(("", "a number")))
+	}
+
+	mut method& text() -> Result<String, DataError> {
+		self.skip_space();
+		if self.peek().or(0) != '"' {
+			return self.unlike<String>("text");
+		}
+		malformed(self.string())
+	}
+
+	mut method& begin_sequence() -> Result<(), DataError> {
+		if !self.opens('[') {
+			return self.unlike<()>("a sequence");
+		}
+		Result::Ok(())
+	}
+
+	mut method& item() -> Result<bool, DataError> {
+		malformed(self.another(']'))
+	}
+
+	mut method& begin_struct() -> Result<(), DataError> {
+		if !self.opens('{') {
+			return self.unlike<()>("a struct");
+		}
+		Result::Ok(())
+	}
+
+	mut method& key() -> Result<bool, DataError> {
+		if !malformed(self.another('}'))? {
+			return Result::Ok(false);
+		}
+		malformed(self.label())?;
+		Result::Ok(true)
+	}
+
+	mut method& variant() -> Result<(), DataError> {
+		if !self.opens('{') {
+			return self.unlike<()>("a variant");
+		}
+		self.opened = false;
+		malformed(self.label())
+	}
+
+	method& name() -> str {
+		if self.named is Some {
+			return self.named as Some;
+		}
+		self.unescaped.as_str()
+	}
+
+	mut method& end_variant() -> Result<(), DataError> {
+		self.skip_space();
+		if !self.eat('}') {
+			return Result::Err(DataError::Wrong(("", "a variant of one name")));
+		}
+		Result::Ok(())
+	}
+
+	mut method& skip() -> Result<(), DataError> {
+		malformed(self.pass(DEPTH))
+	}
+
+	mut method& any() -> Result<Data, DataError> {
+		malformed(self.datum(DEPTH))
 	}
 }

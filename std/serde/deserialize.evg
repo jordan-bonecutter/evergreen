@@ -1,25 +1,33 @@
-use std::{result::Result, serde::{data::Data, data_error::DataError}};
+use std::{
+	result::Result,
+	serde::{
+		data::Data,
+		data_error::DataError,
+		data_reader::{DataReader, WHOLE},
+		deserializer::Deserializer,
+	},
+};
 
-/// A value read back out of the data model; `derive(Deserialize)` writes `deserialize`
-/// field by field, and a decoded value that breaks one of the type's facts is an `Err`.
+/// A value that can be read from any format; `derive(Deserialize)` writes `deserialize_from`
+/// field by field, and a value read that breaks one of the type's facts is an `Err`. There
+/// are two ways to use it. `deserialize_from` reads the value straight out of a
+/// `Deserializer` as it goes through its input: the way to read a request or a file, with
+/// nothing built in between. `deserialize` reads it out of `Data` that is already whole: it is
+/// the same read, from the deserializer that walks the tree.
 trait Deserialize {
+	/// The value that comes next in `from`, or why none does.
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError>;
+
 	/// The value `from` holds, or why it holds none.
-	fn deserialize(from: &Data) -> Result<Self, DataError>;
-}
-
-const WHOLE: str = "a whole number that fits its type";
-
-/// `found`, or that the data is not the `kind` asked for; whoever read a field names it.
-fn wanted<T>(found: Option<T>, kind: str) -> Result<T, DataError> {
-	if found is None {
-		return Result::Err(DataError::Wrong(("", kind)));
+	fn deserialize(from: &Data) -> Result<Self, DataError> {
+		let reader = DataReader::over(from);
+		Self::deserialize_from(&mut reader)
 	}
-	Result::Ok(found as Some)
 }
 
-/// How `derive(Deserialize)` reads the field `field`, a `T`, out of the data that holds it: by
-/// its `deserialize`.
-ideal fn decoder(T: type, field: list(Byte)) -> fn(&Data, str) -> Result<T, DataError> {
+/// How `derive(Deserialize)` reads the field `field`, a `T`, out of a `D`: by its
+/// `deserialize_from`, an error that names no field told of this one.
+ideal fn decoder(T: type, D: type, field: list(Byte)) -> fn(&mut D, str) -> Result<T, DataError> {
 	if !implements(T, Deserialize) {
 		fail(
 			"`derive(Deserialize)`: the field `",
@@ -29,145 +37,136 @@ ideal fn decoder(T: type, field: list(Byte)) -> fn(&Data, str) -> Result<T, Data
 			"`, which does not implement `std::serde::deserialize::Deserialize`",
 		);
 	}
-	fn(from: &Data, name: str) -> Result<T, DataError> {
-		let found = from.get(name);
-		if found is None {
-			return Result::Err(DataError::Missing(name));
-		}
-		T::deserialize(found as Some).map_error(fn(error: DataError) -> DataError {
+	fn(from: &mut D, name: str) -> Result<T, DataError> {
+		T::deserialize_from(from).map_error(fn(error: DataError) -> DataError {
 			error.of_field(name)
 		})
 	}
 }
 
+/// Where `name` is among `names`, looking first at the place `guess`, where it is when the
+/// names come in the order they are declared in; `N` when it is not among them.
+fn position<N: Integer>(names: &array(str, N), guess: usize, name: str) -> usize
+	ensures result <= N
+{
+	if guess < N && names[guess] == name {
+		return guess;
+	}
+	for at in 0..N {
+		if names[at] == name {
+			return at;
+		}
+	}
+	N
+}
+
 impl Deserialize for u8 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_u64()
-				.and_then(fn(number: u64) -> Option<u8> {
-					number.try_into_u8().to_option()
-				}),
-			WHOLE,
-		)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.unsigned()?;
+		number.try_into_u8().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for u16 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_u64()
-				.and_then(fn(number: u64) -> Option<u16> {
-					number.try_into_u16().to_option()
-				}),
-			WHOLE,
-		)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.unsigned()?;
+		number.try_into_u16().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for u32 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_u64()
-				.and_then(fn(number: u64) -> Option<u32> {
-					number.try_into_u32().to_option()
-				}),
-			WHOLE,
-		)
-	}
-}
-
-impl Deserialize for u64 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(from.as_u64(), WHOLE)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.unsigned()?;
+		number.try_into_u32().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for usize {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_u64()
-				.and_then(fn(number: u64) -> Option<usize> {
-					number.try_into_usize().to_option()
-				}),
-			WHOLE,
-		)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.unsigned()?;
+		number.try_into_usize().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for i8 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_i64()
-				.and_then(fn(number: i64) -> Option<i8> {
-					number.try_into_i8().to_option()
-				}),
-			WHOLE,
-		)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.signed()?;
+		number.try_into_i8().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for i16 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_i64()
-				.and_then(fn(number: i64) -> Option<i16> {
-					number.try_into_i16().to_option()
-				}),
-			WHOLE,
-		)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.signed()?;
+		number.try_into_i16().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for i32 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_i64()
-				.and_then(fn(number: i64) -> Option<i32> {
-					number.try_into_i32().to_option()
-				}),
-			WHOLE,
-		)
-	}
-}
-
-impl Deserialize for i64 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(from.as_i64(), WHOLE)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.signed()?;
+		number.try_into_i32().to_option().ok_or(DataError::Wrong(("", WHOLE)))
 	}
 }
 
 impl Deserialize for isize {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(
-			from.as_i64()
-				.and_then(fn(number: i64) -> Option<isize> {
-					number.try_into_isize().to_option()
-				}),
-			WHOLE,
-		)
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		let number = from.signed()?;
+		number.try_into_isize().to_option().ok_or(DataError::Wrong(("", WHOLE)))
+	}
+}
+
+impl Deserialize for u64 {
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.unsigned()
+	}
+}
+
+impl Deserialize for i64 {
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.signed()
 	}
 }
 
 impl Deserialize for f64 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(from.as_f64(), "a number")
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.float()
 	}
 }
 
 impl Deserialize for f32 {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(from.as_f64().map(fn(number: f64) -> f32 { number.into_f32() }), "a number")
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		Result::Ok(from.float()?.into_f32())
 	}
 }
 
 impl Deserialize for bool {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(from.as_bool(), "true or false")
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.bool()
 	}
 }
 
 impl Deserialize for String {
-	fn deserialize(from: &Data) -> Result<Self, DataError> {
-		wanted(from.as_str().map(fn(text: str) -> String { "{text}".into() }), "text")
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.text()
+	}
+}
+
+impl<T: Deserialize> Deserialize for Vec<T> {
+	/// The items of a sequence, each read as a `T`.
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.begin_sequence()?;
+		let read = Vec<T>::new();
+		while from.item()? {
+			read.push(T::deserialize_from(from)?);
+		}
+		Result::Ok(read)
+	}
+}
+
+impl Deserialize for Data {
+	/// Whatever comes next, whole.
+	fn deserialize_from<D: Deserializer>(from: &mut D) -> Result<Self, DataError> {
+		from.any()
 	}
 }

@@ -1,0 +1,310 @@
+use {
+	evaluator::Evaluator,
+	inst::{Inst, close},
+	place::Place,
+	program::Program,
+	purity::Purity,
+	routine::Routine,
+	type_info::TypeInfo,
+};
+
+/// One `Hoist` lifts loads out of loops, routine by routine: a load through a reference the
+/// loop never redefines, in a loop that writes no memory, reads the same bytes every time
+/// round, so it is done once above the loop. A routine is surveyed only once a loop of it
+/// stores nothing and loads something, which few do, so the pass costs a scan of each loop.
+/// The one invariant: a load is lifted only when nothing in its loop could change what it
+/// reads, and only through a reference whose pointee holds every byte read, so the load is
+/// safe even when the loop never runs.
+type Hoist = struct {
+	returns: Vec<bool>;
+	gives: Option<usize>;
+	defined: Vec<usize>;
+	exposed: Vec<bool>;
+	surveyed: bool;
+	purity: Purity;
+};
+
+impl Hoist {
+	fn new(returns: Vec<bool>, gives: Option<usize>) -> Self {
+		Self {
+			returns: returns,
+			gives: gives,
+			defined: Vec<usize>::new(),
+			exposed: Vec<bool>::new(),
+			surveyed: false,
+			purity: Purity::new(),
+		}
+	}
+
+	/// Whether `inst` gives its slot a value: what defines one, but for the operation that
+	/// `gives` a result's second word to its register, which has no slot of its own.
+	method& defining(inst: Inst) -> bool {
+		inst.defines()
+			&& !(inst.kind == Inst::OP && self.gives is Some && (self.gives as Some) == inst.number)
+	}
+
+	/// Counts what defines each slot of `routine` and notes the slots whose address is taken.
+	mut method& survey(routine: &Routine) {
+		self.surveyed = true;
+		self.defined = Vec<usize>::filled(0, routine.slots.len);
+		self.exposed = Vec<bool>::filled(false, routine.slots.len);
+		for slot in 0..routine.slots.len {
+			if routine.slots[slot].incoming is Some {
+				self.defined[slot] += 1;
+			}
+		}
+		for at in 0..routine.insts.len {
+			let inst = routine.insts[at];
+			if self.defining(inst) && inst.to.slot < self.defined.len {
+				self.defined[inst.to.slot] += 1;
+			}
+			if inst.kind == Inst::ADDRESS && inst.from.slot < self.exposed.len {
+				self.exposed[inst.from.slot] = true;
+			}
+		}
+	}
+
+	/// Whether the instructions from `start` to `end` load something and store nothing: no
+	/// store, no call that comes back, and no operation with an effect but the one that
+	/// `gives` a result's second word to its register.
+	mut method& still(
+		evaluator: &mut Evaluator,
+		insts: &Vec<Inst>,
+		start: usize,
+		end: usize,
+	) -> bool
+		where start <= end && end <= insts.len
+	{
+		let loads = false;
+		for at in start..end {
+			let inst = insts[at];
+			let kind = inst.kind;
+			loads = loads || kind == Inst::LOAD;
+			let plain = kind == Inst::LITERAL
+				|| kind == Inst::COPY
+				|| kind == Inst::DATA_ADDRESS
+				|| kind == Inst::LOAD
+				|| kind == Inst::ELEMENT
+				|| kind == Inst::OFFSET
+				|| kind == Inst::SELECT
+				|| kind == Inst::BLOCK
+				|| kind == Inst::LOOP
+				|| kind == Inst::IF
+				|| kind == Inst::ELSE
+				|| kind == Inst::END
+				|| kind == Inst::BRANCH
+				|| kind == Inst::RETURN;
+			let quiet = kind == Inst::OP
+				&& ((self.gives is Some && (self.gives as Some) == inst.number)
+					|| self.purity.quiet(evaluator, inst));
+			let stopping = kind == Inst::CALL
+				&& inst.number < self.returns.len
+				&& !self.returns[inst.number];
+			if !plain && !quiet && !stopping {
+				return false;
+			}
+		}
+		loads
+	}
+
+	/// Whether the instructions from `start` to `end` leave alone every slot whose address
+	/// was taken, which a load through that address would read.
+	method& sheltered(insts: &Vec<Inst>, start: usize, end: usize) -> bool
+		where start <= end && end <= insts.len
+	{
+		for at in start..end {
+			let inst = insts[at];
+			if self.defining(inst)
+				&& (inst.to.slot >= self.exposed.len || self.exposed[inst.to.slot])
+			{
+				return false;
+			}
+		}
+		true
+	}
+
+	/// Whether the loop from `start` to `end` leaves the slot `pointer` as it found it.
+	method& kept(routine: &Routine, pointer: usize, start: usize, end: usize) -> bool
+		where start <= end && end <= routine.insts.len
+	{
+		for at in start..end {
+			let inst = routine.insts[at];
+			if self.defining(inst) && inst.to.slot == pointer {
+				return false;
+			}
+		}
+		true
+	}
+
+	/// How many bytes each pointer is known to reach where the loop opened at `open` begins:
+	/// a load that is always done on the way to the loop, with its pointer not redefined
+	/// since, read bytes that are still there to read just above the loop. Those are the
+	/// loads in the run of instructions before the loop that neither branch nor call nor
+	/// operate, so nothing between them and the loop gave memory back, and the ones the
+	/// loop itself does before anything in it can branch, leave or stop.
+	method& reached(routine: &Routine, open: usize, end: usize) -> Vec<Place>
+		where open < end && end <= routine.insts.len
+	{
+		let reached = Vec<Place>::new();
+		let redefined = Vec<usize>::new();
+		let before = open;
+		fact below = before <= open;
+		while before > 0 {
+			before -= 1;
+			let inst = routine.insts[before];
+			if inst.kind >= Inst::OP {
+				break;
+			}
+			if inst.kind == Inst::LOAD
+				&& inst.pointer.offset == 0
+				&& !redefined.contains(&inst.pointer.slot)
+			{
+				reached.push(Place { slot: inst.pointer.slot, offset: inst.offset + inst.size });
+			}
+			if self.defining(inst) {
+				redefined.push(inst.to.slot);
+			}
+		}
+		for at in open + 1..end {
+			let inst = routine.insts[at];
+			if inst.kind >= Inst::OP {
+				break;
+			}
+			if inst.kind == Inst::LOAD && inst.pointer.offset == 0 {
+				reached.push(Place { slot: inst.pointer.slot, offset: inst.offset + inst.size });
+			}
+		}
+		reached
+	}
+
+	/// Whether the type of the slot `pointer` says `count` bytes are there to read through
+	/// it: a reference to a pointee of known size that holds them.
+	method& sized(evaluator: &Evaluator, routine: &Routine, pointer: usize, count: usize) -> bool
+		where pointer < routine.slots.len
+	{
+		let reference = evaluator.types.all.try_index(routine.slots[pointer].ty);
+		if reference is None || (reference as Some).kind != TypeInfo::REF {
+			return false;
+		}
+		let pointee = evaluator.types.all.try_index((reference as Some).of);
+		pointee is Some
+			&& (pointee as Some).state == TypeInfo::SIZED
+			&& (pointee as Some).kind != TypeInfo::ARRAY_HEAD
+			&& count <= (pointee as Some).size
+	}
+
+	/// Whether `load`, in the loop from `start` to `end`, reads the same bytes every time
+	/// round and may be done when the loop never runs: it is the only thing that defines its
+	/// slot, and its pointer is one the loop does not redefine, not volatile, through which
+	/// every byte read is known to be there, by its type or by what the loop `reached`.
+	method& steady(
+		evaluator: &Evaluator,
+		routine: &Routine,
+		reached: &Vec<Place>,
+		load: Inst,
+		start: usize,
+		end: usize,
+	) -> bool
+		where start <= end && end <= routine.insts.len
+	{
+		let pointer = load.pointer.slot;
+		if load.size == 0
+			|| load.pointer.offset != 0
+			|| pointer >= routine.slots.len
+			|| load.to.slot >= self.defined.len
+			|| self.defined[load.to.slot] != 1
+			|| !self.kept(routine, pointer, start, end)
+		{
+			return false;
+		}
+		let reference = evaluator.types.all.try_index(routine.slots[pointer].ty);
+		if reference is Some && (reference as Some).volatile {
+			return false;
+		}
+		if self.sized(evaluator, routine, pointer, load.offset + load.size) {
+			return true;
+		}
+		for i in 0..reached.len {
+			if reached[i].slot == pointer && load.offset + load.size <= reached[i].offset {
+				return true;
+			}
+		}
+		false
+	}
+
+	/// Lifts the steady loads of each still loop of `routine` above it: whether any moved.
+	mut method& lift(evaluator: &mut Evaluator, routine: &mut Routine) -> bool {
+		let at: usize = 0;
+		let moved = false;
+		while at < routine.insts.len {
+			if routine.insts[at].kind != Inst::LOOP {
+				at += 1;
+				continue;
+			}
+			let end = close(&routine.insts, at).min(routine.insts.len);
+			if end <= at || !self.still(evaluator, &routine.insts, at + 1, end) {
+				at += 1;
+				continue;
+			}
+			if !self.surveyed {
+				self.survey(routine);
+			}
+			if !self.sheltered(&routine.insts, at + 1, end) {
+				at += 1;
+				continue;
+			}
+			let reached = self.reached(routine, at, end);
+			let lifted = Vec<Inst>::new();
+			let kept = Vec<Inst>::new();
+			for i in at + 1..end {
+				let inst = routine.insts[i];
+				if inst.kind == Inst::LOAD
+					&& self.steady(evaluator, routine, &reached, inst, at + 1, end)
+				{
+					lifted.push(inst);
+				} else {
+					kept.push(inst);
+				}
+			}
+			if lifted.len == 0 {
+				at += 1;
+				continue;
+			}
+			let output = Vec<Inst>::with_capacity(routine.insts.len);
+			for i in 0..at {
+				output.push(routine.insts[i]);
+			}
+			for i in 0..lifted.len {
+				output.push(lifted[i]);
+			}
+			output.push(routine.insts[at]);
+			for i in 0..kept.len {
+				output.push(kept[i]);
+			}
+			for i in end..routine.insts.len {
+				output.push(routine.insts[i]);
+			}
+			routine.insts = output;
+			moved = true;
+			at += lifted.len + 1;
+		}
+		moved
+	}
+}
+
+/// Lifts loop-invariant loads above their loops in every routine of `program`; `returns`
+/// says which routines come back to their caller. A load lifted out of an inner loop may
+/// then leave the loop around it, so each routine is gone over until nothing moves.
+fn hoist(evaluator: &mut Evaluator, program: &mut Program, returns: Vec<bool>) -> Vec<bool> {
+	let gives = if program.takes == 0 {
+		Option<usize>::None()
+	} else {
+		Option::Some(program.takes + 1)
+	};
+	let hoist = Hoist::new(returns, gives);
+	for index in 0..program.routines.len {
+		hoist.surveyed = false;
+		while hoist.lift(evaluator, &mut program.routines[index]) {}
+	}
+	hoist.returns.take()
+}

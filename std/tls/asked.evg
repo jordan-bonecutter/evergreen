@@ -1,0 +1,171 @@
+use std::{
+	result::Result,
+	tls::{
+		aead::{AES_128_GCM_SHA256, CHACHA20_POLY1305_SHA256},
+		client_hello::X25519,
+		cursor::Cursor,
+		tls_error::{TlsError, refuse},
+	},
+};
+
+/// The signature scheme `rsa_pss_rsae_sha256`, the one this server signs with.
+const RSA_PSS_SHA256: usize = 0x0804;
+
+/// What a ClientHello asks for, as far as a server that speaks TLS 1.3 with X25519 reads it:
+/// the session id to echo, the first of this server's cipher suites the client lists, the
+/// client's X25519 share, whether it lists the group at all (so it can be asked for a share),
+/// whether it takes RSA-PSS signatures, and the protocols it offers with ALPN, each behind its
+/// length byte as the extension holds them.
+type Asked = struct {
+	session: String;
+	suite: Option<u16>;
+	share: Option<array(u8, 32)>;
+	group: bool;
+	signs: bool;
+	protocols: String;
+};
+
+fn lists(list: str, wanted: usize) -> bool {
+	let found = false;
+	let entries = Cursor::new(list);
+	while !entries.done() {
+		let entry = entries.number(2);
+		if entry is None {
+			return false;
+		}
+		found = found || (entry as Some) == wanted;
+	}
+	found
+}
+
+/// The X25519 share in the `shares` a key_share extension lists, `Malformed` when the list is.
+fn shared(shares: str) -> Result<Option<array(u8, 32)>, TlsError> {
+	let entries = Cursor::new(shares);
+	let found = Option<array(u8, 32)>::None();
+	while !entries.done() {
+		let group = entries.number(2);
+		let key = entries.vector(2);
+		if group is None || key is None {
+			return refuse<Option<array(u8, 32)>>(TlsError::Malformed());
+		}
+		let bytes = key as Some;
+		if (group as Some) == X25519.into_usize() && found is None {
+			if bytes.len != 32 {
+				return refuse<Option<array(u8, 32)>>(TlsError::BadParameter());
+			}
+			let share: array(u8, 32) = [0; 32];
+			for at in 0..32 {
+				share[at] = bytes.data[at];
+			}
+			found = Option::Some(share);
+		}
+	}
+	Result::Ok(found)
+}
+
+impl Asked {
+	/// Reads the body of a ClientHello: `NotTls13` for a client that does not offer TLS 1.3,
+	/// `Malformed` for one that is not a ClientHello.
+	fn read(body: str) -> Result<Self, TlsError> {
+		let cursor = Cursor::new(body);
+		let version = cursor.number(2);
+		let random = cursor.take(32);
+		let session = cursor.vector(1);
+		let suites = cursor.vector(2);
+		let compression = cursor.vector(1);
+		if version is None
+			|| random is None
+			|| session is None
+			|| suites is None
+			|| compression is None
+			|| (session as Some).len > 32
+			|| (suites as Some).len % 2 != 0
+		{
+			return refuse<Self>(TlsError::Malformed());
+		}
+		if cursor.done() {
+			return refuse<Self>(TlsError::NotTls13());
+		}
+		let listed = cursor.vector(2);
+		if listed is None || !cursor.done() {
+			return refuse<Self>(TlsError::Malformed());
+		}
+		let offered = suites as Some;
+		let suite = if lists(offered, AES_128_GCM_SHA256.into_usize()) {
+			Option<u16>::Some(AES_128_GCM_SHA256)
+		} else if lists(offered, CHACHA20_POLY1305_SHA256.into_usize()) {
+			Option<u16>::Some(CHACHA20_POLY1305_SHA256)
+		} else {
+			Option<u16>::None()
+		};
+		let asked = Self {
+			session: "{session as Some}".into(),
+			suite: suite,
+			share: Option<array(u8, 32)>::None(),
+			group: false,
+			signs: false,
+			protocols: String::new(),
+		};
+		let modern = false;
+		let extensions = Cursor::new(listed as Some);
+		while !extensions.done() {
+			let kind = extensions.number(2);
+			let data = extensions.vector(2);
+			if kind is None || data is None {
+				return refuse<Self>(TlsError::Malformed());
+			}
+			let inside = Cursor::new(data as Some);
+			let code = kind as Some;
+			if code == 43 {
+				let versions = inside.vector(1);
+				if versions is None || !inside.done() {
+					return refuse<Self>(TlsError::Malformed());
+				}
+				modern = lists(versions as Some, 0x0304);
+			} else if code == 10 {
+				let groups = inside.vector(2);
+				if groups is None || !inside.done() {
+					return refuse<Self>(TlsError::Malformed());
+				}
+				asked.group = lists(groups as Some, X25519.into_usize());
+			} else if code == 13 {
+				let schemes = inside.vector(2);
+				if schemes is None || !inside.done() {
+					return refuse<Self>(TlsError::Malformed());
+				}
+				asked.signs = lists(schemes as Some, RSA_PSS_SHA256);
+			} else if code == 51 {
+				let shares = inside.vector(2);
+				if shares is None || !inside.done() {
+					return refuse<Self>(TlsError::Malformed());
+				}
+				asked.share = shared(shares as Some)?;
+			} else if code == 16 {
+				let protocols = inside.vector(2);
+				if protocols is None || !inside.done() || (protocols as Some).len == 0 {
+					return refuse<Self>(TlsError::Malformed());
+				}
+				asked.protocols = "{protocols as Some}".into();
+			}
+		}
+		if !modern {
+			return refuse<Self>(TlsError::NotTls13());
+		}
+		Result::Ok(asked)
+	}
+
+	/// Whether the client offers `protocol` with ALPN.
+	method& offers(protocol: str) -> bool {
+		let entries = Cursor::new(self.protocols.as_str());
+		while !entries.done() {
+			let entry = entries.vector(1);
+			if entry is None {
+				return false;
+			}
+			if (entry as Some) == protocol {
+				return true;
+			}
+		}
+		false
+	}
+}

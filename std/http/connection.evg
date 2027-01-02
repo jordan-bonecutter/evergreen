@@ -1,155 +1,225 @@
 use std::{
-	async::context::Context,
-	epoll::stream::Stream,
-	http::{
-		exchange::refusal, limits::Limits, ready::Ready, request::Request,
-		request_collector::RequestCollector, response::Response, session::Session,
-		transfer_error::TransferError, want::Want,
-	},
+	async::{context::Context, future::Future},
+	http::{response::Response, transport::transport::Transport, turn::Turn},
 	time::{duration::Nanoseconds, instant::Instant},
 };
 
 const BUFFER = 1 << 14;
 const UNREAD = 1 << 20;
 
-/// A server's `Session` over a stream a reactor watches, folding its events into requests. It
-/// closes after `idle` without progress, and on closing reads on until the peer closes too, at
-/// most `unread` bytes more, so the peer sees the last response rather than a reset. Without
-/// its turn to send (`ready`), lost when a response could not be written, it closes.
-type Connection = struct {
-	stream: Stream;
-	session: Session;
-	ready: Option<Ready>;
-	collector: RequestCollector;
+/// One connection of a server over the transport `T`, as a task of its worker. Each poll takes it as far as it can go
+/// alone and says what it needs next: with bytes `Received`, the worker reads a request from
+/// those `waiting` and hands back the service's answer (`answer`), or says how many bytes the
+/// request still `needs`; that answer's response is `Answered`, and the worker hands it back
+/// written (`send`); `Over` ends it. Requests are answered in the order they came, so a
+/// pipelined one waits for the answer before it. `unread` holds what was received, `read` bytes
+/// of it already answered; `unsent` the responses written, `sent` bytes of them already gone.
+/// Both are given back when the connection has nothing to do, so an idle connection costs its
+/// socket and this struct. It closes after `idle` without progress, not counting the time an
+/// answer takes, and a connection it refused it closes once the peer has.
+type Connection<A: Future, T: Transport> = struct {
+	stream: T;
 	idle: Nanoseconds;
+	unread: String;
+	read: usize;
+	needed: usize;
+	unsent: String;
+	sent: usize;
+	answering: Option<A>;
+	bodiless: bool;
+	closing: bool;
+	refused: bool;
+	parting: bool;
+	drained: bool;
+	resumed: bool;
 	deadline: Option<Instant>;
-	unread: Option<usize>;
-};
+} where A::Out == Response;
 
-impl Connection {
-	fn new(stream: Stream, limits: Limits, idle: Nanoseconds) -> Self {
-		let (session, ready) = Session::server(limits);
+impl<A, T> Connection<A, T> {
+	fn new(stream: T, idle: Nanoseconds) -> Self {
 		Self {
 			stream: stream,
-			session: session,
-			ready: Option<Ready>::Some(ready),
-			collector: RequestCollector::new(),
 			idle: idle,
+			unread: String::new(),
+			read: 0,
+			needed: 0,
+			unsent: String::new(),
+			sent: 0,
+			answering: Option<A>::None(),
+			bodiless: false,
+			closing: false,
+			refused: false,
+			parting: false,
+			drained: true,
+			resumed: true,
 			deadline: Option<Instant>::None(),
-			unread: Option<usize>::None(),
 		}
 	}
 
-	/// Sends `response` to `request`, closing the connection after when either says so.
-	mut method& answer(request: &Request, response: Response) {
-		if !request.keeps_alive() || !response.keeps_alive() {
-			response.headers.set("Connection", "close");
-		}
-		self.send(response);
+	/// The bytes received and not yet answered.
+	method& waiting() -> str {
+		self.unread.as_str().try_after(self.read).or("")
 	}
 
-	/// Writes `response` on the turn to send, which comes back unless it could not be written.
-	mut method& send(response: Response) {
-		if self.ready is Some {
-			self.ready = response.send(&mut self.session, self.ready.take()).to_option();
+	/// Takes the future of the response to the request at the front of those `waiting`, which
+	/// took `used` bytes; `last` when the connection takes no request after it, `bodiless` when
+	/// its response goes without its body, as a `HEAD`'s does.
+	mut method& answer(answer: A, used: usize, last: bool, bodiless: bool) {
+		self.answering = Option<A>::Some(answer);
+		self.read += used;
+		self.needed = 0;
+		self.closing = last;
+		self.bodiless = bodiless;
+		self.deadline = Option<Instant>::None();
+		self.resumed = true;
+	}
+
+	/// Waits for the `count` bytes the request at the front of those `waiting` cannot be whole
+	/// without.
+	mut method& needs(count: usize) {
+		self.needed = count;
+		self.resumed = true;
+	}
+
+	/// Answers the bytes `waiting`, which are no request, with `response`, and takes no more.
+	mut method& refuse(response: &Response, date: str) {
+		self.unread = String::new();
+		self.read = 0;
+		self.bodiless = false;
+		self.closing = true;
+		self.refused = true;
+		self.send(response, date);
+	}
+
+	/// Queues `response` to the request last answered, stamped with `date`; it says
+	/// `Connection: close` when this is the last the connection takes.
+	mut method& send(response: &Response, date: str) {
+		self.closing = self.closing || !response.keeps_alive();
+		self.unsent.bytes.reserve(response.room());
+		response.write_head(&mut self.unsent, date, self.closing);
+		if !self.bodiless {
+			response.write_body(&mut self.unsent);
 		}
+		self.resumed = true;
 	}
 
 	/// `None` while there is time left to wait, having asked to be woken when it runs out.
-	mut method& rest(context: &mut Context) -> Option<Option<Request>> {
+	mut method& rest(context: &mut Context) -> Option<Turn> {
 		if self.deadline is None {
 			self.deadline = Option<Instant>::Some(context.now + self.idle);
 		}
 		if (self.deadline as Some) <= context.now {
-			return Option::Some(Option<Request>::None());
+			return Option::Some(Turn::Over());
 		}
 		context.wake_at(self.deadline as Some);
 		Option::None()
 	}
 
-	/// Meets what the session wants: `Some(false)` when the connection failed.
-	mut method& serve(context: &mut Context, want: Want) -> Option<bool> {
-		if want is Send {
-			let sent = self.stream.send(context, self.session.unsent())?;
+	/// Ends a connection that was refused: says no more is coming, then passes over what the
+	/// peer had still to send until it closes, so the refusal reaches a peer that was mid-request
+	/// where closing at once would reset the connection under it.
+	mut method& part(context: &mut Context) -> Option<Turn> {
+		if !self.parting {
+			self.parting = true;
+			self.stream.end_writing();
+		}
+		while true {
+			self.unread.clear();
+			let received = self.stream.read_onto(context, &mut self.unread, BUFFER);
+			if received is None {
+				return self.rest(context);
+			}
+			if (received as Some) is Err || ((received as Some) as Ok) == 0 {
+				return Option::Some(Turn::Over());
+			}
+		}
+	}
+
+	/// Writes what `unsent` holds: `Some(false)` when the connection failed, `None` while the
+	/// socket has no room.
+	mut method& flush(context: &mut Context) -> Option<bool> {
+		while self.sent < self.unsent.len() {
+			let rest = self.unsent.as_str().after(self.sent);
+			let sent = self.stream.write_some(context, rest)?;
 			if sent is Err {
 				return Option::Some(false);
 			}
-			self.session.sent(sent as Ok);
-		} else {
-			let room: array(u8, BUFFER) = [0; BUFFER];
-			let received = self.stream.watched.receive(context, &mut room[0..BUFFER], BUFFER)?;
-			if received is Err {
-				return Option::Some(false);
-			}
-			let count = (received as Ok).min(BUFFER);
-			if count == 0 {
-				self.session.peer_closed();
-			}
-			self.session.received(str { data: &room[0..count], len: count });
+			self.sent += sent as Ok;
+			self.deadline = Option<Instant>::None();
 		}
-		self.deadline = Option<Instant>::None();
+		if self.unsent.len() != 0 {
+			self.unsent = String::new();
+			self.sent = 0;
+		}
+		if self.stream.finish(context)? is Err {
+			return Option::Some(false);
+		}
 		Option::Some(true)
 	}
 
-	/// Reads and drops what the peer still sends once the last response is out.
-	mut method& part(context: &mut Context) -> Option<Option<Request>> {
-		if self.unread is None {
-			if self.stream.stop_writing() is Some {
-				return Option::Some(Option<Request>::None());
-			}
-			self.unread = Option<usize>::Some(UNREAD);
+	/// Reads what the socket holds into `unread`: `Some(false)` when the peer is gone, `None`
+	/// while there is nothing to read. A read that did not fill its room emptied the socket, so
+	/// the next wait is for its next bytes and no read is spent on finding it empty.
+	mut method& fill(context: &mut Context) -> Option<bool> {
+		if self.read != 0 {
+			self.unread = String::from(self.waiting());
+			self.read = 0;
 		}
-		let left = self.unread as Some;
-		while left != 0 {
-			let room: array(u8, BUFFER) = [0; BUFFER];
-			let received = self.stream.watched.receive(context, &mut room[0..BUFFER], BUFFER);
-			if received is None {
-				self.unread = Option<usize>::Some(left);
-				return Option::None();
-			}
-			let count = (received as Some).or(0);
-			left = if count == 0 { 0 } else { left - count.min(left) };
+		if self.drained {
+			self.stream.await_bytes(context);
+			return Option::None();
 		}
-		Option::Some(Option<Request>::None())
+		let waited = self.stream.read_onto(context, &mut self.unread, BUFFER);
+		if waited is None {
+			self.drained = true;
+			if self.unread.len() == 0 {
+				self.unread = String::new();
+			}
+			return Option::None();
+		}
+		let received = waited as Some;
+		if received is Err || (received as Ok) == 0 {
+			return Option::Some(false);
+		}
+		self.drained = self.stream.emptied(received as Ok, BUFFER);
+		self.deadline = Option<Instant>::None();
+		Option::Some(true)
 	}
+}
 
-	/// The connection is over: parts from the peer, waiting while it may.
-	mut method& over(context: &mut Context) -> Option<Option<Request>> {
-		let parted = self.part(context);
-		if parted is None { self.rest(context) } else { parted }
-	}
+impl<A, T> Future for Connection<A, T> {
+	type Out = Turn;
 
-	/// The next request whole, or `None` once the connection is over; a malformed message is
-	/// refused and ends it.
-	mut method& advance(context: &mut Context) -> Option<Option<Request>> {
+	mut method& poll(context: &mut Context) -> Option<Turn> {
+		if !self.resumed {
+			self.drained = false;
+		}
+		self.resumed = false;
 		while true {
-			if self.ready is None {
-				return self.over(context);
+			if self.answering is Some {
+				let response = (&mut self.answering as Some).poll(context)?;
+				self.answering = Option<A>::None();
+				return Option::Some(Turn::Answered(response));
 			}
-			let next = self.session.next();
-			if next is Err {
-				self.send(refusal(TransferError::Http(next as Err)));
-				continue;
+			if !self.closing && self.waiting().len != 0 && self.waiting().len >= self.needed {
+				return Option::Some(Turn::Received());
 			}
-			match next as Ok {
-				Again(want) => {
-					let served = self.serve(context, want);
-					if served is None {
-						return self.rest(context);
-					}
-					if !(served as Some) {
-						return Option::Some(Option<Request>::None());
-					}
-				}
-				Done(event) => {
-					if event is None {
-						return self.over(context);
-					}
-					let request = self.collector.add(event as Some);
-					if request is Some {
-						return Option::Some(request);
-					}
-				}
+			let flushed = self.flush(context);
+			if flushed is None {
+				return self.rest(context);
+			}
+			if self.refused && (flushed as Some) {
+				return self.part(context);
+			}
+			if self.closing || !(flushed as Some) {
+				return Option::Some(Turn::Over());
+			}
+			let filled = self.fill(context);
+			if filled is None {
+				return self.rest(context);
+			}
+			if !(filled as Some) {
+				return Option::Some(Turn::Over());
 			}
 		}
 	}

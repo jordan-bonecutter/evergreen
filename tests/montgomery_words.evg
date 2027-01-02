@@ -1,0 +1,70 @@
+use std::math::big::residue::{montgomery_by_limbs, montgomery_by_words};
+
+/// The next of a fixed run of 32-bit numbers.
+fn drawn(state: &mut u64) -> u64 {
+	*state = *state * 6364136223846793005 + 1442695040888963407;
+	*state >> 32
+}
+
+fn alike(a: &array(u64, 64), b: &array(u64, 64)) -> bool {
+	for at in 0..64 {
+		if a[at] != b[at] {
+			return false;
+		}
+	}
+	true
+}
+
+/// Works out Montgomery products of drawn numbers under drawn odd moduli of 2 to 64 limbs a
+/// limb at a time and a word at a time, and counts the ones that differ. Every fourth modulus
+/// is all ones and every fourth factor is the modulus less one, where the carries run longest.
+fn main() {
+	let state: u64 = 2027;
+	let wrong: usize = 0;
+	let tried: usize = 0;
+	for words in 1..33 {
+		let count = 2 * words;
+		for round in 0..8 {
+			let modulus: array(u64, 64) = [0; 64];
+			let a: array(u64, 64) = [0; 64];
+			let b: array(u64, 64) = [0; 64];
+			for at in 0..count {
+				modulus[at] = if round % 4 == 3 { 0xffffffff } else { drawn(&mut state) };
+				a[at] = drawn(&mut state);
+				b[at] = drawn(&mut state);
+			}
+			modulus[0] = modulus[0] | 1;
+			modulus[count - 1] = modulus[count - 1] | 0x80000000;
+			a[count - 1] = a[count - 1] & 0x7fffffff;
+			b[count - 1] = b[count - 1] & 0x7fffffff;
+			if round % 4 == 2 {
+				for at in 0..count {
+					a[at] = modulus[at];
+				}
+				a[0] -= 1;
+			}
+			let by_limbs: array(u64, 64) = [0; 64];
+			let by_words: array(u64, 64) = [0; 64];
+			montgomery_by_limbs(
+				&mut by_limbs[0..count],
+				&a[0..count],
+				&b[0..count],
+				&modulus[0..count],
+				count,
+			);
+			montgomery_by_words(
+				&mut by_words[0..count],
+				&a[0..count],
+				&b[0..count],
+				&modulus[0..count],
+				count,
+				words,
+			);
+			tried += 1;
+			if !alike(&by_limbs, &by_words) {
+				wrong += 1;
+			}
+		}
+	}
+	print("{wrong} of {tried} products differ\n");
+}

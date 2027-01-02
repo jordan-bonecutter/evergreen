@@ -1,33 +1,39 @@
 use std::{
-	async::{context::Context, future::Future},
-	http::{connection::Connection, request::Request},
+	http::{limits::Limits, welcome::{Plain, Welcome}},
+	ops::clone::Clone,
+	time::duration::{Nanoseconds, Seconds},
 };
 
-type Serving = struct {
-	connection: Option<Connection>;
+/// How a server treats each connection: the most a request may take, how long a connection
+/// may sit without progress before it is closed, and what it speaks HTTP over, the socket
+/// itself unless said with `over`.
+type Serving<W: Welcome = Plain> = struct {
+	limits: Limits;
+	idle: Nanoseconds;
+	welcome: W;
 };
 
-impl Future for Serving {
-	type Out = Option<(Connection, Request)>;
-
-	mut method& poll(context: &mut Context) -> Option<Option<(Connection, Request)>> {
-		if self.connection is None {
-			return Option::None();
+impl Serving {
+	/// 16 KiB of head, 1 MiB of body, and a minute of idling.
+	fn usual() -> Self {
+		Self {
+			limits: Limits { head: 1 << 14, body: 1 << 20 },
+			idle: Seconds { count: 60 }.into_nanos(),
+			welcome: Plain {},
 		}
-		let connection = self.connection.take();
-		let asked = connection.advance(context);
-		if asked is None {
-			self.connection = Option<Connection>::Some(connection);
-			return Option::None();
-		}
-		let request = asked as Some;
-		if request is None {
-			return Option::Some(Option<(Connection, Request)>::None());
-		}
-		Option::Some(Option<(Connection, Request)>::Some((connection, request as Some)))
 	}
 }
 
-fn serving(connection: Connection) -> Serving {
-	Serving { connection: Option<Connection>::Some(connection) }
+impl<W> Serving<W> {
+	/// The same limits with HTTP spoken over what `welcome` makes of each connection, as
+	/// `std::http::threaded::tls::Tls` makes TLS of it.
+	method over<V: Welcome>(welcome: V) -> Serving<V> {
+		Serving<V> { limits: self.limits, idle: self.idle, welcome: welcome }
+	}
+}
+
+impl<W: Clone> Clone for Serving<W> {
+	method& clone() -> Self {
+		Self { limits: self.limits, idle: self.idle, welcome: self.welcome.clone() }
+	}
 }

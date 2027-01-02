@@ -360,15 +360,15 @@ fn engine_replay() {
 	wanted.push_str(bytes(CLIENT_FINISHED_RECORD).as_str());
 	same(
 		"the client's side of the handshake",
-		client.records.reader.source.sent.as_str(),
+		client.session.records.reader.source.sent.as_str(),
 		encode(wanted.as_str()).as_str(),
 	);
-	client.records.reader.source.sent = String::new();
+	client.session.records.reader.source.sent = String::new();
 	let payload = bytes(APPLICATION_PAYLOAD);
 	client.write_all(payload.as_str());
 	same(
 		"the client's application record",
-		client.records.reader.source.sent.as_str(),
+		client.session.records.reader.source.sent.as_str(),
 		CLIENT_APPLICATION_RECORD,
 	);
 	let received = String::new();
@@ -381,11 +381,11 @@ fn engine_replay() {
 	}
 	same("the server's application data", received.as_str(), APPLICATION_PAYLOAD);
 	print("then the server closed: {got is Ok}\n");
-	client.records.reader.source.sent = String::new();
+	client.session.records.reader.source.sent = String::new();
 	client.notify_close();
 	same(
 		"the client's close_notify",
-		client.records.reader.source.sent.as_str(),
+		client.session.records.reader.source.sent.as_str(),
 		CLIENT_ALERT_RECORD,
 	);
 }
@@ -419,8 +419,8 @@ fn dropped_after_data() {
 		received += got as Ok;
 		got = client.read(&mut room[0..16], 16);
 	}
-	let why = if client.failure is Some {
-		"{client.failure as Some}".into()
+	let why = if client.session.failure is Some {
+		"{client.session.failure as Some}".into()
 	} else {
 		"no failure" as String
 	};
@@ -461,10 +461,10 @@ fn engine_stuttering() {
 	wanted.push_str(bytes(CLIENT_FINISHED_RECORD).as_str());
 	same(
 		"the stuttering client's side of the handshake",
-		client.records.reader.source.sent.as_str(),
+		client.session.records.reader.source.sent.as_str(),
 		encode(wanted.as_str()).as_str(),
 	);
-	client.records.reader.source.sent = String::new();
+	client.session.records.reader.source.sent = String::new();
 	let payload = bytes(APPLICATION_PAYLOAD);
 	let wrote = client.write(payload.as_str());
 	while wrote is Err && (wrote as Err).code == STALLED {
@@ -477,7 +477,7 @@ fn engine_stuttering() {
 	}
 	same(
 		"the stuttering application record",
-		client.records.reader.source.sent.as_str(),
+		client.session.records.reader.source.sent.as_str(),
 		CLIENT_APPLICATION_RECORD,
 	);
 	let received = String::new();
@@ -492,14 +492,14 @@ fn engine_stuttering() {
 	}
 	same("the stuttering server's application data", received.as_str(), APPLICATION_PAYLOAD);
 	print("then the stuttering server closed: {got is Ok}\n");
-	client.records.reader.source.sent = String::new();
+	client.session.records.reader.source.sent = String::new();
 	let closed = client.notify_close();
 	while closed is Err && (closed as Err) is Io && ((closed as Err) as Io).code == STALLED {
 		closed = client.notify_close();
 	}
 	same(
 		"the stuttering client's one close_notify",
-		client.records.reader.source.sent.as_str(),
+		client.session.records.reader.source.sent.as_str(),
 		CLIENT_ALERT_RECORD,
 	);
 }
@@ -529,7 +529,7 @@ fn stuttering_alert() {
 		return;
 	}
 	print(
-		"an alert through stalls: {(done as Err)}, after {client.records.reader.source.stalls} stalls\n"
+		"an alert through stalls: {(done as Err)}, after {client.session.records.reader.source.stalls} stalls\n"
 	);
 }
 
@@ -621,20 +621,20 @@ fn updates(count: usize, jammed: bool) {
 		print("{count} key updates: the handshake failed: {(opened as Err)}\n");
 		return;
 	}
-	client.records.reader.source.sent = String::new();
-	client.records.reader.source.jammed = jammed;
+	client.session.records.reader.source.sent = String::new();
+	client.session.records.reader.source.jammed = jammed;
 	let room: array(u8, 64) = [0; 64];
 	let got = client.read(&mut room[0..64], 64);
-	if got is Err && client.failure is Some {
-		print("{count} key updates: {*client.failure.get()}\n");
+	if got is Err && client.session.failure is Some {
+		print("{count} key updates: {*client.session.failure.get()}\n");
 		return;
 	}
 	print(
-		"{count} key updates, writes jammed {jammed}: read {got.or(0)} bytes, {client.records.outbox.len()} waiting\n"
+		"{count} key updates, writes jammed {jammed}: read {got.or(0)} bytes, {client.session.records.outbox.len()} waiting\n"
 	);
-	client.records.reader.source.jammed = false;
+	client.session.records.reader.source.jammed = false;
 	client.write_all("hi");
-	print("then sent {client.records.reader.source.sent.len()} bytes\n");
+	print("then sent {client.session.records.reader.source.sent.len()} bytes\n");
 }
 
 fn record_at(sent: str, at: usize) -> Option<(u8, String)> {
@@ -674,19 +674,19 @@ fn update_before_data() {
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
 	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now);
 	client.advance(&roots).expect("the RFC handshake");
-	client.records.reader.source.sent = String::new();
-	client.records.reader.source.jammed = true;
+	client.session.records.reader.source.sent = String::new();
+	client.session.records.reader.source.jammed = true;
 	let first = client.write("a");
 	let room: array(u8, 64) = [0; 64];
 	let got = client.read(&mut room[0..64], 64);
-	client.records.reader.source.jammed = false;
-	client.records.reader.source.refusals = 1;
+	client.session.records.reader.source.jammed = false;
+	client.session.records.reader.source.refusals = 1;
 	let stalled = client.write("b");
 	print(
 		"a write while jammed: {first.or(0)}, the read: {got.or(0)}, a write refused once: {stalled is Err}\n"
 	);
 	let second = if stalled is Err { client.write("b") } else { stalled };
-	let sent = client.records.reader.source.sent.as_str();
+	let sent = client.session.records.reader.source.sent.as_str();
 	let traffic = bytes(CLIENT_APPLICATION_TRAFFIC);
 	let secret = traffic.as_str();
 	if secret.len != 32 {
