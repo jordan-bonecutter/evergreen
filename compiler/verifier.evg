@@ -175,7 +175,7 @@ impl Verifier {
 		let stop: usize = usize::MAX;
 		let nearest = end + 1;
 		for i in 0..insts.len {
-			let at = (insts.try_index(i) as Some).at;
+			let at = insts[i].at;
 			if at >= self.probe && at < nearest {
 				nearest = at;
 				stop = i;
@@ -538,12 +538,12 @@ impl Verifier {
 
 	mut method& excused(instance: Object) -> bool {
 		for i in 0..self.walk.suspended.len {
-			if self.one(*(self.walk.suspended.try_index(i) as Some), instance) {
+			if self.one(self.walk.suspended[i], instance) {
 				return true;
 			}
 		}
 		for i in 0..self.walk.holding.len {
-			if self.one(*(self.walk.holding.try_index(i) as Some), instance) {
+			if self.one(self.walk.holding[i], instance) {
 				return true;
 			}
 		}
@@ -601,7 +601,7 @@ impl Verifier {
 
 	method& aliased(region: usize) -> bool {
 		for i in 0..self.walk.viewers.len {
-			let slot = *(self.walk.viewers.try_index(i) as Some);
+			let slot = self.walk.viewers[i];
 			if region >= self.walk.locals
 				&& self.walk.exposed.try_index(slot).or_panic().shared
 				&& self.touching(
@@ -1348,7 +1348,7 @@ impl Verifier {
 
 	mut method& unsure(instance: Object) -> bool {
 		for i in 0..self.walk.suspended.len {
-			let other = *(self.walk.suspended.try_index(i) as Some);
+			let other = self.walk.suspended[i];
 			let far = self.walk.exposed.try_index(other.spot.region).or_panic().remote
 				&& self.walk.exposed.try_index(instance.spot.region).or_panic().remote;
 			if self.lowering.typing.alike(other.ty, instance.ty)
@@ -1419,8 +1419,8 @@ impl Verifier {
 		for i in 0..self.walk.suspended.len {
 			let seen = Vec<usize>::new();
 			found = found
-				|| (self.swept((self.walk.suspended.try_index(i) as Some).spot.region)
-					&& self.mentions(ty, (self.walk.suspended.try_index(i) as Some).ty, &mut seen));
+				|| (self.swept(self.walk.suspended[i].spot.region)
+					&& self.mentions(ty, self.walk.suspended[i].ty, &mut seen));
 		}
 		self.borrows.spilled.clear();
 		found
@@ -1428,7 +1428,7 @@ impl Verifier {
 
 	mut method& is_settled(instance: Object) -> bool {
 		for i in 0..self.walk.settled.len {
-			if self.one((self.walk.settled.try_index(i) as Some).object, instance) {
+			if self.one(self.walk.settled[i].object, instance) {
 				return !self.walk.exposed.try_index(instance.spot.region).or_panic().vague;
 			}
 		}
@@ -1475,7 +1475,7 @@ impl Verifier {
 			return;
 		}
 		for j in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(j) as Some);
+			let cell = self.walk.cells[j];
 			if cell.kind == Cell::TAG
 				&& cell.region == spot.region
 				&& cell.offset == spot.offset
@@ -1857,7 +1857,7 @@ impl Verifier {
 
 	mut method& dwells(run: Spot) -> bool {
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			let within = cell.region == run.region
 				&& (cell.kind != Cell::MAP || self.lowering.typing.sole(cell.ty) == 0);
 			let origin = self.walk.exposed.try_index(cell.region).or_panic().origin;
@@ -1882,7 +1882,7 @@ impl Verifier {
 		}
 		let vacated = true;
 		for i in 0..self.walk.suspended.len {
-			vacated = vacated && self.vacated(*self.walk.suspended.try_index(i).or_panic());
+			vacated = vacated && self.vacated(self.walk.suspended[i]);
 		}
 		if vacated {
 			return;
@@ -1930,7 +1930,7 @@ impl Verifier {
 	mut method& reaches(spot: Spot, ty: usize, far: bool, seen: &mut Vec<Object>) -> bool {
 		let instance = Object { spot: spot, ty: ty };
 		for i in 0..self.walk.suspended.len {
-			let other = *(self.walk.suspended.try_index(i) as Some);
+			let other = self.walk.suspended[i];
 			if self.one(other, instance)
 				|| (self.lowering.typing.alike(other.ty, ty)
 					&& self.mingled(other.spot.region, spot.region))
@@ -1965,7 +1965,7 @@ impl Verifier {
 				}
 			}
 			for i in 0..self.walk.cells.len {
-				let cell = *(self.walk.cells.try_index(i) as Some);
+				let cell = self.walk.cells[i];
 				if far
 					&& cell.within(spot.region, spot.offset, spot.offset + size)
 					&& self.reaches(cell.spot(), cell.ty, far, seen)
@@ -2167,7 +2167,7 @@ impl Verifier {
 		let size = self.lowering.typing.evaluator.types.pointer_size;
 		self.trace(spot, size, self.held(spot));
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			if self.borrows.planes.len == start
 				&& cell.kind == Cell::VALUE
 				&& cell.term == pointer
@@ -2227,7 +2227,7 @@ impl Verifier {
 		}
 		exposure.origin.array.region = home;
 		for i in to + 1..self.walk.exposed.len {
-			if (self.walk.exposed.try_index(i) as Some).origin == exposure.origin {
+			if self.walk.exposed[i].origin == exposure.origin {
 				return i;
 			}
 		}
@@ -2364,7 +2364,7 @@ impl Verifier {
 		let hit = false;
 		let kept: usize = 0;
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			let other = cell.region != region
 				&& cell.kind != Cell::SHARES
 				&& self.walk.exposed.try_index(cell.region).or_panic().shared;
@@ -2426,7 +2426,7 @@ impl Verifier {
 		let hit = false;
 		let kept: usize = 0;
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			let other = cell.kind != Cell::SHARES
 				&& self.walk.exposed.try_index(cell.region).or_panic().shared;
 			if other && last == Walk::FAR {
@@ -2736,7 +2736,7 @@ impl Verifier {
 
 	mut method& contains(spot: Spot, size: usize, whole: usize) {
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			let model = self.model(cell.ty);
 			if cell.kind == Cell::VALUE
 				&& cell.region == spot.region
@@ -2914,7 +2914,7 @@ impl Verifier {
 		self.walk.settled.clear();
 		self.walk.valued = true;
 		for i in 0..self.walk.cells.len {
-			let cell = *self.walk.cells.try_index(i).or_panic();
+			let cell = self.walk.cells[i];
 			let origin = self.walk.exposed.try_index(cell.region).or_panic().origin;
 			if origin.array == run {
 				self.itemize(values, cell);
@@ -3076,7 +3076,7 @@ impl Verifier {
 		let top = self.walk.forks.len - 1;
 		let item = self.walk.exposed.try_index(cell.region).or_panic().origin.of != 0;
 		for i in self.walk.forks[top].wiped..self.walk.wiped.len {
-			let wipe = *(self.walk.wiped.try_index(i) as Some);
+			let wipe = self.walk.wiped[i];
 			let pointed = wipe.aimed && cell.kind == Cell::VALUE && item;
 			if !pointed
 				&& (cell.within(wipe.region, wipe.from, wipe.to) || self.rippled(wipe, cell))
@@ -3469,7 +3469,7 @@ impl Verifier {
 
 	method& written_since_entry() -> bool {
 		for i in self.walk.entered..self.walk.wiped.len {
-			let region = self.walk.wiped.try_index(i).or_panic().region;
+			let region = self.walk.wiped[i].region;
 			let exposure = self.walk.exposed.try_index(region);
 			if region < self.walk.locals || exposure is None || (exposure as Some).shared {
 				return true;
@@ -4313,7 +4313,7 @@ impl Verifier {
 	mut method& stale(own: usize, counts: bool, handed: usize) {
 		let kept: usize = 0;
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			let model = self.model(cell.ty);
 			let number = cell.kind == Cell::VALUE && (model == NUMERIC || model == LOGICAL);
 			let wanted = if counts { cell.kind == Cell::SHARES } else { number };
@@ -4496,10 +4496,7 @@ impl Verifier {
 			return;
 		}
 		for i in 0..self.walk.suspended.len {
-			if self.lowering.typing.alike(
-				(self.walk.suspended.try_index(i) as Some).ty,
-				origin.of,
-			) {
+			if self.lowering.typing.alike(self.walk.suspended[i].ty, origin.of) {
 				return;
 			}
 		}
@@ -4521,7 +4518,7 @@ impl Verifier {
 		self.stated(Object { spot: spot, ty: origin.of }, spot, true, at);
 		let body = self.walk.prover.truth(true);
 		for i in assumed..self.walk.assumed.len {
-			body = self.walk.prover.both(body, *(self.walk.assumed.try_index(i) as Some));
+			body = self.walk.prover.both(body, self.walk.assumed[i]);
 		}
 		self.walk.rewind(mark, assumed, known);
 		let inside = self.walk.prover.both(
@@ -4975,7 +4972,7 @@ impl Verifier {
 			let item = self.behind(inst.to);
 			let origin = self.walk.exposed.try_index(item.region).or_panic().origin;
 			for i in 0..self.walk.exposed.len {
-				let tail = (self.walk.exposed.try_index(i) as Some).origin;
+				let tail = self.walk.exposed[i].origin;
 				if tail.slice
 					&& tail.array == origin.array
 					&& !self.walk.prover.prove(self.walk.prover.less(origin.index, tail.index))
@@ -5651,7 +5648,7 @@ impl Verifier {
 		let counts = Vec<Cell>::new();
 		let open = Vec<usize>::new();
 		for i in 0..self.walk.suspended.len {
-			let object = *self.walk.suspended.try_index(i).or_panic();
+			let object = self.walk.suspended[i];
 			if self.lowering.typing.kind(object.ty) == TypeInfo::SHARED
 				&& self.lowering.typing.evaluator.types.all.try_index(object.ty).or_panic().volatile
 			{
@@ -5696,7 +5693,7 @@ impl Verifier {
 	/// most the one handle the step was for, which it never uses again.
 	mut method& stepped(counts: &Vec<Cell>, at: usize) {
 		for i in 0..counts.len {
-			let count = *counts.try_index(i).or_panic();
+			let count = counts[i];
 			let before = count.term;
 			let after = self.read(count.spot(), count.ty);
 			let one = self.walk.prover.number(1);
@@ -5967,7 +5964,7 @@ impl Verifier {
 	mut method& spare(touched: &Vec<Touched>, handed: usize) {
 		let kept: usize = 0;
 		for i in 0..self.walk.cells.len {
-			let cell = *(self.walk.cells.try_index(i) as Some);
+			let cell = self.walk.cells[i];
 			let model = self.model(cell.ty);
 			let number = cell.kind == Cell::VALUE && (model == NUMERIC || model == LOGICAL);
 			if number
@@ -6218,7 +6215,7 @@ impl Verifier {
 		}
 		self.borrows.follow();
 		for region in 0..self.walk.exposed.len {
-			let exposure = *(self.walk.exposed.try_index(region) as Some);
+			let exposure = self.walk.exposed[region];
 			if exposure.shared
 				&& !exposure.frozen
 				&& (stirred || (stored && (exposure.planes.count == 0 || self.swept(region))))

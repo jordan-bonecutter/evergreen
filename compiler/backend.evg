@@ -705,7 +705,7 @@ impl Backend {
 		let routine = self.program.routines.try_index(index).or_panic();
 		let incoming = Vec<usize>::new();
 		for slot in 0..routine.slots.len {
-			let arriving = routine.slots.try_index(slot).or_panic().incoming;
+			let arriving = routine.slots[slot].incoming;
 			if arriving is Some {
 				let place = incoming.len;
 				while place > 0
@@ -870,7 +870,7 @@ impl Backend {
 			self.arrive(
 				i,
 				routine.slots.try_index(i).or_panic().incoming is Some,
-				(routine.slots.try_index(i) as Some).size,
+				routine.slots[i].size,
 			);
 		}
 		self.code.labels.clear();
@@ -901,7 +901,7 @@ impl Backend {
 		for slot in 0..routine.slots.len {
 			let held = self.homes.slots.try_index(slot).or_panic();
 			let home = held.register;
-			let born = held.first < at || (routine.slots.try_index(slot) as Some).incoming is Some;
+			let born = held.first < at || routine.slots[slot].incoming is Some;
 			if home is None || self.kept & bit(home as Some) != 0 || !born || held.last < at {
 				continue;
 			}
@@ -909,7 +909,7 @@ impl Backend {
 				self.encoders.store_frame,
 				home as Some,
 				*self.frame.offsets.try_index(slot).or_panic(),
-				(routine.slots.try_index(slot) as Some).size,
+				routine.slots[slot].size,
 			);
 			self.frame.spilt.push(slot);
 			self.frame.spilt.push(home as Some);
@@ -1820,7 +1820,7 @@ impl Backend {
 			self.pass(*self.registers.try_index(result).or_panic());
 		}
 		for i in 0..self.chosen.len {
-			self.pass(*self.registers.try_index(*(self.chosen.try_index(i) as Some)).or_panic());
+			self.pass(*self.registers.try_index(self.chosen[i]).or_panic());
 		}
 		self.put(plan.emit.id(), self.chosen.len + (plan.result is Some).into_usize());
 		self.forms.insert(form, Span { start: start, count: self.code.bytes.len - start });
@@ -1972,7 +1972,7 @@ impl Backend {
 			let target = self.code.labels.len - 1 - depth;
 			let label = *self.code.labels.try_index(target).or_panic();
 			for i in 0..self.code.landed.len {
-				let jump = *(self.code.landed.try_index(i) as Some);
+				let jump = self.code.landed[i];
 				if label.kind == Inst::LOOP {
 					self.patch(*self.code.fixups.try_index(jump).or_panic(), label.start);
 				} else {

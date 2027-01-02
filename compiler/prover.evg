@@ -137,7 +137,7 @@ impl Prover {
 
 	mut method& ground(variable: usize, value: usize) {
 		for i in 0..self.definitions.len {
-			let definition = *self.definitions.try_index(i).or_panic();
+			let definition = self.definitions[i];
 			let made = self.terms.replaced(definition, variable, value);
 			if made != definition && !self.terms.quantified(made) && !self.holds(made) {
 				self.accept(made);
@@ -495,7 +495,7 @@ impl Prover {
 		}
 		let root = self.classes.find(member);
 		for i in 0..self.quotients.len {
-			let entry = *(self.quotients.try_index(i) as Some);
+			let entry = self.quotients[i];
 			if entry.argument != member && self.classes.find(entry.argument) == root {
 				let known = self.decomposed(entry, member);
 				if known != self.terms.truth {
@@ -628,7 +628,7 @@ impl Prover {
 
 	mut method& eigen(at: u64, domain: usize, dense: bool) -> usize {
 		for i in 0..self.eigen_at.len {
-			if *self.eigen_at.try_index(i).or_panic() == at {
+			if self.eigen_at[i] == at {
 				return *self.eigen_term.try_index(i).or_panic();
 			}
 		}
@@ -679,9 +679,7 @@ impl Prover {
 			for i in 0..self.candidates.len {
 				if *self.domains.try_index(i).or_panic() == self.terms.domain(goal) {
 					let mark = self.snapshot();
-					let proved = self.derive(
-						self.terms.opened(goal, *self.candidates.try_index(i).or_panic())
-					);
+					let proved = self.derive(self.terms.opened(goal, self.candidates[i]));
 					self.restore(mark);
 					if proved {
 						return true;
@@ -719,13 +717,13 @@ impl Prover {
 		let first = self.literals.len;
 		self.flatten(clause);
 		for i in first..self.literals.len {
-			let opposite = self.terms.not(*(self.literals.try_index(i) as Some));
+			let opposite = self.terms.not(self.literals[i]);
 			self.watching.add(opposite, clause);
 		}
 		self.literals.truncate(first);
 		self.terms.atoms(clause, &mut self.literals);
 		for i in first..self.literals.len {
-			self.about.add(*(self.literals.try_index(i) as Some), clause);
+			self.about.add(self.literals[i], clause);
 		}
 		self.literals.truncate(first);
 		self.fire(clause);
@@ -749,7 +747,7 @@ impl Prover {
 
 	method& shadowed(pattern: usize, variable: usize, first: usize) -> bool {
 		for i in first..self.applications.len {
-			let other = *(self.applications.try_index(i) as Some);
+			let other = self.applications[i];
 			if other != pattern && self.plainer(other, pattern, variable) {
 				return true;
 			}
@@ -1068,7 +1066,7 @@ impl Prover {
 		self.terms.applications(rest, &mut self.applications);
 		let found = false;
 		for i in first..self.applications.len {
-			let read = *(self.applications.try_index(i) as Some);
+			let read = self.applications[i];
 			for k in 1..self.terms.all.try_index(read).or_panic().count {
 				let part = self.terms.child(read, k);
 				found = found
@@ -1134,8 +1132,8 @@ impl Prover {
 		for i in 0..ends.len {
 			proved = proved
 				|| (i < FORKS
-					&& self.world(index, *(ends.try_index(i) as Some), rest, searched)
-					&& self.outside(index, *(ends.try_index(i) as Some), rest, searched));
+					&& self.world(index, ends[i], rest, searched)
+					&& self.outside(index, ends[i], rest, searched));
 		}
 		self.restore(mark);
 		proved
@@ -1149,7 +1147,7 @@ impl Prover {
 		while grown {
 			grown = false;
 			for i in 0..self.triggers.len {
-				let trigger = *self.triggers.try_index(i).or_panic();
+				let trigger = self.triggers[i];
 				if !*bearing.try_index(i).or_panic() && self.bears(trigger, &reads) {
 					*bearing.try_index(i).or_panic() = true;
 					grown = true;
@@ -1164,11 +1162,7 @@ impl Prover {
 
 	method& bears(trigger: Trigger, reads: &Vec<usize>) -> bool {
 		for i in 0..reads.len {
-			if self.fits(
-				trigger.pattern,
-				*reads.try_index(i).or_panic(),
-				self.terms.child(trigger.fact, 0),
-			) {
+			if self.fits(trigger.pattern, reads[i], self.terms.child(trigger.fact, 0)) {
 				return true;
 			}
 		}
@@ -1327,7 +1321,7 @@ impl Prover {
 		self.sides(seam, &mut ends);
 		let proved = false;
 		for i in 0..ends.len {
-			let end = *(ends.try_index(i) as Some);
+			let end = ends[i];
 			proved = proved
 				|| (i < FORKS
 					&& self.supposed(index, end, rest)
@@ -1352,7 +1346,7 @@ impl Prover {
 		self.terms.applications(rest, &mut self.applications);
 		let seam: usize = 0;
 		for i in first..self.applications.len {
-			let read = *(self.applications.try_index(i) as Some);
+			let read = self.applications[i];
 			let at = if self.reads(read, index) {
 				self.matching.first(self.terms.child(read, 0))
 			} else {
@@ -1405,7 +1399,7 @@ impl Prover {
 
 	method& said(facts: &Vec<usize>, values: &Vec<usize>, fact: usize, value: usize) -> bool {
 		for i in 0..facts.len {
-			if *(facts.try_index(i) as Some) == fact && *values.try_index(i).or_panic() == value {
+			if facts[i] == fact && *values.try_index(i).or_panic() == value {
 				return true;
 			}
 		}
@@ -1757,7 +1751,7 @@ impl Prover {
 		let first = self.literals.len;
 		self.terms.atoms(term, &mut self.literals);
 		for i in first..self.literals.len {
-			let atom = *(self.literals.try_index(i) as Some);
+			let atom = self.literals[i];
 			if self.unseen(atom) {
 				if self.terms.all.try_index(atom).or_panic().kind == Term::APPLY {
 					self.frontier.push(atom);

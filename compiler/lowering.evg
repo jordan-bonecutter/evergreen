@@ -2040,7 +2040,7 @@ impl Lowering {
 	mut method& leaving(mark: usize, scope: usize) {
 		let turn = self.typing.evaluator.names_given(scope);
 		for i in mark..self.draft.locals.len {
-			self.typing.evaluator.renew((self.draft.locals.try_index(i) as Some).name, scope, turn);
+			self.typing.evaluator.renew(self.draft.locals[i].name, scope, turn);
 		}
 	}
 
@@ -2253,7 +2253,7 @@ impl Lowering {
 			let all = Forall::of(&self.typing.evaluator.tree.expect(found[i], FORALL));
 			let at = self.typing.evaluator.at(found[i]);
 			for k in self.hidden..self.draft.locals.len {
-				if self.draft.locals.try_index(k).or_panic().name == all.name {
+				if self.draft.locals[k].name == all.name {
 					self.fail(
 						at,
 						"`{all.name}` already names something here, and the variable of this quantifier is named in the lemma's body".into(),
@@ -2286,7 +2286,7 @@ impl Lowering {
 		let kept = Vec<Variable>::new();
 		for k in 0..self.draft.locals.len {
 			if !named.contains(&k) {
-				kept.push(*self.draft.locals.try_index(k).or_panic());
+				kept.push(self.draft.locals[k]);
 			}
 		}
 		self.draft.locals = kept;
@@ -2968,7 +2968,7 @@ impl Lowering {
 		}
 		let later = Vec<Variable>::new();
 		for i in (found as Some) + 1..self.draft.locals.len {
-			later.push(*(self.draft.locals.try_index(i) as Some));
+			later.push(self.draft.locals[i]);
 		}
 		self.draft.locals.truncate((found as Some) + 1);
 		let id = self.draft.locals.last().operand.place.slot;
@@ -2983,7 +2983,7 @@ impl Lowering {
 		let past = self.draft.insts.take();
 		self.draft.insts = present;
 		for i in 0..past.len {
-			self.recalls.push(*(past.try_index(i) as Some));
+			self.recalls.push(past[i]);
 			self.recalled.push(id);
 		}
 		self.draft.locals.extend(&later);
@@ -3017,14 +3017,14 @@ impl Lowering {
 	mut method& place_recalls(first: usize) {
 		let body = self.draft.insts.take();
 		for i in 0..body.len {
-			let inst = *(body.try_index(i) as Some);
+			let inst = body[i];
 			if inst.kind != Inst::MARKER {
 				self.draft.insts.push(inst);
 			} else {
 				self.draft.insts.push(Inst::mark(Inst::GHOST));
 				for j in 0..self.recalls.len {
 					if *self.recalled.try_index(j).or_panic() == inst.number {
-						self.draft.insts.push(*(self.recalls.try_index(j) as Some));
+						self.draft.insts.push(self.recalls[j]);
 					}
 				}
 				self.draft.insts.push(Inst::mark(Inst::REAL));
@@ -3760,7 +3760,7 @@ impl Lowering {
 		}
 		let named = self.local(Named::of(&length).name);
 		for i in 0..self.shields.len {
-			let given = *(self.shields.try_index(i) as Some);
+			let given = self.shields[i];
 			let same = named is Some
 				&& (named as Some).place == given.place
 				&& (named as Some).indirect == given.indirect
@@ -4755,9 +4755,9 @@ impl Lowering {
 
 	mut method& check_counts() {
 		for i in 0..self.freezes.views.len {
-			let view = *self.freezes.views.try_index(i).or_panic();
+			let view = self.freezes.views[i];
 			for j in 0..self.freezes.reads.len {
-				let read = *self.freezes.reads.try_index(j).or_panic();
+				let read = self.freezes.reads[j];
 				if read.root == view.root {
 					self.thaws(view, read);
 				}
@@ -4772,7 +4772,7 @@ impl Lowering {
 			}
 		}
 		for i in 0..self.freezes.loads.len {
-			let load = *self.freezes.loads.try_index(i).or_panic();
+			let load = self.freezes.loads[i];
 			let field = self.field_at(load.root, load.offset);
 			if field is Some && self.typing.guarded((field as Some).ty) {
 				self.fail(
@@ -4792,16 +4792,16 @@ impl Lowering {
 	mut method& mark_frozen() {
 		self.check_counts();
 		for i in 0..self.program.routines.len {
-			self.freezes.mark(&mut (self.program.routines.try_index(i) as Some).insts);
+			self.freezes.mark(&mut self.program.routines[i].insts);
 		}
 		for i in 0..self.program.contracts.len {
-			self.freezes.mark(&mut (self.program.contracts.try_index(i) as Some).insts);
+			self.freezes.mark(&mut self.program.contracts[i].insts);
 		}
 		for i in 0..self.program.facts.len {
-			self.freezes.mark(&mut (self.program.facts.try_index(i) as Some).insts);
+			self.freezes.mark(&mut self.program.facts[i].insts);
 		}
 		for i in 0..self.program.rules.len {
-			self.freezes.mark(&mut (self.program.rules.try_index(i) as Some).insts);
+			self.freezes.mark(&mut self.program.rules[i].insts);
 		}
 	}
 
@@ -4951,7 +4951,7 @@ impl Lowering {
 	method& local_names() -> Vec<str> {
 		let names = Vec<str>::new();
 		for i in self.hidden..self.draft.locals.len {
-			names.push(self.draft.locals.try_index(i).or_panic().name);
+			names.push(self.draft.locals[i].name);
 		}
 		names
 	}
@@ -8115,7 +8115,7 @@ impl Lowering {
 			self.fail(at, "an argument of a `prop` cannot hold a `forall`");
 		}
 		for i in 0..self.unfolding.len {
-			if *self.unfolding.try_index(i).or_panic() == prop {
+			if self.unfolding[i] == prop {
 				if *self.entered.try_index(i).or_panic() != self.flipped {
 					self.fail(
 						at,
@@ -8207,9 +8207,7 @@ impl Lowering {
 		self.unfolding.try_pop();
 		if self.recurring.contains(&prop) {
 			for i in first..self.reads.len {
-				self.draft.insts
-					.try_index(*(self.reads.try_index(i) as Some))
-					.or_panic().count = Inst::FLOORED;
+				self.draft.insts.try_index(self.reads[i]).or_panic().count = Inst::FLOORED;
 			}
 		}
 		if self.unfolding.len == 0 {
@@ -8585,7 +8583,7 @@ impl Lowering {
 		let chain = self.temp(self.typing.integer, at);
 		self.draft.emit(Inst::named(chain.place, prop), chain.ty, at);
 		for i in 0..given.len {
-			let argument = *(given.try_index(i) as Some);
+			let argument = given[i];
 			let run = self.typing.is_run(argument.ty);
 			if !run
 				&& argument.ty != self.typing.known.boolean
