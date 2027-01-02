@@ -1,0 +1,147 @@
+/// Ten to the power `power`.
+ideal fn ten_to(power: Integer) -> Integer {
+	let made = 1;
+	for i in 0..power {
+		made = made * 10;
+	}
+	made
+}
+
+/// The bits of the `f32` nearest `top / bottom`, ties to the even one, with `sign` as its sign
+/// bit; `spelled` is the number as written, for the error.
+ideal fn nearest(sign: Integer, top: Integer, bottom: Integer, spelled: list(Byte)) -> Integer {
+	if top == 0 {
+		return sign << 31;
+	}
+	let power = 0;
+	while top >= bottom << 24 {
+		bottom = bottom * 2;
+		power = power + 1;
+	}
+	while top < bottom << 23 {
+		top = top * 2;
+		power = power - 1;
+	}
+	let whole = top / bottom;
+	let rest = top - whole * bottom;
+	if 2 * rest > bottom || (2 * rest == bottom && whole % 2 == 1) {
+		whole = whole + 1;
+	}
+	if whole == 1 << 24 {
+		whole = 1 << 23;
+		power = power + 1;
+	}
+	let exponent = power + 150;
+	if exponent < 1 || exponent > 254 {
+		fail(
+			"`",
+			spelled,
+			"` is too large or too small for an `f32`: the numbers a model holds are from about 1.2e-38 to 3.4e38 either side of zero, or zero",
+		);
+	}
+	(sign << 31) | (exponent << 23) | (whole & 0x7FFFFF)
+}
+
+/// The bits of the `f32` nearest the number `spelled` writes in decimal: an optional `-`,
+/// digits with an optional point among them, and an optional `e` and a power of ten.
+ideal fn bits_of(spelled: list(Byte)) -> Integer {
+	let at = 0;
+	let sign = 0;
+	if at < spelled.len && (spelled[at] == '-' || spelled[at] == '+') {
+		if spelled[at] == '-' {
+			sign = 1;
+		}
+		at = at + 1;
+	}
+	let digits = 0;
+	let seen = 0;
+	let after = 0;
+	let pointed = false;
+	while at < spelled.len
+		&& ((spelled[at] >= '0' && spelled[at] <= '9') || (spelled[at] == '.' && !pointed))
+	{
+		if spelled[at] == '.' {
+			pointed = true;
+		} else {
+			digits = digits * 10 + (spelled[at] - '0');
+			seen = seen + 1;
+			if pointed {
+				after = after + 1;
+			}
+		}
+		at = at + 1;
+	}
+	let power = 0;
+	if at < spelled.len && (spelled[at] == 'e' || spelled[at] == 'E') {
+		at = at + 1;
+		let down = false;
+		if at < spelled.len && (spelled[at] == '-' || spelled[at] == '+') {
+			down = spelled[at] == '-';
+			at = at + 1;
+		}
+		let written = 0;
+		while at < spelled.len && spelled[at] >= '0' && spelled[at] <= '9' && power < 1000 {
+			power = power * 10 + (spelled[at] - '0');
+			written = written + 1;
+			at = at + 1;
+		}
+		if written == 0 {
+			seen = 0;
+		}
+		if down {
+			power = 0 - power;
+		}
+	}
+	if seen == 0 || at != spelled.len {
+		fail(
+			"`",
+			spelled,
+			"` is not a number: write digits with an optional `-` before, `.` among them and `e` and a power of ten after, as in `-0.5`, `12` or `1.5e-3`",
+		);
+	}
+	power = power - after;
+	if power >= 0 {
+		nearest(sign, digits * ten_to(power), 1, spelled)
+	} else {
+		nearest(sign, digits, ten_to(0 - power), spelled)
+	}
+}
+
+/// The numbers `text` writes in decimal with `,` between them, as the little-endian bytes of
+/// the nearest `f32`s, four to a number: what a `Weights` is made of. Spaces around a number are
+/// skipped, and a text of nothing but spaces is no numbers. A model's metadata holds lists
+/// written so, and this reads one while the program is compiled.
+ideal fn numbers(text: list(Byte)) -> list(Byte) {
+	let made: list(Byte) = [];
+	let from = 0;
+	let blank = true;
+	for at in 0..text.len + 1 {
+		if at == text.len || text[at] == ',' {
+			let first = from;
+			let last = at;
+			while first < last
+				&& (text[first] == ' ' || text[first] == '\n' || text[first] == '\t')
+			{
+				first = first + 1;
+			}
+			while first < last
+				&& (text[last - 1] == ' ' || text[last - 1] == '\n' || text[last - 1] == '\t')
+			{
+				last = last - 1;
+			}
+			if !(blank && at == text.len && first == last) {
+				let bits = bits_of(text[first..last]);
+				made = made
+					++ [
+						Byte::from(bits & 0xFF),
+						Byte::from((bits >> 8) & 0xFF),
+						Byte::from((bits >> 16) & 0xFF),
+						Byte::from((bits >> 24) & 0xFF),
+					];
+			}
+			blank = false;
+			from = at + 1;
+		}
+	}
+	made
+}
